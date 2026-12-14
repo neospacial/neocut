@@ -252,7 +252,7 @@ Top layer first. Horizontal (top to bottom) and vertical (left to right) use the
 - Moving across the track axis changes the track. Video, image and text clips go to V1 or V2 only. Audio clips go to audio tracks only.
 - Trim limits: a video clip cannot trim past its source media. Images and text have no limit. Minimum clip length: 1 frame.
 - Drag threshold (v1.0): a pointer must move 10 px (touch, pen) or 4 px (mouse) before a press becomes a scroll, move or trim. A finger drifts more than a mouse; with less, taps and long presses turn into scrolls.
-- Before each undo step is saved (with the audio track and transition rules), fade in + fade out are limited to the clip length, in proportion (v1.0: a trim or split could leave them longer than the clip). A trim with no room (the clip already at its source limit) changes nothing. A speed change is limited so that the clip stays at least 1 frame long.
+- Before each undo step is saved (with the audio track and transition rules), fade in + fade out are limited to the clip length: the fade out gives way first, then the fade in, as in the Audio panel (v1.0: a trim or split could leave them longer than the clip). A trim with no room (the clip already at its source limit) changes nothing. A speed change is limited so that the clip stays at least 1 frame long.
 
 ### 3.8 Snapping
 

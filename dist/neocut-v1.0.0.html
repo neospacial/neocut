@@ -4239,10 +4239,12 @@ const Timeline = (() => {
     }
     // Before each commit: fade in + fade out fit in the clip (a trim, split or speed change can shorten it).
     function clampFades(p) {
-      const fps = fpsOf(p);
+      // Same length and rule as the Audio panel: the fade out gives way first, then the fade in.
       for (const c of p.clips) {
-        const len = end(c, fps) - c.start, sum = (c.fadeIn || 0) + (c.fadeOut || 0);
-        if (sum > len + EPS) { const f = Math.max(0, len) / sum; c.fadeIn *= f; c.fadeOut *= f; }
+        const len = Math.max(0, Store.clipEnd(c) - c.start);
+        if ((c.fadeIn || 0) + (c.fadeOut || 0) <= len + EPS) continue;
+        c.fadeIn = Math.min(c.fadeIn || 0, len);
+        c.fadeOut = Math.max(0, len - c.fadeIn);
       }
     }
     function removeTransition(p, trId) {
@@ -7883,7 +7885,7 @@ const Tests = (() => {
         const b = p.clips[1]; b.fadeIn = 1.5; b.fadeOut = 1.5;
         O.trim(p, 'b', 'end', 1); O.clampFades(p);
         near(b.fadeIn + b.fadeOut, 1, 1e-9, 'fades limited to the trimmed length');
-        near(b.fadeIn, 0.5, 1e-9, 'in proportion');
+        near(b.fadeIn, 1, 1e-9, 'the fade out gives way first');
       } finally { Media.get = get0; }
     });
     test('Reverse: trim and split map the source backwards (§9.2)', () => {
