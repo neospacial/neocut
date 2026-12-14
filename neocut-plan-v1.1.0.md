@@ -2,7 +2,7 @@
 
 Changes from v1.0.0: in-app AAC-LC encoder as a fallback (§8.7), pitch toggle with in-app time stretch (§10), autosave to IndexedDB (§11.4), new phases (§15). No on-preview handles. No proxies. All open questions are closed.
 
-Amendments during the build (user decisions): minimum panel sizes (§2.2), `Preview` module (§1.1), + button moved to phase v0.2.0 (§15), tracks shrink to fit the timeline (§3.2).
+Amendments during the build (user decisions): minimum panel sizes (§2.2), `Preview` module (§1.1), + button moved to phase v0.2.0 (§15), tracks shrink to fit the timeline (§3.2), memory limits for images, thumbnails and waveforms (§7.1), streamed waveforms for large files in phase v0.9.0 (§15).
 
 Language: ASD-STE100 Simplified Technical English.
 Audience: an LLM coding agent (Claude Code) that builds the app phase by phase.
@@ -430,7 +430,12 @@ Normal, multiply, screen, overlay, soft light, add, darken, lighten, difference.
 - Read metadata with a hidden `<video>` (duration, size).
 - For MP4/MOV files, also parse with `Mp4.demux` (codec, keyframe index, timescale). Check `VideoDecoder.isConfigSupported`. Mark media that export cannot decode (see §8.4 slow path).
 - Audio peaks: `decodeAudioData` on the file, compute min/max per 256 samples, then build 2 coarser levels. Keep the peaks. Release the `AudioBuffer`.
+  - Decode at 12 kHz and scale the block size (64 samples = 256 at 48 kHz), so the time resolution is the same and the decoded buffer is 4x smaller.
+  - Files over 512 MB: no `decodeAudioData` (the whole file and its decoded audio would have to be in memory). Until v0.9.0 they have no waveform. From v0.9.0, their peaks are computed in pieces: demux the audio track with `Mp4.demux`, decode a few seconds at a time with `AudioDecoder`, add to the peaks and release each piece. Peak memory stays small whatever the file size. This path can also be used for every MP4/MOV file.
 - Images: `createImageBitmap`. Store the original Blob.
+  - The decoded bitmap is at most 4096 px on the long side (RAM, and the GPU texture limit of most phones). `width`/`height` keep the original size.
+  - A bitmap that no clip uses is released and decoded again from the Blob when needed (for example after undo).
+- Thumbnails: at most 600 cached bitmaps in all (least recently used out, never one on screen). Hidden decoder elements are freed after 4 s idle.
 
 ### 7.2 Derived media
 
@@ -680,7 +685,7 @@ Each phase delivers `neocut-vX.Y.Z.html` and `neocut-vX.Y.Z.min.html`. Each phas
 | v0.6.0 | Keyframes | Keyframe model, slider rows with ◀ ◆/+ ▶, auto-key rule, keyframe dots on clips, trim shift rule | Animated parameters interpolate and hold correctly |
 | v0.7.0 | Audio | Web Audio graph, volume/pan/fades with keyframes, audio tracks, detach audio, mute | Mixed audio plays in sync with video |
 | v0.8.0 | Text + transitions | Text clips and panel, all transition types, handle rules | Text and transitions show in the preview |
-| v0.9.0 | Codec core + export | MP4 demuxer, decoder streams, MP4 muxer, encoders, export dialog, slow path | Exported MP4 plays in Chrome and in a desktop player, frame accurate |
+| v0.9.0 | Codec core + export | MP4 demuxer, decoder streams, MP4 muxer, encoders, export dialog, slow path, waveforms for large files read in pieces (§7.1) | Exported MP4 plays in Chrome and in a desktop player, frame accurate |
 | v0.10.0 | Built-in AAC | `Aac` module in a Worker, AAC path selection, `edts/elst` priming | Forced builtin path gives a playable MP4 with correct audio sync |
 | v0.11.0 | Speed + reverse | Speed control, Keep pitch toggle, `Stretch` module, reverse job with progress bar, derived media | Stretched audio keeps pitch; reversed clips scrub fast and export correctly |
 | v0.12.0 | Project files + autosave | `.neocut` save/load, derived media, version check, IndexedDB autosave and restore | Save, reload, open: identical project. Close the tab, reopen: restore works |
