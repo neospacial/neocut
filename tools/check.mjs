@@ -709,7 +709,11 @@ if (atLeast(8)) {
     let t = await text();
     if (!t || t.type !== 'text' || t.track !== 'V2' || t.font !== 'Montserrat') fail(`${tag}: add text ${JSON.stringify(t)}`);
     await p.evaluate(() => Store.select(Store.project.clips[0].id));
-    if (await p.getAttribute('[data-panel="text"]', 'data-open') === null) fail(`${tag}: Text panel not open`);
+    // Panels start closed for a newly selected clip; Project, File and App hide while a clip is selected.
+    if (await p.getAttribute('[data-panel="text"]', 'data-open') !== null) fail(`${tag}: Text panel open for a new selection`);
+    for (const id of ['project', 'file', 'app']) if (!(await p.isHidden(`[data-panel="${id}"]`))) fail(`${tag}: ${id} shown with a clip selected`);
+    await p.click('#dp-head-text');
+    if (await p.getAttribute('[data-panel="text"]', 'data-open') === null) fail(`${tag}: Text panel does not open`);
     // Typing is one undo step.
     await p.locator('.dp-textarea').fill('Hi there');
     await p.evaluate(() => document.activeElement.blur());
@@ -762,6 +766,8 @@ if (atLeast(8)) {
     await p.locator('[data-panel="transition"] .dp-btn', { hasText: 'Add at end' }).click();
     const tr = await p.evaluate(() => ({ list: Store.project.transitions, sel: Store.project.selection }));
     if (tr.list.length !== 1 || tr.list[0].duration !== 0.5 || tr.sel.kind !== 'transition') fail(`${tag}: add transition ${JSON.stringify(tr)}`);
+    if (await p.getAttribute('[data-panel="transition"]', 'data-open') !== null) fail(`${tag}: Transition panel open for a new selection`);
+    await p.click('#dp-head-transition');
     await p.selectOption('[aria-label="Transition type"]', 'wipeR');
     await p.click('[data-panel="transition"] .sl-val');
     await p.keyboard.type('1'); await p.keyboard.press('Enter');
@@ -792,6 +798,7 @@ if (atLeast(8)) {
     await p.waitForTimeout(100);
     const sel = await p.evaluate(() => Store.project.selection);
     if (!sel || sel.kind !== 'transition') fail(`${tag}: bow-tie tap ${JSON.stringify(sel)}`);
+    if (await p.getAttribute('[data-panel="transition"]', 'data-open') === null) await p.click('#dp-head-transition');
     await p.locator('.dp-btn', { hasText: 'Delete transition' }).click();
     if (await p.evaluate(() => Store.project.transitions.length) !== 0) fail(`${tag}: delete transition`);
     await p.click('[data-action="undo"]');
@@ -970,6 +977,7 @@ if (atLeast(9)) {
     await p.evaluate(async () => {
       const f = await __gen({ secs: 2 });
       await Timeline.importFiles([f]); await Media.whenPeaksDone();
+      Store.select(null);
     });
     const tag = `export dialog ${w}x${h}`;
     const head = p.locator('#drawer .dp-head', { hasText: 'File' });
@@ -986,7 +994,8 @@ if (atLeast(9)) {
     if (d.suggestedFilename() !== 'untitled.mp4' || bytes.toString('latin1', 4, 8) !== 'ftyp' || !/Done in/.test(done)) fail(`${tag}: ${d.suggestedFilename()} ${bytes.length} ${done}`);
     await p.locator('#job [data-job="close"]').click();
     // Cancel: a longer project at 1080p, cancelled after it starts.
-    await p.evaluate(async () => { const c = Store.project.clips[0]; for (let i = 0; i < 4; i++) { Store.select(c.id); Timeline.actions.duplicate(); } });
+    await p.evaluate(async () => { const c = Store.project.clips[0]; for (let i = 0; i < 4; i++) { Store.select(c.id); Timeline.actions.duplicate(); } Store.select(null); });
+    if (await head.getAttribute('aria-expanded') !== 'true') await head.click();
     await p.locator('[data-act="export"]').click();
     await p.locator('#job [data-job="export"]').click();
     await p.waitForFunction(() => /frame \d+/.test(document.querySelector('#job .job-what').textContent));
@@ -1140,7 +1149,7 @@ if (atLeast(12)) {
   });
   const s1 = await state(p);
   // Save through the File panel (download).
-  await p.evaluate(() => Drawer.setOpen('file', true)); await p.waitForTimeout(400);
+  await p.evaluate(() => { Store.select(null); Drawer.setOpen('file', true); }); await p.waitForTimeout(400);
   await p.locator('[data-panel="file"] [data-act="saveProject"]').scrollIntoViewIfNeeded();
   await p.locator('[data-panel="file"] [data-act="saveProject"]').click();
   const [dl] = await Promise.all([p.waitForEvent('download'), p.locator('#job [data-job="save"]').click()]);

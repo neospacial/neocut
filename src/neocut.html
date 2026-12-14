@@ -86,6 +86,7 @@ html[data-theme="night"] {
 @media (prefers-reduced-motion: reduce) {
   :root { --dur-panel: 0ms; }
 }
+html[data-reduce-motion] { --dur-panel: 0ms; }
 
 /* ===== Base ===== */
 * { box-sizing: border-box; }
@@ -380,7 +381,7 @@ svg { display: block; }
 .dp[data-open] .dp-wrap { grid-template-rows: 1fr; }
 .dp-body { overflow: clip; min-height: 0; min-width: 0; }   /* clip, not hidden: focus must not scroll it sideways */
 .dp-inner { padding: 0 12px 12px; color: var(--c-text-dim); font-size: var(--fs-s); }
-.dp-foot { padding: 12px; color: var(--c-text-dim); font-size: var(--fs-s); opacity: .6; }
+.dp-foot { padding: 8px 0 0; color: var(--c-text-dim); font-size: var(--fs-s); opacity: .6; }
 
 /* ===== Error screen ===== */
 #error-screen {
@@ -454,7 +455,7 @@ svg { display: block; }
 
 <script>
 'use strict';
-const APP_VERSION = '1.1.0';
+const APP_VERSION = '1.2.0';
 const MAX_VIDEO_TRACKS = 2;   // §1.1
 const MAX_AUDIO_TRACKS = 4;   // §1.1: start with 2
 
@@ -546,7 +547,9 @@ const Env = (() => {
   // theme: colours only (user decision, the neomosh themes). 'default' (chartreuse), 'os', 'contrast', 'night'.
   const PREF_KEY = 'neocut.prefs';
   const THEMES = [['default', 'Default'], ['os', 'OS'], ['contrast', 'Contrast'], ['night', 'Night']];
-  const prefs = { theme: 'default' };
+  // haptics: the long-press buzz. autosave: the Autosave module writes (§11.3). reduceMotion: no inertia and
+  // no panel animation even when the device does not ask for it.
+  const prefs = { theme: 'default', haptics: true, autosave: true, reduceMotion: false };
   try { Object.assign(prefs, JSON.parse(localStorage.getItem(PREF_KEY) || '{}')); } catch (e) { /* defaults */ }
   const prefListeners = new Set();
   function applyTheme() {
@@ -555,15 +558,20 @@ const Env = (() => {
     const meta = document.querySelector('meta[name="theme-color"]');
     if (meta) meta.content = getComputedStyle(document.documentElement).getPropertyValue('--c-app').trim() || '#000000';
   }
+  const motionQuery = matchMedia('(prefers-reduced-motion: reduce)');
+  function applyMotion() { document.documentElement.toggleAttribute('data-reduce-motion', !!prefs.reduceMotion); }
   applyTheme();
+  applyMotion();
   Object.assign(api, {
     THEMES,
+    reducedMotion: () => motionQuery.matches || !!prefs.reduceMotion,
     pref: k => prefs[k],
     setPref(k, v) {
       if (prefs[k] === v) return;
       prefs[k] = v;
       try { localStorage.setItem(PREF_KEY, JSON.stringify(prefs)); } catch (e) { /* not kept */ }
       if (k === 'theme') applyTheme();
+      if (k === 'reduceMotion') applyMotion();
       for (const fn of prefListeners) fn(k, v);
     },
     onPref(fn) { prefListeners.add(fn); return () => prefListeners.delete(fn); }
@@ -4611,7 +4619,6 @@ const Timeline = (() => {
   function initGestures() {
     const pts = new Map();
     let pinch = null, wheelTimer = 0, autoRaf = 0;
-    const reduced = matchMedia('(prefers-reduced-motion: reduce)');
     const local = p => { const r = card.getBoundingClientRect(); const x = p.x - r.left, y = p.y - r.top; return dims.horiz ? { m: x, c: y } : { m: y, c: x }; };
     const dist = () => { const [p, q] = [...pts.values()]; return Math.hypot(p.x - q.x, p.y - q.y) || 1; };
     // Right click on a clip (mouse): select it and open the clip menu. No browser menu on the timeline.
@@ -4660,7 +4667,7 @@ const Timeline = (() => {
         if (hit.clip) gest.lpTimer = setTimeout(() => {   // long press lifts the clip (§3.7)
           if (gest !== g0 || gest.moved) return;
           gest.lpTimer = 0;
-          if (navigator.vibrate) navigator.vibrate(15);
+          if (navigator.vibrate && Env.pref('haptics')) navigator.vibrate(15);
           beginMove(hit.clip, gest.m0, gest.m0, local(pts.values().next().value).c);
         }, LONG_PRESS);
       }
@@ -4718,7 +4725,7 @@ const Timeline = (() => {
           if (!cancel) tap(g0.hit, e); break;
         case 'scroll':
           if (!g0.moved) { if (!cancel) tap(g0.hit, e); break; }
-          if (!reduced.matches && !cancel) {
+          if (!Env.reducedMotion() && !cancel) {
             const s = g0.samples, a = s[0], b = s[s.length - 1], dt = performance.now() - a.t;
             const v = dt > 0 && performance.now() - b.t < 60 ? (b.m - a.m) / dt : 0;
             if (Math.abs(v) > 0.1) { startInertia(v); return; }
@@ -4908,7 +4915,6 @@ const Timeline = (() => {
     p.selection = { kind: 'clip', id: clip.id };
     Store.commit('Add text');
     if (Math.abs(start - Engine.time) > 1e-6) Engine.setTime(start);
-    Drawer.setOpen('text', true);
     invalidate();
     return clip.id;
   }
@@ -5059,9 +5065,9 @@ const Drawer = (() => {
     { id: 'effects', title: 'Effects', needsClip: true, appliesTo: ['video', 'image', 'text', 'audio'], empty: 'No effects yet.' },
     { id: 'transition', title: 'Transition', needsClip: false, appliesTo: ['transition'] },   // and V1 clips (§6.5)
     { id: 'generators', title: 'Generators', needsClip: false, appliesTo: 'always', empty: 'No generators yet.' },
-    { id: 'project', title: 'Project', needsClip: false, appliesTo: 'always' },
-    { id: 'file', title: 'File', needsClip: false, appliesTo: 'always' },
-    { id: 'app', title: 'App', needsClip: false, appliesTo: 'always' }
+    { id: 'project', title: 'Project', needsClip: false, appliesTo: 'idle' },
+    { id: 'file', title: 'File', needsClip: false, appliesTo: 'idle' },
+    { id: 'app', title: 'App', needsClip: false, appliesTo: 'idle' }
   ];
 
   // Which panels are visible for a selection kind (null = nothing selected).
@@ -5069,6 +5075,7 @@ const Drawer = (() => {
   function visiblePanels(kind, detached = false, onV1 = false) {
     return PANELS.filter(p => {
       if (p.appliesTo === 'always') return true;
+      if (p.appliesTo === 'idle') return kind == null;     // Project, File, App: only with nothing selected
       if (kind == null) return false;
       if (p.id === 'audio' && kind === 'video' && detached) return false;   // §4.2: video unless detached
       if (p.id === 'transition' && onV1 && kind !== 'audio') return true;    // add at start / end (§6.5)
@@ -5172,12 +5179,11 @@ const Drawer = (() => {
       els[p.id] = { sec, head, body, inner };
       frag.appendChild(sec);
     }
-    const foot = document.createElement('div'); foot.className = 'dp-foot';
-    foot.textContent = 'neocut v' + APP_VERSION;
-    frag.appendChild(foot);
     scroll.replaceChildren(frag);
     for (const p of PANELS) setOpen(p.id, !!openState[p.id]);
   }
+
+  function closeAll() { for (const p of PANELS) if (openState[p.id]) setOpen(p.id, false); }
 
   function setOpen(id, open) {
     openState[id] = open;
@@ -5712,14 +5718,27 @@ const Drawer = (() => {
     });
     Env.onPref(showTheme);
     showTheme();
-    els.app.inner.replaceChildren(themeLabel, themes);
+    // On/off settings (user decision): haptics, autosave, reduce motion.
+    const TOGGLES = [['haptics', 'Haptics'], ['autosave', 'Autosave'], ['reduceMotion', 'Reduce motion']];
+    const toggles = buttonRow(TOGGLES.map(([k, label]) => [label, () => Env.setPref(k, !Env.pref(k))]));
+    toggles.className = 'dp-stack'; toggles.id = 'app-toggles';
+    const showToggles = () => toggles.querySelectorAll('button').forEach((b, i) => {
+      b.dataset.pref = TOGGLES[i][0];
+      b.setAttribute('aria-pressed', String(!!Env.pref(TOGGLES[i][0])));
+    });
+    Env.onPref(showToggles);
+    showToggles();
+    const foot = document.createElement('div'); foot.className = 'dp-foot';
+    foot.textContent = 'neocut v' + APP_VERSION;
+    els.app.inner.replaceChildren(themeLabel, themes, toggles, foot);
   }
 
   function refresh() {
     if (projectPanel) projectPanel();
     const c = Store.selectedClip(), tr = Store.selectedTransition();
-    if (tr && (!lastSel || lastSel !== tr.id)) setOpen('transition', true);     // a newly selected transition shows its panel
-    lastSel = tr ? tr.id : null;
+    // Every panel starts closed for a newly selected clip or transition, and on a new project (user decision).
+    const key = tr ? 't:' + tr.id : c ? 'c:' + c.id : null;
+    if (key !== lastSel) { if (key) closeAll(); lastSel = key; }
     setSelection(tr ? 'transition' : c ? c.type : null, !!(c && c.audioDetached), !!(c && c.trackId === 'V1'));
     if (c) renderParamPanels(c);
     else for (const k of Object.keys(built)) delete built[k];
@@ -5736,7 +5755,7 @@ const Drawer = (() => {
     buildProjectPanel();
     const fi = document.getElementById('font-input');
     fi.addEventListener('change', () => { if (fi.files[0]) loadFont(fi.files[0]); });
-    Store.on(refresh);
+    Store.on(kind => { if (kind === 'reset') { closeAll(); lastSel = null; } refresh(); });
     refresh();
   }
 
@@ -6619,6 +6638,7 @@ const Autosave = (() => {
     if (!db || !on) return;
     const p = Store.project, list = ProjectIO.mediaList(p, true);
     for (const m of list) await putMedia(m);
+    if (!on) return;                   // turned off while media was written
     const { selection, ...rest } = p;
     const rec = { owner: OWNER, time: Date.now(), appVersion: APP_VERSION, project: structuredClone(rest), media: list.map(m => Media.entry(m)) };
     let mine;
@@ -6641,11 +6661,15 @@ const Autosave = (() => {
     await req('media', 'readwrite', s => s.clear()).catch(() => {});
   }
 
+  let wired = false;
   async function start() {
     on = true;
     // Claim the record for this tab (the restored or empty project).
     const { selection, ...rest } = Store.project;
     await putState({ owner: OWNER, time: Date.now(), appVersion: APP_VERSION, project: structuredClone(rest), media: ProjectIO.mediaList(Store.project, true).map(m => Media.entry(m)) }, true).catch(() => {});
+    for (const m of ProjectIO.mediaList(Store.project, true)) putMedia(m);
+    if (wired) return;
+    wired = true;
     Store.on(kind => { if (kind !== 'selection' && kind !== 'nochange') schedule(); });
     Media.on((kind, m) => { if (on && (kind === 'add') && m.blob) putMedia(m); });
     const flush = () => { if (timer) saveNow(); };
@@ -6666,7 +6690,25 @@ const Autosave = (() => {
   // Startup. Autosave starts only after the restore question is answered, so the saved session is not
   // overwritten first.
   let status = 'off', estimate = null;
+  // The App panel's Autosave setting (user decision). Off: nothing is written and the saved session is
+  // removed, so an out-of-date session is never offered later. On again: saving starts with this project.
+  async function setEnabled(v) {
+    if (!v) {
+      if (status === 'asking' || status === 'unavailable') return;
+      const was = status;
+      stop();
+      if (db && was !== 'other') await clear();
+      return;
+    }
+    if (status === 'on' || status === 'asking') return;
+    if (!db) { await init(); return; }
+    status = 'on';
+    await start();
+  }
+  let prefWired = false;
   async function init() {
+    if (!prefWired) { prefWired = true; Env.onPref((k, v) => { if (k === 'autosave') setEnabled(v); }); }
+    if (!Env.pref('autosave')) { status = 'off'; return; }
     if (!window.indexedDB) { status = 'unavailable'; Env.notice('Autosave is not available here. Save the project to a file.', 6000); return; }
     try { db = await openDb(); }
     catch (e) { status = 'unavailable'; Env.notice('Autosave is not available here. Save the project to a file.', 6000); return; }
@@ -6695,7 +6737,7 @@ const Autosave = (() => {
 
   function stop() { on = false; clearTimeout(timer); timer = 0; status = 'off'; }
 
-  return { init, stop, saveNow, clear, get status() { return status; }, get mediaOff() { return mediaOff; }, get estimate() { return estimate; } };
+  return { init, stop, setEnabled, saveNow, clear, get status() { return status; }, get mediaOff() { return mediaOff; }, get estimate() { return estimate; } };
 })();
 /* ===== END MODULE: Autosave ===== */
 
@@ -6803,8 +6845,8 @@ const Tests = (() => {
     test('Drawer: panels for no selection', () => {
       eq(Drawer.visiblePanels(null).join(','), 'generators,project,file,app');
     });
-    test('Drawer: panels for each kind (v1.1 order: Speed after Audio, Effects before Transition)', () => {
-      const always = 'generators,project,file,app';
+    test('Drawer: panels for each kind (v1.2: Project, File, App only with nothing selected)', () => {
+      const always = 'generators';
       eq(Drawer.visiblePanels('video').join(','), 'transform,compositing,color,audio,speed,effects,' + always);
       eq(Drawer.visiblePanels('video', false, true).join(','), 'transform,compositing,color,audio,speed,effects,transition,' + always);
       eq(Drawer.visiblePanels('video', true).join(','), 'transform,compositing,color,speed,effects,' + always, 'detached: no Audio');
@@ -6819,6 +6861,41 @@ const Tests = (() => {
       Drawer.setSelection('audio'); Drawer.setSelection(null);
       eq(Drawer.isOpen('project'), !before, 'kept after selection change');
       Drawer.setOpen('project', before);
+    });
+    test('Drawer: every panel starts closed for a new selection and a new project (v1.2)', () => {
+      const p = Store.project;
+      const a = Store.makeClip({ type: 'text', trackId: 'V2', start: 0, outPoint: 2 });
+      const b = Store.makeClip({ type: 'text', trackId: 'V2', start: 3, outPoint: 2 });
+      p.clips.push(a, b); Store.commit('t');
+      Store.select(a.id); Drawer.setOpen('text', true); Drawer.setOpen('transform', true);
+      Store.emit('param');
+      ok(Drawer.isOpen('text'), 'stays open while the same clip is selected');
+      Store.select(b.id);
+      ok(!Drawer.isOpen('text') && !Drawer.isOpen('transform'), 'closed for another clip');
+      for (const id of ['project', 'file', 'app']) ok(document.querySelector(`[data-panel="${id}"]`).hidden, 'hidden with a clip: ' + id);
+      ok(!document.querySelector('[data-panel="generators"]').hidden, 'Generators always');
+      Store.select(null);
+      for (const id of ['project', 'file', 'app']) ok(!document.querySelector(`[data-panel="${id}"]`).hidden, 'shown with nothing: ' + id);
+      Drawer.setOpen('project', true);
+      Store.reset();
+      ok(!Drawer.isOpen('project'), 'closed on a new project');
+      ok(Timeline.actions.addText('here') && !Drawer.isOpen('text'), 'a new text clip: Text panel closed');
+      Store.reset();
+    });
+    test('App panel: haptics, autosave, reduce motion; version footer (v1.2)', () => {
+      const keep = ['haptics', 'autosave', 'reduceMotion'].map(k => [k, Env.pref(k)]);
+      const btn = k => document.querySelector(`#app-toggles [data-pref="${k}"]`);
+      for (const [k] of keep) {
+        Env.setPref(k, true); eq(btn(k).getAttribute('aria-pressed'), 'true', k);
+        btn(k).click(); eq(Env.pref(k), false, 'off: ' + k); eq(btn(k).getAttribute('aria-pressed'), 'false', k);
+        eq(JSON.parse(localStorage.getItem('neocut.prefs'))[k], false, 'kept: ' + k);
+      }
+      ok(!document.documentElement.hasAttribute('data-reduce-motion'));
+      Env.setPref('reduceMotion', true);
+      ok(document.documentElement.hasAttribute('data-reduce-motion') && Env.reducedMotion(), 'reduce motion on');
+      eq(getComputedStyle(document.documentElement).getPropertyValue('--dur-panel').trim(), '0ms', 'no panel animation');
+      eq(document.querySelector('[data-panel="app"] .dp-foot').textContent, 'neocut v' + APP_VERSION, 'footer in App');
+      for (const [k, v] of keep) Env.setPref(k, v);
     });
     test('Drawer: timecode', () => {
       eq(Drawer.formatTimecode(0, 30), '00:00:00:00');

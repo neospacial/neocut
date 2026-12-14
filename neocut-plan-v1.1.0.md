@@ -4,6 +4,7 @@ Changes from v1.0.0: in-app AAC-LC encoder as a fallback (§8.7), pitch toggle w
 
 Amendments during the build (user decisions): minimum panel sizes (§2.2), `Preview` module (§1.1), + button moved to phase v0.2.0 (§15), tracks shrink to fit the timeline (§3.2), memory limits for images, thumbnails and waveforms (§7.1), streamed waveforms for large files in phase v0.9.0 (§15), clip mute field (§1.2), audio tracks only when used and audio import at the playhead (§1.1, §3.2, §3.5), detach audio placement (§4.2), built-in fonts and font files (§6.6), add menu and second + button (§3.5), transition details with audio crossfade and blend modes (§6.5), preview zoom in the transport bar (§2.3, §4.1), export details found in v0.9.0 (§8.1–§8.6), AAC encoder details and native AAC delay measurement (§8.1, §8.7), `index.html` copy (§14.1), reverse and speed details found in v0.11.0 (§9, §10), project file and autosave details found in v0.12.0 (§11).
 
+v1.2.0 (user decisions): App settings (haptics, autosave, reduce motion) and the version footer in the App panel; Project, File and App only with nothing selected; panels start closed (§4.1, §4.2).
 v1.1.0 (user decisions): one + at the playhead (§3.5), clip menu and no Clip panel, Speed, Effects, Generators and App panels (§4.1, §4.2), themes (§13), short resolution labels (§4.2).
 
 v1.0.0 review notes (not user decisions): measurements and fixes in §15.1; drag threshold and edit limits in §3.7.
@@ -242,7 +243,7 @@ Top layer first. Horizontal (top to bottom) and vertical (left to right) use the
 | Tap on clip | Select clip. Show a 2 px accent outline and trim handles |
 | Tap on empty area | Clear selection |
 | Drag on empty area or on an unselected clip | Scroll (scrub) |
-| Long press (400 ms) on any clip, then drag | Lift and move the clip. Haptic pulse if `navigator.vibrate` exists |
+| Long press (400 ms) on any clip, then drag | Lift and move the clip. Haptic pulse if `navigator.vibrate` exists and Haptics is on (§4.2) |
 | Drag a trim handle of the selected clip | Trim that edge |
 | Two-finger pinch | Zoom |
 | Mouse drag on a clip | Move the clip immediately (no long press on mouse) |
@@ -280,8 +281,9 @@ Top layer first. Horizontal (top to bottom) and vertical (left to right) use the
 1. **Transport bar** (sticky at the top of the drawer, always visible):
    preview zoom (§2.3), go to first frame, step back 1 frame, play/pause, step forward 1 frame, go to last frame. Timecode `HH:MM:SS:FF`. Undo, redo, snap toggle.
    If the bar does not fit in one row (vertical mode on a phone), use two rows for the play buttons, timecode and edit buttons (plus the zoom row in vertical mode).
-2. **Scrolling area** with collapsible panels. Each panel has a header row. Tap the header to open or close it. Keep the open/closed state per panel.
-3. With nothing selected, only the panels that always show are visible (Generators, Project, File, App).
+2. **Scrolling area** with collapsible panels. Each panel has a header row. Tap the header to open or close it. Keep the open/closed state per panel while the selection stays the same.
+   - Every panel starts closed (user decision, v1.2): when a different clip or transition is selected (also a newly added one, such as a text clip or a transition), and on a new or opened project. Nothing opens a panel by itself.
+3. With nothing selected, only Generators, Project, File and App are visible. Project, File and App show only when nothing is selected (user decision, v1.2); Generators always shows.
 4. Show only the panels that apply to the selection type (for example, no Color panel for an audio clip).
 5. **Clip menu** (user decision, v1.1): Split, Duplicate, Delete, Detach audio. It opens with a right click on a clip (mouse; the clip is selected), or a tap on the clip that is already selected (touch). Tap outside, Escape, or a change of selection closes it. An item that does not apply is disabled with a reason: Split when the playhead is not inside the clip; Detach audio for a clip that is not a video, has no audio, or is already detached.
    - Delete: on V1 the later clips move left (V1 has no gaps); on other tracks the gap stays. There is no separate ripple delete. The Delete and Backspace keys do the same.
@@ -301,9 +303,14 @@ Top layer first. Horizontal (top to bottom) and vertical (left to right) use the
 Detach audio: a new audio clip (same media, times, speed, volume/pan keys) goes on the first audio track that is free for the whole clip range, or on a new audio track if none is free (the same rule as audio import). The video clip stays and is silent. If 4 audio tracks are full, show a notice.
 | Transition | Type, duration, delete. For a selected V1 clip: Add at start, Add at end (or select the transition that is there) | selected transition, V1 clips |
 | Generators | Empty for now ("No generators yet."). Generators make video and are added to the timeline as clips that can be any length | always |
-| Project | Resolution, frame rate, background color, project name | always |
-| File | Save project, open project, export, new project (one button per row, text on one line) | always |
-| App | Theme. Settings for the app on this device, not the project (kept in `localStorage`, key `neocut.prefs`) | always |
+| Project | Resolution, frame rate, background color, project name | nothing selected |
+| File | Save project, open project, export, new project (one button per row, text on one line) | nothing selected |
+| App | Theme; Haptics (default on), Autosave (default on), Reduce motion (default off); the version footer `neocut vX.Y.Z` at the end. Settings for the app on this device, not the project (kept in `localStorage`, key `neocut.prefs`) | nothing selected |
+
+App settings (user decision, v1.2):
+- Haptics: the long-press pulse (§3.7) only when on.
+- Autosave: off stops writing and removes the saved session, so an out-of-date session is never offered; a reload with it off asks nothing. On again saves the current project at once (§11.4).
+- Reduce motion: no timeline inertia and no panel animation, as when the device asks for reduced motion (`<html data-reduce-motion>`).
 
 Order (user decision, v1.1): Text, Transform, Compositing, Color, Audio, Speed, Effects, Transition, Generators, Project, File, App. There is no Clip panel: its actions are in the clip menu (§4.1), speed and reverse in the Speed panel.
 
@@ -709,6 +716,7 @@ Manifest:
 - New project and Discard clear both stores.
 - Quota: if a write fails with a quota error, stop media autosave and show a notice: "Autosave is off for media. Save the project to a file." Continue to save the state.
 - If IndexedDB is not available (for example some `file://` setups), disable autosave and show a one-time notice.
+- The App panel's Autosave setting turns it off and on (§4.2).
 
 ### 11.5 Implementation notes (v0.12.0)
 
@@ -782,6 +790,7 @@ Each phase delivers `neocut-vX.Y.Z.html` and `neocut-vX.Y.Z.min.html`. Each phas
 | v0.12.0 | Project files + autosave | `.neocut` save/load, derived media, version check, IndexedDB autosave and restore | Save, reload, open: identical project. Close the tab, reopen: restore works |
 | v1.0.0 | Polish + performance | Test 3 video layers, memory checks on phones, gesture tuning, empty states, notices | Smooth on a mid-range Android phone at 1080p |
 | v1.1.0 | UI clean-up (user decisions) | One + at the playhead, clip menu, Speed / Effects / Generators / App panels, themes, phone drawer clean-up | The drawer fits a phone; every theme is readable |
+| v1.2.0 | App settings (user decisions) | Haptics, autosave and reduce motion settings; version in the App panel; Project / File / App only with nothing selected; panels start closed | Settings are kept on the device and take effect at once |
 
 ---
 
