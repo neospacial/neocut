@@ -2,13 +2,16 @@
 // Usage: node tools/check.mjs [version]   Screenshots go to $SHOTS (optional).
 import { createRequire } from 'node:module';
 const { chromium } = createRequire(import.meta.url)('playwright');
-import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { readFileSync, writeFileSync, statSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { resolve, join } from 'node:path';
 
 const version = process.argv[2] || /APP_VERSION\s*=\s*'([\d.]+)'/.exec(readFileSync('src/neocut.html', 'utf8'))[1];
 const full = 'file://' + resolve(`dist/neocut-v${version}.html`);
 const min = 'file://' + resolve(`dist/neocut-v${version}.min.html`);
 const shots = process.env.SHOTS;
+// Phase gate: true from v0.<minor>.0 on (any 1.x includes every 0.x phase).
+const atLeast = minor => { const [a, b] = version.split('.').map(Number); return a >= 1 || b >= minor; };
 const browser = await chromium.launch({ args: ['--enable-unsafe-swiftshader', '--use-angle=swiftshader', '--autoplay-policy=no-user-gesture-required'] });
 let failed = 0;
 const fail = m => { failed++; console.log('FAIL', m); };
@@ -102,7 +105,7 @@ async function makeWebm(p, seconds = 3) {
     return btoa(bin);
   }, seconds);
 }
-if (+version.split('.')[1] >= 2) {
+if (atLeast(2)) {
   for (const [w, h] of [[1280, 720], [390, 844]]) {
     const { p, ctx, errors } = await page(full, { width: w, height: h });
     const b64 = await makeWebm(p);
@@ -146,7 +149,7 @@ if (+version.split('.')[1] >= 2) {
 
 
 // Scroll scrubs the preview in both modes (v0.3.0+).
-if (+version.split('.')[1] >= 3) {
+if (atLeast(3)) {
   for (const [w, h] of [[1280, 720], [390, 844], [844, 390]]) {
     const { p, ctx, errors } = await page(full, { width: w, height: h });
     const b64 = await makeWebm(p, 4);
@@ -216,7 +219,7 @@ if (+version.split('.')[1] >= 3) {
 
 
 // Editing with mouse and with touch, both layouts (v0.4.0+).
-if (+version.split('.')[1] >= 4) {
+if (atLeast(4)) {
   for (const input of ['mouse', 'touch']) for (const [w, h] of [[1280, 720], [390, 844]]) {
     const ctx = await browser.newContext({ viewport: { width: w, height: h }, deviceScaleFactor: 1, hasTouch: input === 'touch' });
     const p = await ctx.newPage();
@@ -348,7 +351,7 @@ if (+version.split('.')[1] >= 4) {
 
 
 // Two stacked clips composite in real time; Transform/Compositing/Color panels drive them (v0.5.0+).
-if (+version.split('.')[1] >= 5) {
+if (atLeast(5)) {
   for (const [w, h] of [[1280, 720], [390, 844]]) {
     const { p, ctx, errors } = await page(full, { width: w, height: h });
     const tag = `composite ${w}x${h}`;
@@ -447,7 +450,7 @@ if (+version.split('.')[1] >= 5) {
 
 
 // Keyframes: slider row buttons, auto-key, interpolation in the preview and during playback (v0.6.0+).
-if (+version.split('.')[1] >= 6) {
+if (atLeast(6)) {
   for (const [w, h] of [[1280, 720], [390, 844]]) {
     const { p, ctx, errors } = await page(full, { width: w, height: h });
     const tag = `keys ${w}x${h}`;
@@ -542,7 +545,7 @@ if (+version.split('.')[1] >= 6) {
 
 
 // Audio: mix of a video's audio and an audio clip, in sync; mutes, detach, fades, tracks (v0.7.0+).
-if (+version.split('.')[1] >= 7) {
+if (atLeast(7)) {
   for (const [w, h] of [[1280, 720], [390, 844]]) {
     const { p, ctx, errors } = await page(full, { width: w, height: h });
     const tag = `audio ${w}x${h}`;
@@ -662,7 +665,7 @@ if (+version.split('.')[1] >= 7) {
 }
 
 // Text clips and transitions: T button, Text panel, fonts, Transition panel, bow-tie, preview (v0.8.0+).
-if (+version.split('.')[1] >= 8) {
+if (atLeast(8)) {
   for (const [w, h] of [[1280, 720], [390, 844]]) {
     const { p, ctx, errors } = await page(full, { width: w, height: h });
     const tag = `text+transitions ${w}x${h}`;
@@ -818,6 +821,374 @@ if (+version.split('.')[1] >= 8) {
     if (errors.length) fail(`${tag} errors: ` + errors.join(' | '));
     console.log(`${tag}: box ${boxPx}, wipe ${L}/${Rr}, font ${lf.shown}`);
     await ctx.close();
+  }
+}
+
+// Export (v0.9.0+): frame-accurate MP4 with synced audio, rotation, slow path, image/text/transition, dialog.
+if (atLeast(9)) {
+  const media = readFileSync(resolve('tools/testmedia.js'), 'utf8');
+  {
+    const { p, ctx, errors } = await page(full, { width: 1280, height: 800 });
+    await p.addScriptTag({ content: media });
+    // 1. A trimmed H.264 clip: every output frame is the right source frame; audio bursts on time.
+    const r = await p.evaluate(async () => {
+      const file = await __gen({});
+      await Timeline.importFiles([file]); await Media.whenPeaksDone();
+      const c = Store.project.clips[0], m = Media.get(c.mediaId);
+      Object.assign(Store.project.settings, { width: 640, height: 360 });
+      c.inPoint = 0.5; Store.commit('trim');
+      const res = await Export.run({ cancelled: false, progress() {} }, { bitrate: 4e6 });
+      const out = await __analyze(res.blob);
+      return { peaks: !!m.peaks, n: out.frames.length, codes: out.frames.map(f => f.code), ts: out.frames.map(f => f.ts), bursts: out.bursts, bursts2: out.bursts2, audio: out.audio, head: [...new Uint8Array(await res.blob.slice(0, 64).arrayBuffer())].map(x => String.fromCharCode(x)).join('') };
+    });
+    const codesOk = r.n === 75 && r.codes.every((c, i) => c === i + 15) && r.ts.every((t, i) => Math.abs(t - i / 30) < 1e-4);
+    const syncOk = r.bursts.length === 3 && r.bursts.every((b, i) => Math.abs(b - i) < 0.002) && r.bursts2.length === 3 && r.bursts2.every((b, i) => Math.abs(b - r.bursts[i]) < 0.0002);
+    if (!codesOk) fail(`export frames ${r.n} ${r.codes.join(',')}`);
+    if (!syncOk) fail(`export audio sync ${JSON.stringify(r.bursts)} ${JSON.stringify(r.bursts2)}`);
+    if (!r.peaks) fail('streamed waveform for MP4 missing');
+    // v0.10.0+: AAC (in-app encoder here: this browser has no AAC AudioEncoder) with its priming in the edit list.
+    if (atLeast(10) && !(r.audio && r.audio.codec === 'mp4a.40.2' && r.audio.mediaTime === 1024)) fail('export audio is not AAC with priming ' + JSON.stringify(r.audio));
+    if (!/ftyp[\s\S]*moov/.test(r.head)) fail('export is not fast start: ' + r.head);
+    console.log(`export: ${r.n} frames exact, audio ${r.audio && r.audio.codec} bursts ${r.bursts.map(b => b.toFixed(4)).join('/')}`);
+
+    // 2. Rotation (MP4 matrix 90°): the export shows the video upright (portrait in the 16:9 frame).
+    const rot = await p.evaluate(async () => {
+      Store.reset(); Media.clear(); Engine.setTime(0);
+      const file = await __gen({ rot: 90, audio: false, secs: 1 });
+      await Timeline.importFiles([file]);
+      Object.assign(Store.project.settings, { width: 640, height: 360 }); Store.commit('x');
+      const res = await Export.run({ cancelled: false, progress() {} }, { bitrate: 4e6 });
+      const m = Media.all()[0], d = await Mp4.demux(res.blob), v = d.video;
+      const cv = new OffscreenCanvas(640, 360), g = cv.getContext('2d');
+      let got = 0;
+      const dec = new VideoDecoder({ output: f => { if (!got++) g.drawImage(f, 0, 0); f.close(); }, error: () => {} });
+      dec.configure({ codec: v.codec, codedWidth: v.width, codedHeight: v.height, description: v.description });
+      dec.decode(new EncodedVideoChunk({ type: 'key', timestamp: 0, data: new Uint8Array(await res.blob.slice(v.offset[0], v.offset[0] + v.size[0]).arrayBuffer()) }));
+      await dec.flush();
+      const px = (x, y) => [...g.getImageData(x, y, 1, 1).data].slice(0, 3);
+      return { mw: m.width, mh: m.height, red: px(238, 36), gray: px(238, 300), bar: px(100, 180) };
+    });
+    if (!(rot.mw === 360 && rot.mh === 640 && rot.red[0] > 200 && rot.red[1] < 60 && Math.abs(rot.gray[0] - 128) < 20 && rot.bar[0] < 20)) fail('export rotation ' + JSON.stringify(rot));
+    else console.log('export: rotated video upright');
+
+    // 3. WebM (slow path), transition with audio crossfade, text and image.
+    const mix = await p.evaluate(async () => {
+      Store.reset(); Media.clear(); Engine.setTime(0);
+      const c = document.createElement('canvas'); c.width = 320; c.height = 180; const g = c.getContext('2d');
+      const ac = new AudioContext(); const osc = ac.createOscillator(); const gn = ac.createGain(); gn.gain.value = 0.5; const dst = ac.createMediaStreamDestination();
+      osc.frequency.value = 440; osc.connect(gn).connect(dst); osc.start();
+      const rec = new MediaRecorder(new MediaStream([...c.captureStream(30).getVideoTracks(), ...dst.stream.getAudioTracks()]), { mimeType: 'video/webm;codecs=vp8,opus' });
+      const parts = []; rec.ondataavailable = e => parts.push(e.data);
+      let raf; const draw = () => { g.fillStyle = '#c03030'; g.fillRect(0, 0, 320, 180); raf = requestAnimationFrame(draw); };
+      draw(); rec.start(250); await new Promise(r => setTimeout(r, 3000)); rec.stop(); await new Promise(r => rec.onstop = r); cancelAnimationFrame(raf); osc.stop(); ac.close();
+      const webm = new File(parts, 'tone.webm', { type: 'video/webm' });
+      const mp4 = await __gen({ secs: 3 });
+      const ic = new OffscreenCanvas(64, 36); const ig = ic.getContext('2d'); ig.fillStyle = '#0000ff'; ig.fillRect(0, 0, 64, 36);
+      const png = new File([await ic.convertToBlob()], 'blue.png', { type: 'image/png' });
+      await Timeline.importFiles([webm, mp4]); await Media.whenPeaksDone();
+      const P = Store.project; Object.assign(P.settings, { width: 640, height: 360 });
+      const [cw, cm] = P.clips;
+      cw.outPoint = 2; cm.start = 2; cm.inPoint = 0.5; cm.outPoint = 2.5; Store.commit('layout');
+      Timeline.ops.addTransition(P, cw.id, 'end'); Store.commit('tr');
+      const t = Store.makeClip({ type: 'text', trackId: 'V2', start: 0.5, inPoint: 0, outPoint: 1 }); t.text.color = '#00ff00'; Store.addClip(t); Store.commit('text');
+      Engine.setTime(3); await Timeline.importFiles([png], 'here');
+      const ci = Store.project.clips.find(x => x.type === 'image'); ci.outPoint = ci.inPoint + 0.5; Store.commit('img');
+      const res = await Export.run({ cancelled: false, progress() {} }, { bitrate: 4e6 });
+      const d = await Mp4.demux(res.blob), v = d.video;
+      const cv = new OffscreenCanvas(640, 360), q = cv.getContext('2d', { willReadFrequently: true });
+      const info = [];
+      const dec = new VideoDecoder({ output: f => { q.drawImage(f, 0, 0);
+        const img = q.getImageData(0, 0, 640, 360).data; let green = 0; for (let i = 0; i < img.length; i += 4) if (img[i] < 60 && img[i + 1] > 200 && img[i + 2] < 60) green++;
+        info.push({ ts: f.timestamp, px: [...q.getImageData(330, 20, 1, 1).data].slice(0, 3), green }); f.close(); }, error: () => {} });
+      dec.configure({ codec: v.codec, codedWidth: v.width, codedHeight: v.height, description: v.description });
+      for (let i = 0; i < v.n; i++) dec.decode(new EncodedVideoChunk({ type: v.key[i] ? 'key' : 'delta', timestamp: Math.round(Mp4.pts(v, i) * 1e6), data: new Uint8Array(await res.blob.slice(v.offset[i], v.offset[i] + v.size[i]).arrayBuffer()) }));
+      await dec.flush();
+      info.sort((a, b) => a.ts - b.ts);
+      const buf = await new OfflineAudioContext(2, 1, 48000).decodeAudioData(await res.blob.arrayBuffer());
+      const x = buf.getChannelData(0), rms = (a, b) => { let s = 0, n = 0; for (let i = Math.round(a * 48000); i < Math.round(b * 48000); i++) { s += x[i] * x[i]; n++; } return Math.sqrt(s / n); };
+      let burst = null; for (let i = Math.round(2.3 * 48000); i < x.length; i++) if (Math.abs(x[i]) > 0.3) { burst = i / 48000; break; }
+      return { n: v.n, notice: document.getElementById('notice').textContent, f: [15, 60, 75, 95].map(n => info[n]), rms: [rms(0.9, 1.4), rms(1.95, 2.05), rms(2.3, 2.9)], burst };
+    });
+    const [f15, f60, f75, f95] = mix.f, near = (a, b, d = 12) => a.every((x, i) => Math.abs(x - b[i]) <= d);
+    const mixOk = mix.n === 120 && /Slow export for tone\.webm/.test(mix.notice) && f15.green > 2000 && near(f15.px, [192, 48, 45], 20)
+      && near(f60.px, [223, 151, 149], 20) && f60.green === 0 && near(f75.px, [255, 255, 255]) && near(f95.px, [0, 0, 255])
+      && mix.rms[0] > 0.3 && mix.rms[1] > 0.18 && mix.rms[1] < mix.rms[0] && mix.rms[2] < 0.01 && Math.abs(mix.burst - 3) < 0.002;
+    if (!mixOk) fail('export mix ' + JSON.stringify(mix));
+    else console.log(`export: slow path, transition (${f60.px}), text, image, audio crossfade (rms ${mix.rms.map(x => x.toFixed(3)).join('/')}) ok`);
+    if (errors.length) fail('export errors: ' + errors.join(' | '));
+    await ctx.close();
+  }
+  // 5. A long project (v0.10.0+): audio crosses the 60 s render segments; clicks stay on time; min build
+  //    (the AAC Worker is made from the minified source).
+  if (atLeast(10)) {
+    const { p, ctx, errors } = await page(min, { width: 1280, height: 800 });
+    const r = await p.evaluate(async () => {
+      const R = 44100, secs = 70, n = R * secs, bursts = [5, 59.99, 60.013, 60.5, 66.25];
+      const data = new Int16Array(n * 2);
+      for (const b of bursts) { const s0 = Math.round(b * R); for (let i = 0; i < 220; i++) { const v = Math.round(26000 * Math.sin(2 * Math.PI * 2000 * i / R)); data[2 * (s0 + i)] = v; data[2 * (s0 + i) + 1] = v; } }
+      const h = new DataView(new ArrayBuffer(44)); const w = (o, s) => { for (let i = 0; i < 4; i++) h.setUint8(o + i, s.charCodeAt(i)); };
+      w(0, 'RIFF'); h.setUint32(4, 36 + data.byteLength, true); w(8, 'WAVE'); w(12, 'fmt '); h.setUint32(16, 16, true); h.setUint16(20, 1, true); h.setUint16(22, 2, true);
+      h.setUint32(24, R, true); h.setUint32(28, R * 4, true); h.setUint16(32, 4, true); h.setUint16(34, 16, true); w(36, 'data'); h.setUint32(40, data.byteLength, true);
+      const wav = new File([h.buffer, data.buffer], 'clicks.wav', { type: 'audio/wav' });
+      const ic = new OffscreenCanvas(64, 36); const ig = ic.getContext('2d'); ig.fillStyle = '#336699'; ig.fillRect(0, 0, 64, 36);
+      await Timeline.importFiles([new File([await ic.convertToBlob()], 'bg.png', { type: 'image/png' })]);
+      Engine.setTime(0);
+      await Timeline.importFiles([wav]); await Media.whenPeaksDone();
+      const P = Store.project; Object.assign(P.settings, { width: 320, height: 180 });
+      const img = P.clips.find(c => c.type === 'image'); img.outPoint = img.inPoint + 68;
+      const au = P.clips.find(c => c.type === 'audio'); au.start = 1; au.inPoint = 0; au.outPoint = 67;
+      Store.commit('x');
+      const res = await Export.run({ cancelled: false, progress() {} }, { bitrate: 1e6 });
+      const d = await Mp4.demux(res.blob);
+      const buf = await new OfflineAudioContext(2, 1, 48000).decodeAudioData(await res.blob.arrayBuffer());
+      const x = buf.getChannelData(0), found = []; let last = -1e9;
+      for (let i = 0; i < x.length; i++) if (Math.abs(x[i]) > 0.3) { if (i - last > 480) found.push(i / 48000); last = i; }
+      return { vdur: d.video.n / 30, adur: buf.duration, found, expected: bursts.map(b => b + 1) };
+    });
+    const ok = r.vdur === 68 && Math.abs(r.adur - 68) < 1e-6 && r.found.length === r.expected.length && r.found.every((t, i) => Math.abs(t - r.expected[i]) < 0.001);
+    if (!ok) fail('long export ' + JSON.stringify(r));
+    else console.log(`long export (min build): 68 s, clicks ${r.found.map(t => t.toFixed(4)).join('/')}`);
+    if (errors.length) fail('long export errors: ' + errors.join(' | '));
+    await ctx.close();
+  }
+  // 4. The dialog, in both layouts: File > Export… > Export downloads the MP4; Cancel stops.
+  for (const [w, h] of [[1280, 720], [390, 844]]) {
+    const ctx = await browser.newContext({ viewport: { width: w, height: h }, deviceScaleFactor: 2, acceptDownloads: true });
+    await ctx.addInitScript(() => { delete window.showSaveFilePicker; });
+    const p = await ctx.newPage();
+    const errors = [];
+    p.on('pageerror', e => errors.push(e.message));
+    await p.goto(full); await p.waitForTimeout(300);
+    await p.addScriptTag({ content: media });
+    await p.evaluate(async () => {
+      const f = await __gen({ secs: 2 });
+      await Timeline.importFiles([f]); await Media.whenPeaksDone();
+    });
+    const tag = `export dialog ${w}x${h}`;
+    const head = p.locator('#drawer .dp-head', { hasText: 'File' });
+    await head.scrollIntoViewIfNeeded();
+    if (await head.getAttribute('aria-expanded') !== 'true') await head.click();
+    await p.locator('[data-act="export"]').click();
+    await p.selectOption('#ex-quality', 'low');
+    const dl = p.waitForEvent('download', { timeout: 120000 });
+    await p.locator('#job [data-job="export"]').click();
+    const d = await dl;
+    const path = await d.path();
+    const bytes = readFileSync(path);
+    const done = await p.locator('#job .job-body').innerText();
+    if (d.suggestedFilename() !== 'untitled.mp4' || bytes.toString('latin1', 4, 8) !== 'ftyp' || !/Done in/.test(done)) fail(`${tag}: ${d.suggestedFilename()} ${bytes.length} ${done}`);
+    await p.locator('#job [data-job="close"]').click();
+    // Cancel: a longer project at 1080p, cancelled after it starts.
+    await p.evaluate(async () => { const c = Store.project.clips[0]; for (let i = 0; i < 4; i++) { Store.select(c.id); Timeline.actions.duplicate(); } });
+    await p.locator('[data-act="export"]').click();
+    await p.locator('#job [data-job="export"]').click();
+    await p.waitForFunction(() => /frame \d+/.test(document.querySelector('#job .job-what').textContent));
+    if (shots) await p.screenshot({ path: `${shots}/v${version}-export-progress-${w}x${h}.png` });
+    await p.locator('#job [data-job="cancel"]').click();
+    await p.waitForFunction(() => /cancelled/.test(document.querySelector('#job .job-body').textContent), null, { timeout: 30000 });
+    await p.locator('#job [data-job="close"]').click();
+    if (await p.evaluate(() => !document.getElementById('job').hidden)) fail(`${tag}: dialog did not close`);
+    if (shots) await p.screenshot({ path: `${shots}/v${version}-export-${w}x${h}.png` });
+    if (errors.length) fail(`${tag} errors: ` + errors.join(' | '));
+    console.log(`${tag}: downloaded ${bytes.length} bytes, cancel ok`);
+    await ctx.close();
+  }
+}
+
+// Speed and reverse (v0.11.0+): reversed copy and export, time stretch with and without Keep pitch, UI.
+if (atLeast(11)) {
+  const media = readFileSync(resolve('tools/testmedia.js'), 'utf8');
+  {
+    const { p, ctx, errors } = await page(full, { width: 1280, height: 800 });
+    await p.addScriptTag({ content: media });
+    const r = await p.evaluate(async () => {
+      const out = {}, job = { cancelled: false, progress() {} };
+      // 1. Reversed copy: frames in reverse order, keyframe every 15 frames, audio reversed (t -> D - t).
+      await Timeline.importFiles([await __gen({ secs: 3, bursts: [0.7, 1.2] })]); await Media.whenPeaksDone();
+      const m = Media.all()[0];
+      const blob = await Reverse.build(m, job);
+      const a = await __analyze(blob), d = await Mp4.demux(blob);
+      out.rev = { codes: a.frames.map(f => f.code).join(), keys: [...d.video.key].map((k, i) => k ? i : -1).filter(i => i >= 0).join(), bursts: a.bursts, D: m.duration, codec: a.audio && a.audio.codec };
+      const rm = await Media.addDerived(m, 'reversed', blob, 'code (reversed).mp4');
+      // 2. Export of a trimmed reversed clip (source 0.5..2.5 backwards).
+      const c = Store.project.clips[0];
+      Object.assign(Store.project.settings, { width: 640, height: 360 });
+      c.inPoint = 0.5; c.outPoint = 2.5; c.reversed = true; Store.commit('rev');
+      const e = await __analyze((await Export.run(job, { bitrate: 4e6 })).blob);
+      out.exp = { codes: e.frames.map(f => f.code).join(), bursts: e.bursts };
+      Engine.setTime(1); await new Promise(r => setTimeout(r, 300));
+      out.preview = Engine.pools.video.some(x => x.url === rm.url);
+      // 3. Speed 2x: every second frame, bursts at half the time.
+      c.reversed = false; c.inPoint = 0; c.outPoint = 3; Timeline.ops.setSpeed(Store.project, c.id, 2); Store.commit('sp');
+      const s = await __analyze((await Export.run(job, { bitrate: 4e6 })).blob);
+      out.speed = { codes: s.frames.map(f => f.code).join(), bursts: s.bursts };
+      // 4. Audio clip (WAV: 440 Hz tone, noise hits at 1, 2, 3 s) at 2x and 0.5x: Keep pitch on and off.
+      Store.reset(); Media.clear(); Engine.setTime(0);
+      const R = 48000, L = 4 * R, pcm = new Int16Array(L);
+      let seed = 1; const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647 - 0.5;
+      for (let i = 0; i < L; i++) pcm[i] = Math.round(0.25 * Math.sin(2 * Math.PI * 440 * i / R) * 32767);
+      for (const t of [1, 2, 3]) for (let i = 0; i < 2400; i++) pcm[t * R + i] = Math.max(-32767, Math.min(32767, pcm[t * R + i] + Math.round(rnd() * 1.6 * Math.exp(-i / 500) * 32767)));
+      const h = new DataView(new ArrayBuffer(44)), W = (o, x) => [...x].forEach((ch, i) => h.setUint8(o + i, ch.charCodeAt(0)));
+      W(0, 'RIFF'); h.setUint32(4, 36 + L * 2, true); W(8, 'WAVE'); W(12, 'fmt '); h.setUint32(16, 16, true); h.setUint16(20, 1, true); h.setUint16(22, 1, true);
+      h.setUint32(24, R, true); h.setUint32(28, R * 2, true); h.setUint16(32, 2, true); h.setUint16(34, 16, true); W(36, 'data'); h.setUint32(40, L * 2, true);
+      await Timeline.importFiles([new File([h.buffer, pcm.buffer], 'tone.wav', { type: 'audio/wav' })]); await Media.whenPeaksDone();
+      const ac = Store.project.clips[0];
+      out.audio = {};
+      for (const [sp, kp] of [[2, true], [2, false], [0.5, true]]) {
+        Timeline.ops.setSpeed(Store.project, ac.id, sp); ac.keepPitch = kp; Store.commit('s');
+        const buf = await new OfflineAudioContext(1, 1, R).decodeAudioData(await (await Export.run(job, { bitrate: 2e6 })).blob.arrayBuffer());
+        const x = buf.getChannelData(0), hits = []; let last = -1e9;
+        for (let i = 0; i < x.length; i++) if (Math.abs(x[i]) > 0.35) { if (i - last > 9600) hits.push(+(i / R).toFixed(3)); last = i; }
+        const a0 = Math.round(0.2 / sp * R), n = Math.round(0.6 / sp * R); let zc = 0;   // between the hits
+        for (let i = a0 + 1; i < a0 + n; i++) if (x[i - 1] < 0 && x[i] >= 0) zc++;
+        out.audio[sp + (kp ? ' keep' : ' resample')] = { dur: +buf.duration.toFixed(3), hits, hz: Math.round(zc / (0.6 / sp)) };
+      }
+      return out;
+    });
+    const seq = (a, b, step = 1) => { const o = []; for (let i = a; step > 0 ? i <= b : i >= b; i += step) o.push(i); return o.join(); };
+    if (r.rev.codes !== seq(89, 0, -1) || r.rev.keys !== '0,15,30,45,60,75' || r.rev.codec !== 'mp4a.40.2') fail('reverse copy ' + JSON.stringify(r.rev));
+    const revB = [r.rev.D - 1.21, r.rev.D - 0.71];
+    if (!(r.rev.bursts.length === 2 && r.rev.bursts.every((b, i) => Math.abs(b - revB[i]) < 0.003))) fail('reverse copy audio ' + JSON.stringify(r.rev.bursts) + ' want ' + revB);
+    if (r.exp.codes !== seq(74, 15, -1) || !(r.exp.bursts.length === 2 && Math.abs(r.exp.bursts[0] - 1.29) < 0.003 && Math.abs(r.exp.bursts[1] - 1.79) < 0.003)) fail('reversed clip export ' + JSON.stringify(r.exp));
+    if (!r.preview) fail('preview does not play the reversed copy');
+    if (r.speed.codes !== seq(0, 88, 2) || !(Math.abs(r.speed.bursts[0] - 0.35) < 0.003 && Math.abs(r.speed.bursts[1] - 0.6) < 0.003)) fail('2x export ' + JSON.stringify(r.speed));
+    const A = r.audio, hitsOk = (h, sp) => h.length === 3 && h.every((t, i) => Math.abs(t - (i + 1) / sp) < 0.012);
+    if (!(A['2 keep'].dur === 2 && Math.abs(A['2 keep'].hz - 440) <= 8 && hitsOk(A['2 keep'].hits, 2))) fail('2x keep pitch ' + JSON.stringify(A['2 keep']));
+    if (!(A['2 resample'].dur === 2 && Math.abs(A['2 resample'].hz - 880) <= 12 && hitsOk(A['2 resample'].hits, 2))) fail('2x resample ' + JSON.stringify(A['2 resample']));
+    if (!(A['0.5 keep'].dur === 8 && Math.abs(A['0.5 keep'].hz - 440) <= 8 && hitsOk(A['0.5 keep'].hits, 0.5))) fail('0.5x keep pitch ' + JSON.stringify(A['0.5 keep']));
+    if (errors.length) fail('speed/reverse errors: ' + errors.join(' | '));
+    console.log(`reverse: copy ${r.rev.codes.split(',').length} frames, keys ${r.rev.keys}; clip export exact; speed: 2x frames exact; audio ${JSON.stringify(A)}`);
+    await ctx.close();
+  }
+  // UI: Reverse (job dialog once, then instant), undo/redo, speed typed in, Keep pitch toggle; both layouts, min build.
+  for (const [w, h] of [[1280, 720], [390, 844]]) {
+    const { p, ctx, errors } = await page(min, { width: w, height: h });
+    await p.addScriptTag({ content: media });
+    await p.evaluate(async () => {
+      await Timeline.importFiles([await __gen({ secs: 3 })]); await Media.whenPeaksDone();
+      Store.project.selection = { kind: 'clip', id: Store.project.clips[0].id }; Store.commit('sel');
+    });
+    const btn = p.locator('[data-panel="clip"] [data-act="reverse"]');
+    await btn.scrollIntoViewIfNeeded(); await btn.click();
+    await p.waitForSelector('#job:not([hidden]) .job-bar', { timeout: 5000 });
+    await p.waitForFunction(() => document.getElementById('job').hidden, null, { timeout: 30000 });
+    const a = await p.evaluate(() => [Store.project.clips[0].reversed, Media.all().length]);
+    await btn.click(); const off = await p.evaluate(() => Store.project.clips[0].reversed);
+    await btn.click(); await p.waitForTimeout(100);
+    const b = await p.evaluate(() => [Store.project.clips[0].reversed, Media.all().length, document.getElementById('job').hidden]);
+    const ur = await p.evaluate(() => { document.querySelector('[aria-label="Undo"]').click(); const x = Store.project.clips[0].reversed; document.querySelector('[aria-label="Redo"]').click(); return [x, Store.project.clips[0].reversed]; });
+    await p.locator('[data-panel="clip"] .sl[data-param="speed"] .sl-val').click();
+    await p.keyboard.press('Control+A'); await p.keyboard.type('2'); await p.keyboard.press('Enter');
+    const sp = await p.evaluate(() => { const c = Store.project.clips[0]; return [c.speed, +(Store.clipEnd(c) - c.start).toFixed(4), !document.querySelector('[data-act="keepPitch"]').closest('.dp-seg').hidden]; });
+    await p.locator('[data-act="keepPitch"]').click();
+    const kp = await p.evaluate(() => Store.project.clips[0].keepPitch);
+    const want = JSON.stringify([[true, 2], false, [true, 2, true], [false, true], [2, 1.5, true], false]);
+    const got = JSON.stringify([a, off, b, ur, sp, kp]);
+    if (got !== want) fail(`speed/reverse UI ${w}x${h}: ${got} want ${want}`);
+    if (shots) await p.screenshot({ path: `${shots}/v${version}-speed-reverse-${w}x${h}.png` });
+    if (errors.length) fail(`speed/reverse UI ${w}x${h} errors: ` + errors.join(' | '));
+    console.log(`speed/reverse UI ${w}x${h} ok`);
+    await ctx.close();
+  }
+}
+
+// Project files and autosave (v0.12.0+), minified build: save, close the tab, restore, open the saved file.
+if (atLeast(12)) {
+  const url = min, media = readFileSync(resolve('tools/testmedia.js'), 'utf8');
+  const ctx = await browser.newContext({ viewport: { width: 1280, height: 720 }, acceptDownloads: true });
+  await ctx.addInitScript(() => { delete window.showSaveFilePicker; });
+  const errors = [];
+  const open = async () => { const p = await ctx.newPage(); p.on('pageerror', e => errors.push(e.message)); p.on('console', m => { if (m.type() === 'error') errors.push(m.text()); }); p.on('dialog', d => d.accept()); await p.goto(url); await p.addScriptTag({ content: media }); await p.waitForTimeout(300); return p; };
+  const state = p => p.evaluate(async () => {
+    const { selection, ...rest } = Store.project;
+    const ents = Media.all().map(m => { const e = Media.entry(m); return JSON.stringify(e); }).sort();
+    const sums = {};
+    for (const m of Media.all().sort((a, b) => a.id < b.id ? -1 : 1)) { const u = new Uint8Array(await m.blob.arrayBuffer()); let h = 0; for (let i = 0; i < u.length; i++) h = (h * 31 + u[i]) | 0; sums[m.id] = u.length + ':' + h; }
+    const fonts = (Store.project.fonts || []).map(f => document.fonts.check(`20px "${f.family}"`));
+    return JSON.stringify({ p: rest, ents, sums, fonts });
+  });
+  // 1. Build a project: MP4 (audio), image, text in a loaded font, reversed + speed, transition, keyframes.
+  let p = await open();
+  await p.evaluate(async () => {
+    Object.assign(Store.project.settings, { width: 640, height: 360 });
+    await Timeline.importFiles([await __gen({ secs: 3 }), await __gen({ secs: 2, bursts: [0.3] })]); await Media.whenPeaksDone();
+    const oc = new OffscreenCanvas(64, 36); oc.getContext('2d').fillStyle = '#0f0'; oc.getContext('2d').fillRect(0, 0, 64, 36);
+    Engine.setTime(0.5); await Timeline.importFiles([new File([await oc.convertToBlob()], 'green.png', { type: 'image/png' })], 'here');
+    const [a, b] = Store.project.clips;
+    Store.project.name = 'Persist test';
+    const m = Media.get(b.mediaId);
+    Media.addDerived(m, 'reversed', await Reverse.build(m, { cancelled: false, progress() {} }), 'r.mp4').then(() => {});
+    await new Promise(r => setTimeout(r, 500));
+    b.reversed = true; Timeline.ops.setSpeed(Store.project, b.id, 1.5);
+    Timeline.ops.addTransition(Store.project, a.id, 'end');
+    Keys.set(a, 'opacity', 0.5, 30, 30);
+    // A text clip in a font loaded from a file (one of the embedded fonts, as a file).
+    const src = [...document.querySelectorAll('style')].map(x => x.textContent).join('').match(/url\((data:[^)]+)\)/)[1];
+    const fm = await Media.addFont(new File([await (await fetch(src)).blob()], 'My Font.woff2'));
+    Store.project.fonts.push({ mediaId: fm.id, family: fm.family, label: fm.label });
+    const tx = Store.makeClip({ type: 'text', trackId: 'V2', start: 2, outPoint: 1 }); tx.text.content = 'Saved'; tx.text.font = fm.family;
+    Store.project.clips.push(tx);
+    Store.commit('setup');
+  });
+  const s1 = await state(p);
+  // Save through the File panel (download).
+  await p.evaluate(() => Drawer.setOpen('file', true)); await p.waitForTimeout(400);
+  await p.locator('[data-panel="file"] [data-act="saveProject"]').scrollIntoViewIfNeeded();
+  await p.locator('[data-panel="file"] [data-act="saveProject"]').click();
+  const [dl] = await Promise.all([p.waitForEvent('download'), p.locator('#job [data-job="save"]').click()]);
+  const path = join(tmpdir(), 'neocut-check-' + dl.suggestedFilename());
+  await dl.saveAs(path);
+  const exp1 = await p.evaluate(async () => { const r = await __analyze((await Export.run({ cancelled: false, progress() {} }, { bitrate: 3e6 })).blob); return JSON.stringify({ codes: r.frames.map(f => f.code), px: r.frames.map(f => f.px), bursts: r.bursts }); });
+  // Wait for autosave (2 s debounce), then close the tab.
+  await p.waitForTimeout(2500);
+  await p.close();
+  // 2. Reopen: restore prompt.
+  p = await open();
+  await p.waitForSelector('#job:not([hidden])', { timeout: 5000 });
+  const title = await p.locator('#job h2').textContent();
+  await p.locator('#job [data-job="restore"]').click();
+  await p.waitForFunction(() => document.getElementById('job').hidden && Store.project.clips.length > 0, null, { timeout: 10000 });
+  const s2 = await state(p);
+  const exp2 = await p.evaluate(async () => { const r = await __analyze((await Export.run({ cancelled: false, progress() {} }, { bitrate: 3e6 })).blob); return JSON.stringify({ codes: r.frames.map(f => f.code), px: r.frames.map(f => f.px), bursts: r.bursts }); });
+  // 3. New project, then open the saved file (with confirm).
+  await p.evaluate(() => { Store.reset(); Media.clear(); });
+  await p.locator('#project-input').setInputFiles(path);
+  await p.waitForFunction(() => Store.project.clips.length > 0, null, { timeout: 10000 });
+  const s3 = await state(p);
+  const undoOff = await p.evaluate(() => !Store.canUndo);
+  await p.waitForTimeout(2500);
+  await p.close();
+  // 4. Discard.
+  p = await open();
+  await p.waitForSelector('#job:not([hidden])', { timeout: 5000 });
+  await p.locator('#job [data-job="discard"]').click();
+  await p.waitForFunction(() => Autosave.status === 'on', null, { timeout: 5000 });
+  const emptyAfterDiscard = await p.evaluate(() => Store.project.clips.length === 0);
+  await p.close();
+  p = await open();
+  const noPrompt = await p.evaluate(() => document.getElementById('job').hidden);
+  // 5. Bad file.
+  const bad = join(tmpdir(), 'neocut-check-bad.neocut');
+  writeFileSync(bad, 'not a project');
+  await p.locator('#project-input').setInputFiles(bad);
+  await p.waitForTimeout(300);
+  const notice = await p.evaluate(() => document.getElementById('notice').textContent);
+  const st = await p.evaluate(() => Autosave.status);
+  const res = { title, same12: s1 === s2, same13: s1 === s3, exportSame: exp1 === exp2, undoOff, emptyAfterDiscard, noPrompt, notice: /not a neocut project/.test(notice), st };
+  if (JSON.stringify(res) !== JSON.stringify({ title: 'Restore last session?', same12: true, same13: true, exportSame: true, undoOff: true, emptyAfterDiscard: true, noPrompt: true, notice: true, st: 'on' })) fail('project files / autosave ' + JSON.stringify(res));
+  else console.log(`project file ${statSync(path).size} bytes: save, close tab, restore, open: identical project, media and export; discard ok; bad file refused`);
+  if (errors.length) fail('project files / autosave errors: ' + errors.join(' | '));
+  await ctx.close();
+
+  // No IndexedDB: a notice, and the app works.
+  {
+    const c2 = await browser.newContext();
+    await c2.addInitScript(() => { delete window.indexedDB; });
+    const p2 = await c2.newPage();
+    await p2.goto(min); await p2.waitForTimeout(300);
+    const r2 = await p2.evaluate(() => [Autosave.status, document.getElementById('notice').textContent]);
+    if (r2[0] !== 'unavailable' || !/Autosave is not available/.test(r2[1])) fail('no IndexedDB: ' + r2); else console.log('no IndexedDB: notice ok');
+    await c2.close();
   }
 }
 

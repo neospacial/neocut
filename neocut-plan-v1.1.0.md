@@ -2,7 +2,9 @@
 
 Changes from v1.0.0: in-app AAC-LC encoder as a fallback (§8.7), pitch toggle with in-app time stretch (§10), autosave to IndexedDB (§11.4), new phases (§15). No on-preview handles. No proxies. All open questions are closed.
 
-Amendments during the build (user decisions): minimum panel sizes (§2.2), `Preview` module (§1.1), + button moved to phase v0.2.0 (§15), tracks shrink to fit the timeline (§3.2), memory limits for images, thumbnails and waveforms (§7.1), streamed waveforms for large files in phase v0.9.0 (§15), clip mute field (§1.2), audio tracks only when used and audio import at the playhead (§1.1, §3.2, §3.5), detach audio placement (§4.2), built-in fonts and font files (§6.6), add menu and second + button (§3.5), transition details with audio crossfade and blend modes (§6.5), preview zoom in the transport bar (§2.3, §4.1).
+Amendments during the build (user decisions): minimum panel sizes (§2.2), `Preview` module (§1.1), + button moved to phase v0.2.0 (§15), tracks shrink to fit the timeline (§3.2), memory limits for images, thumbnails and waveforms (§7.1), streamed waveforms for large files in phase v0.9.0 (§15), clip mute field (§1.2), audio tracks only when used and audio import at the playhead (§1.1, §3.2, §3.5), detach audio placement (§4.2), built-in fonts and font files (§6.6), add menu and second + button (§3.5), transition details with audio crossfade and blend modes (§6.5), preview zoom in the transport bar (§2.3, §4.1), export details found in v0.9.0 (§8.1–§8.6), AAC encoder details and native AAC delay measurement (§8.1, §8.7), `index.html` copy (§14.1), reverse and speed details found in v0.11.0 (§9, §10), project file and autosave details found in v0.12.0 (§11).
+
+v1.0.0 review notes (not user decisions): measurements and fixes in §15.1; drag threshold and edit limits in §3.7.
 
 Language: ASD-STE100 Simplified Technical English.
 Audience: an LLM coding agent (Claude Code) that builds the app phase by phase.
@@ -73,6 +75,7 @@ Write each module as an object or closure in its own clearly marked section. Use
 | `Codec` | WebCodecs wrappers: decode, encode, backpressure |
 | `Jobs` | Long jobs with progress bar and cancel: reverse, export, save |
 | `Export` | Frame-accurate render to MP4 |
+| `Reverse` | Reversed copy of a media file (§9), made by a job and kept as derived media (added in v0.11.0) |
 | `ProjectIO` | `.neocut` save and load |
 | `Tests` | Self-tests (stripped in min build) |
 
@@ -248,6 +251,8 @@ Top layer first. Horizontal (top to bottom) and vertical (left to right) use the
 - During a move, a ghost clip follows the pointer. On V1 an insert marker shows where the clip will go.
 - Moving across the track axis changes the track. Video, image and text clips go to V1 or V2 only. Audio clips go to audio tracks only.
 - Trim limits: a video clip cannot trim past its source media. Images and text have no limit. Minimum clip length: 1 frame.
+- Drag threshold (v1.0): a pointer must move 10 px (touch, pen) or 4 px (mouse) before a press becomes a scroll, move or trim. A finger drifts more than a mouse; with less, taps and long presses turn into scrolls.
+- Before each undo step is saved (with the audio track and transition rules), fade in + fade out are limited to the clip length: the fade out gives way first, then the fade in, as in the Audio panel (v1.0: a trim or split could leave them longer than the clip). A trim with no room (the clip already at its source limit) changes nothing. A speed change is limited so that the clip stays at least 1 frame long.
 
 ### 3.8 Snapping
 
@@ -293,6 +298,8 @@ Detach audio: a new audio clip (same media, times, speed, volume/pan keys) goes 
 | Transition | Type, duration, delete. For a selected V1 clip: Add at start, Add at end (or select the transition that is there) | selected transition, V1 clips |
 | Project | Resolution, frame rate, background color, project name | always |
 | File | Save project, open project, export, new project | always |
+
+Project and File panels (v0.9.0): resolution presets 4K UHD, 1440p, 1080p, 720p, vertical 1080×1920 and 720×1280, square 1080×1080, portrait 1080×1350; frame rates 24, 25, 30, 50, 60, 23.976, 29.97, 59.94. A frame rate change moves clip starts onto the new frame grid. New project asks first when the project has clips. Save project and Open project arrive with `ProjectIO` (§15).
 
 ### 4.3 Slider row
 
@@ -454,7 +461,7 @@ Normal, multiply, screen, overlay, soft light, add, darken, lighten, difference.
 - For MP4/MOV files, also parse with `Mp4.demux` (codec, keyframe index, timescale). Check `VideoDecoder.isConfigSupported`. Mark media that export cannot decode (see §8.4 slow path).
 - Audio peaks: `decodeAudioData` on the file, compute min/max per 256 samples, then build 2 coarser levels. Keep the peaks. Release the `AudioBuffer`.
   - Decode at 12 kHz and scale the block size (64 samples = 256 at 48 kHz), so the time resolution is the same and the decoded buffer is 4x smaller.
-  - Files over 512 MB: no `decodeAudioData` (the whole file and its decoded audio would have to be in memory). Until v0.9.0 they have no waveform. From v0.9.0, their peaks are computed in pieces: demux the audio track with `Mp4.demux`, decode a few seconds at a time with `AudioDecoder`, add to the peaks and release each piece. Peak memory stays small whatever the file size. This path can also be used for every MP4/MOV file.
+  - Files over 512 MB: no `decodeAudioData` (the whole file and its decoded audio would have to be in memory). Until v0.9.0 they have no waveform. From v0.9.0, their peaks are computed in pieces: demux the audio track with `Mp4.demux`, decode a few seconds at a time with `AudioDecoder`, add to the peaks and release each piece. Peak memory stays small whatever the file size. This path is used for every MP4/MOV file whose audio codec `AudioDecoder` supports (v0.9.0); other files use `decodeAudioData` up to 512 MB.
 - Images: `createImageBitmap`. Store the original Blob.
   - The decoded bitmap is at most 4096 px on the long side (RAM, and the GPU texture limit of most phones). `width`/`height` keep the original size.
   - A bitmap that no clip uses is released and decoded again from the Blob when needed (for example after undo).
@@ -476,11 +483,17 @@ At startup and before export, check:
 - `AudioEncoder.isConfigSupported({ codec: 'mp4a.40.2', sampleRate: 48000, numberOfChannels: 2, bitrate: 192000 })`.
 - If the AAC check passes, use `AudioEncoder`. If it fails, use the in-app encoder (§8.7). Show a small notice in the export dialog: "Using built-in AAC encoder".
 - Run this check once at startup. Store the result in `Env.aacPath = 'native' | 'builtin'`.
+- Level (v0.9.0): the H.264 level comes from the project size, frame rate and bitrate (Table A-1 limits), for example `avc1.640028` at 1080p30 and `avc1.640033` at 4K30.
+- v0.9.0 only: until the in-app AAC encoder existed (v0.10.0), the `builtin` path encoded Opus in MP4 (`Opus`/`dOps`). From v0.10.0, export audio is always AAC.
+- Native AAC delay (v0.10.0): encoders add a platform-specific delay (priming). Before the first export, `Codec.aacDelay` encodes an impulse with `AudioEncoder`, decodes it with `AudioDecoder` and measures the shift; that is the `elst` media time. If it cannot be measured (no AAC decoder, odd result), the in-app encoder is used, whose delay is known (1024).
 
 ### 8.2 Export dialog
 
 - Settings: quality preset (Low / Medium / High / Custom bitrate), range (whole project). Resolution and frame rate come from Project settings.
 - Show a progress bar, elapsed time, estimated time left, and a Cancel button.
+- Quality presets (v0.9.0): Low 4, Medium 8, High 16 Mbps at 1080p30, scaled by pixel count and by (fps / 30)^0.75; Custom 0.5–100 Mbps.
+- Where `showSaveFilePicker` exists, the file is chosen when Export is pressed (the picker needs the tap), and the finished file is written to it. Else the file downloads. "Download again" stays available until the dialog closes.
+- While the dialog is open, editing shortcuts are off.
 
 ### 8.3 Video path (frame accurate)
 
@@ -491,13 +504,16 @@ At startup and before export, check:
    - `new VideoFrame(canvas, { timestamp: n * 1e6 / fps, duration: 1e6 / fps })`.
    - `encoder.encode(frame, { keyFrame: n % (fps * 2) === 0 })`. Close the frame.
    - Backpressure: if `encoder.encodeQueueSize > 8`, wait for the `dequeue` event.
-3. Collect `EncodedVideoChunk` data and timestamps for the muxer.
+3. Collect `EncodedVideoChunk` data and timestamps for the muxer. Encoded data is copied into 4 MB Blob blocks as it arrives, so the encoded file is not kept in JS memory.
+4. Rotation (v0.9.0): phone video stores a rotation in the `tkhd` matrix. Decoded frames are not rotated, so the compositor turns them in the layer shader (`u_rot`, quarter turns). Clip geometry uses the rotated (display) size, as the preview does.
+5. Decoder streams read sample data in windows of up to 2 MB, only over runs of samples that are next to each other in the file. A stream is closed when its clip is no longer visible. If a decoder fails, that clip switches to the slow path.
 
 ### 8.4 Slow path (media without a demuxer, for example WebM)
 
 - Seek a hidden `<video>` to each needed time, wait for `seeked` + `requestVideoFrameCallback`, then use `new VideoFrame(video)`.
 - This path is slow. Show a notice that names the clip.
 - A WebM demuxer is out of scope for v1.0.0.
+- The slow path also covers MP4/MOV with a codec the browser cannot decode with `VideoDecoder`, and fragmented MP4.
 
 ### 8.5 Audio path
 
@@ -540,6 +556,15 @@ Scope (quality "within reason", not a reference encoder):
 - Encoder delay: 1024 samples of priming. Write an `edts/elst` box so players skip the priming.
 - Speed: run in a `Worker` built from a Blob URL (no external file). Process in blocks so the UI stays responsive.
 
+Implementation notes (v0.10.0):
+- MDCT through a 512-point complex FFT (DCT-IV with pre- and post-twiddles), checked against the direct formula. Spectral values are in 16-bit PCM units with the standard's forward factor 2, so a float decoder returns the input level.
+- Psychoacoustics: band energy, a small spreading term (5% from the band below, 2% from the band above), allowed noise 17 dB under that, never below the ATH (Terhardt formula, 96 dB SPL = full scale).
+- Scalefactor per band: the coarsest value whose measured quantization noise (quantize, dequantize, compare) stays under the allowed noise. Rate loop: one offset for all bands, 1.5 dB per step, moved until the frame fits its budget (mean bits + half the reservoir) or uses it fully; bands under the moved threshold are not coded. Scalefactor differences are clamped to ±60.
+- Codebook per band: the one with the fewest bits among those whose largest value fits; sections are runs of equal codebooks.
+- M/S per band when the smaller of mid and side has less than 15% of the smaller of left and right; both then get half the lower threshold.
+- The Worker is made from the module's own source (`aacCore.toString()`), so it also works in the minified build. The Worker keeps the last 1024 samples between calls; output frames do not depend on how the audio is split into pieces.
+- Measured in Chromium: 1 kHz sine 40 dB SNR, mixed tones 34 dB, at about 192 kb/s; about 35 ms of CPU per second of stereo audio.
+
 Self-test: encode a 1 s 1 kHz sine and a 2 s noise burst. Decode the result with `AudioDecoder` (if it supports AAC) or `decodeAudioData` on a muxed MP4. Check length and SNR > 20 dB on the sine.
 
 ---
@@ -569,6 +594,16 @@ User decision: create a reversed copy of the media once, store it with the proje
 - Reverse again sets `clip.reversed = false`. Keep the derived media.
 - When no clip uses a derived media file, the save step can drop it (ask the user in the save dialog).
 
+### 9.3 Implementation notes (v0.11.0)
+
+- One time map for video and audio: source time `t` is time `D - t` in the copy, where `D` is the source media duration. A source frame shown over `[p, p_next)` is shown over `[D - p_next, D - p)` in the copy (variable frame rate is kept). The derived media keeps the source's `duration`, so `revIn = D - outPoint` holds exactly.
+- Audio is decoded 20 s at a time from the end (not the full audio at once), each piece reversed and encoded. 44.1/48 kHz MP4 audio keeps its rate; other files go through `decodeAudioData` at 48 kHz. AAC: the browser's encoder or the in-app one, as for export (§8.7).
+- Video bitrate of the copy: 1.5 × the source's, 2–80 Mbps (short GOPs cost bits). Files without a fast reader (WebM, §8.4) are reversed through a hidden `<video>`, one seek per frame (slow).
+- Audio-only media can be reversed (the copy has only an audio track).
+- Thumbnails and waveforms of a reversed clip are drawn from the source, mirrored; only playback and export use the copy.
+- Trim and split of a reversed clip: the timeline start edge moves the out-point, the end edge moves the in-point; split gives the left part the end of the source range.
+- The Reverse button is a toggle in the Clip panel. Reverse and un-reverse are undo steps; the copy is made once per media.
+
 ---
 
 ## 10. Speed
@@ -580,6 +615,9 @@ User decision: create a reversed copy of the media once, store it with the proje
 - Toggle "Keep pitch" in the Clip panel, under the speed slider. Default: on. It shows only when speed ≠ 1.
   - On: the audio keeps its pitch (time stretch).
   - Off: the audio is resampled (pitch goes up when faster, down when slower).
+- Speed applies to video and audio clips (not images or text). The slider is logarithmic (1× in the middle); tap the value to type one.
+- Keyframes stay on their source frames (their times scale with the speed). Fades are limited to the new clip length.
+- Free tracks: when the clip gets longer and would overlap the next clip, the later clips on that track move right by the overlap. A shorter clip moves nothing.
 
 ### 10.2 Time stretch (`Stretch`)
 
@@ -599,6 +637,12 @@ Algorithm: phase vocoder with identity phase locking and transient phase reset. 
 - Cache the stretched result per clip key `(mediaId, inPoint, outPoint, speed, reversed)` during one export.
 
 Self-test: stretch a 440 Hz sine by 0.5× and 2×. Check the output length (±1 hop) and that the strongest FFT bin stays at 440 Hz (±1 bin).
+
+Implementation notes (v0.11.0):
+- The real FFT of size N runs as a complex FFT of size N/2. The Worker is built from the module's own source.
+- Transient test: flux above mean + 2·stddev of the last 20 frames, above 1.5 × the mean, and above 20 % of the frame's total magnitude (a steady tone never resets its phases).
+- In export, a clip's whole play range is decoded and stretched once, then each 60 s segment takes its piece; the result is freed after the clip's last segment.
+- Measured: 440 Hz stays at 440 Hz from 0.25× to 4× (sine SNR > 90 dB), drum-like onsets stay within 5 ms; about 30 ms of CPU per second of stereo audio.
 
 ---
 
@@ -658,6 +702,16 @@ Manifest:
 - Quota: if a write fails with a quota error, stop media autosave and show a notice: "Autosave is off for media. Save the project to a file." Continue to save the state.
 - If IndexedDB is not available (for example some `file://` setups), disable autosave and show a one-time notice.
 
+### 11.5 Implementation notes (v0.12.0)
+
+- Manifest media entries also carry `kind`, `hasAudio`, `fps`, `codec`; fonts carry `family` and `label` (a text clip refers to the family, so a font keeps its media id); reversed copies carry `derivedFrom`. Peaks are base64 of the Int8 levels.
+- The file holds the media that clips and loaded fonts use, plus their reversed copies. The Save dialog has a checkbox (on by default) "Keep reversed copies that no clip uses"; off drops them and their links. Media that nothing uses is not saved.
+- Open: the media entries are restored with their ids and saved metadata (nothing is read from the Blobs except font data). Missing fields of older files get their defaults. The undo history starts at the opened project. A newer format version, a file that is not a project, or a damaged (short) file shows a notice and changes nothing.
+- File panel: Save project…, Open project…, Export…, New project. Open asks first if the current project has clips.
+- Autosave starts only after the restore question is answered (or when there is nothing to restore), so the saved session is never overwritten before the user decides. The prompt shows the project name, clip count and last change time. A state with no clips does not prompt.
+- The autosave state record holds the project and the media entries (without offsets); the `media` store holds only the Blobs. Media missing from the store at restore (quota) is reported in a notice; its clips stay.
+- One tab owns the autosave record: the tab that last started autosave (after its restore question) writes an owner id into it. Each state write checks the owner in the same transaction; a tab that no longer owns it stops autosaving and shows "Autosave continues in another tab." This also stops a tab that is closing from overwriting a new tab's Discard or restore.
+
 ---
 
 ## 12. Error screen and environment
@@ -685,6 +739,7 @@ Manifest:
 - `build.mjs` (Node). Inputs: `src/neocut.html`, `src/fonts/` (built-in fonts, §6.6). Outputs:
   - `dist/neocut-vX.Y.Z.html`: full file, with self-tests.
   - `dist/neocut-vX.Y.Z.min.html`: remove the `Tests` module (between its markers), then minify JS, CSS and HTML.
+  - `index.html` in the repository root: an exact copy of the latest `.min.html` (user decision).
 - Read the version from one constant `APP_VERSION` in the source.
 
 ### 14.2 Self-tests
@@ -715,6 +770,16 @@ Each phase delivers `neocut-vX.Y.Z.html` and `neocut-vX.Y.Z.min.html`. Each phas
 | v1.0.0 | Polish + performance | Test 3 video layers, memory checks on phones, gesture tuning, empty states, notices | Smooth on a mid-range Android phone at 1080p |
 
 ---
+
+### 15.1 v1.0.0 review notes
+
+Measured in headless Chromium with a software GPU (SwiftShader); a check on a mid-range Android phone is still needed.
+
+- Memory: 6 cycles of import, play, select, speed, reverse, export, save/reopen and reset. JS heap levels off at about 3.2 MB, DOM nodes and event listeners stay flat, no decoder, encoder, worker or extra WebGL context stays open, and media elements release their source. Cancelled exports and reverse jobs, and an export from a damaged file, also leave nothing open.
+- CPU: 0 % when idle (empty or paused project). During playback, one style recalc and one small layout (about 0.2 ms) per frame, from the timecode. App script is under 2 % of the frame time; the rest is the GPU (software here) and the video upload.
+- Three video layers (V1 transition + V2 overlay): every frame drawn, 3 video decoders, clock in real time. Export time is mostly `new VideoFrame(canvas)`, which is a pixel read-back on a software GPU and a GPU copy on real hardware.
+- Edit fuzz: about 14,000 random edits (move, trim, split, duplicate, delete, speed, reverse, detach, transitions, fades, keys, text, undo, redo) with invariants after each step (V1 packed, no overlaps, frame grid, source ranges, fades, transitions at cuts, audio tracks A1..An with clips) and a project file round trip. Found and fixed: fades longer than the clip, a speed change to less than a frame, a trim past the source of such a clip.
+- Empty states: the timeline hint shows in both layouts (it was under the lanes in the vertical layout); with no clips the Clip panel says how to add one.
 
 ## 16. Open questions
 
