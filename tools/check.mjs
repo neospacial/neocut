@@ -10,6 +10,8 @@ const version = process.argv[2] || /APP_VERSION\s*=\s*'([\d.]+)'/.exec(readFileS
 const full = 'file://' + resolve(`dist/neocut-v${version}.html`);
 const min = 'file://' + resolve(`dist/neocut-v${version}.min.html`);
 const shots = process.env.SHOTS;
+// Phase gate: true from v0.<minor>.0 on (any 1.x includes every 0.x phase).
+const atLeast = minor => { const [a, b] = version.split('.').map(Number); return a >= 1 || b >= minor; };
 const browser = await chromium.launch({ args: ['--enable-unsafe-swiftshader', '--use-angle=swiftshader', '--autoplay-policy=no-user-gesture-required'] });
 let failed = 0;
 const fail = m => { failed++; console.log('FAIL', m); };
@@ -103,7 +105,7 @@ async function makeWebm(p, seconds = 3) {
     return btoa(bin);
   }, seconds);
 }
-if (+version.split('.')[1] >= 2) {
+if (atLeast(2)) {
   for (const [w, h] of [[1280, 720], [390, 844]]) {
     const { p, ctx, errors } = await page(full, { width: w, height: h });
     const b64 = await makeWebm(p);
@@ -147,7 +149,7 @@ if (+version.split('.')[1] >= 2) {
 
 
 // Scroll scrubs the preview in both modes (v0.3.0+).
-if (+version.split('.')[1] >= 3) {
+if (atLeast(3)) {
   for (const [w, h] of [[1280, 720], [390, 844], [844, 390]]) {
     const { p, ctx, errors } = await page(full, { width: w, height: h });
     const b64 = await makeWebm(p, 4);
@@ -217,7 +219,7 @@ if (+version.split('.')[1] >= 3) {
 
 
 // Editing with mouse and with touch, both layouts (v0.4.0+).
-if (+version.split('.')[1] >= 4) {
+if (atLeast(4)) {
   for (const input of ['mouse', 'touch']) for (const [w, h] of [[1280, 720], [390, 844]]) {
     const ctx = await browser.newContext({ viewport: { width: w, height: h }, deviceScaleFactor: 1, hasTouch: input === 'touch' });
     const p = await ctx.newPage();
@@ -349,7 +351,7 @@ if (+version.split('.')[1] >= 4) {
 
 
 // Two stacked clips composite in real time; Transform/Compositing/Color panels drive them (v0.5.0+).
-if (+version.split('.')[1] >= 5) {
+if (atLeast(5)) {
   for (const [w, h] of [[1280, 720], [390, 844]]) {
     const { p, ctx, errors } = await page(full, { width: w, height: h });
     const tag = `composite ${w}x${h}`;
@@ -448,7 +450,7 @@ if (+version.split('.')[1] >= 5) {
 
 
 // Keyframes: slider row buttons, auto-key, interpolation in the preview and during playback (v0.6.0+).
-if (+version.split('.')[1] >= 6) {
+if (atLeast(6)) {
   for (const [w, h] of [[1280, 720], [390, 844]]) {
     const { p, ctx, errors } = await page(full, { width: w, height: h });
     const tag = `keys ${w}x${h}`;
@@ -543,7 +545,7 @@ if (+version.split('.')[1] >= 6) {
 
 
 // Audio: mix of a video's audio and an audio clip, in sync; mutes, detach, fades, tracks (v0.7.0+).
-if (+version.split('.')[1] >= 7) {
+if (atLeast(7)) {
   for (const [w, h] of [[1280, 720], [390, 844]]) {
     const { p, ctx, errors } = await page(full, { width: w, height: h });
     const tag = `audio ${w}x${h}`;
@@ -663,7 +665,7 @@ if (+version.split('.')[1] >= 7) {
 }
 
 // Text clips and transitions: T button, Text panel, fonts, Transition panel, bow-tie, preview (v0.8.0+).
-if (+version.split('.')[1] >= 8) {
+if (atLeast(8)) {
   for (const [w, h] of [[1280, 720], [390, 844]]) {
     const { p, ctx, errors } = await page(full, { width: w, height: h });
     const tag = `text+transitions ${w}x${h}`;
@@ -823,7 +825,7 @@ if (+version.split('.')[1] >= 8) {
 }
 
 // Export (v0.9.0+): frame-accurate MP4 with synced audio, rotation, slow path, image/text/transition, dialog.
-if (+version.split('.')[1] >= 9 || +version.split('.')[0] >= 1) {
+if (atLeast(9)) {
   const media = readFileSync(resolve('tools/testmedia.js'), 'utf8');
   {
     const { p, ctx, errors } = await page(full, { width: 1280, height: 800 });
@@ -845,7 +847,7 @@ if (+version.split('.')[1] >= 9 || +version.split('.')[0] >= 1) {
     if (!syncOk) fail(`export audio sync ${JSON.stringify(r.bursts)} ${JSON.stringify(r.bursts2)}`);
     if (!r.peaks) fail('streamed waveform for MP4 missing');
     // v0.10.0+: AAC (in-app encoder here: this browser has no AAC AudioEncoder) with its priming in the edit list.
-    if (+version.split('.')[1] >= 10 && !(r.audio && r.audio.codec === 'mp4a.40.2' && r.audio.mediaTime === 1024)) fail('export audio is not AAC with priming ' + JSON.stringify(r.audio));
+    if (atLeast(10) && !(r.audio && r.audio.codec === 'mp4a.40.2' && r.audio.mediaTime === 1024)) fail('export audio is not AAC with priming ' + JSON.stringify(r.audio));
     if (!/ftyp[\s\S]*moov/.test(r.head)) fail('export is not fast start: ' + r.head);
     console.log(`export: ${r.n} frames exact, audio ${r.audio && r.audio.codec} bursts ${r.bursts.map(b => b.toFixed(4)).join('/')}`);
 
@@ -918,7 +920,7 @@ if (+version.split('.')[1] >= 9 || +version.split('.')[0] >= 1) {
   }
   // 5. A long project (v0.10.0+): audio crosses the 60 s render segments; clicks stay on time; min build
   //    (the AAC Worker is made from the minified source).
-  if (+version.split('.')[1] >= 10 || +version.split('.')[0] >= 1) {
+  if (atLeast(10)) {
     const { p, ctx, errors } = await page(min, { width: 1280, height: 800 });
     const r = await p.evaluate(async () => {
       const R = 44100, secs = 70, n = R * secs, bursts = [5, 59.99, 60.013, 60.5, 66.25];
@@ -994,7 +996,7 @@ if (+version.split('.')[1] >= 9 || +version.split('.')[0] >= 1) {
 }
 
 // Speed and reverse (v0.11.0+): reversed copy and export, time stretch with and without Keep pitch, UI.
-if (+version.split('.')[1] >= 11 || +version.split('.')[0] >= 1) {
+if (atLeast(11)) {
   const media = readFileSync(resolve('tools/testmedia.js'), 'utf8');
   {
     const { p, ctx, errors } = await page(full, { width: 1280, height: 800 });
@@ -1091,7 +1093,7 @@ if (+version.split('.')[1] >= 11 || +version.split('.')[0] >= 1) {
 }
 
 // Project files and autosave (v0.12.0+), minified build: save, close the tab, restore, open the saved file.
-if (+version.split('.')[1] >= 12 || +version.split('.')[0] >= 1) {
+if (atLeast(12)) {
   const url = min, media = readFileSync(resolve('tools/testmedia.js'), 'utf8');
   const ctx = await browser.newContext({ viewport: { width: 1280, height: 720 }, acceptDownloads: true });
   await ctx.addInitScript(() => { delete window.showSaveFilePicker; });

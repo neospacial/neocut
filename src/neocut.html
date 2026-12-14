@@ -120,7 +120,8 @@ svg { display: block; }
   pointer-events: none;
 }
 #app[data-mode="horizontal"] .tl-empty { justify-content: flex-start; padding-left: calc(50% + 60px); }
-#app[data-mode="vertical"] .tl-empty { align-items: flex-start; padding-top: 30%; }
+#app[data-mode="vertical"] .tl-empty { inset: calc(50% + 52px) 0 0 32px; align-items: flex-start; }
+#app:not([data-empty]) .if-empty, #app[data-empty] .if-clips { display: none; }
 
 #preview .stage { touch-action: none; }
 
@@ -374,7 +375,7 @@ svg { display: block; }
 </style>
 </head>
 <body>
-<div id="app" hidden>
+<div id="app" hidden data-empty>
   <section id="preview" class="panel" aria-label="Preview">
     <div class="stage">
       <canvas id="preview-canvas"></canvas>
@@ -382,8 +383,8 @@ svg { display: block; }
   </section>
   <section id="timeline" class="panel" aria-label="Timeline">
     <div class="card">
-      <div class="tl-empty">Tap + to add media or text</div>
       <canvas id="tl-canvas"></canvas>
+      <div class="tl-empty">Tap + to add media or text</div>
       <div class="tl-heads" id="tl-heads"></div>
       <div class="tl-playhead"></div>
       <button type="button" class="tl-plus" id="tl-plus" aria-label="Add at the end" title="Add at the end" aria-haspopup="menu"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg></button>
@@ -417,7 +418,7 @@ svg { display: block; }
 
 <script>
 'use strict';
-const APP_VERSION = '0.12.0';
+const APP_VERSION = '1.0.0';
 const MAX_VIDEO_TRACKS = 2;   // §1.1
 const MAX_AUDIO_TRACKS = 4;   // §1.1: start with 2
 
@@ -3529,7 +3530,7 @@ const Timeline = (() => {
   const THUMB_H = 96;                  // thumbnail bitmap height, px
   const MAX_LEVELS = 3;                // thumbnail zoom buckets kept per media (§3.9)
   const FRICTION = 0.995;              // inertia velocity factor per ms
-  const MOVE_SLOP = 4;                 // px before a drag scrolls
+  const MOVE_SLOP = { mouse: 4, touch: 10 };   // px before a drag starts (a finger drifts more than a mouse)
   const LONG_PRESS = 400;              // ms (§3.7)
   const HANDLE_W = 10, HANDLE_OUT = 34; // trim handle: visible width, extra hit area outside the clip (44 px)
   const SNAP_PX = 12;                  // §3.8
@@ -3537,6 +3538,7 @@ const Timeline = (() => {
   const AUTO_SPEED = 0.6;              // px per ms at the edge
 
   let card, canvas, g, heads, plus, here, menu, input, empty;
+  let slop = MOVE_SLOP.mouse;          // of the current pointer (set on pointerdown)
   let addMode = 'end';                 // which + opened the menu: 'end' (end of V1) or 'here' (playhead, V2)
   let pxps = 40;                       // px per second
   let viewTime = 0;                    // continuous scroll time; Engine.time is the frame-snapped time
@@ -3680,6 +3682,7 @@ const Timeline = (() => {
         if (rev) hi = floorT(c.start + c.outPoint / c.speed);
         else if (limited(c) && m) hi = floorT(c.start + (m.duration - c.inPoint) / c.speed);
         if (free) { const next = others.find(o => o.start >= c.start - EPS); if (next) hi = Math.min(hi, next.start); }
+        if (hi < lo - EPS) return end(c, fps);         // no room: the clip stays as it is
         t = Math.max(lo, Math.min(hi, snapT(t, fps)));
         if (rev) c.inPoint = c.outPoint - (t - c.start) * c.speed;
         else c.outPoint = c.inPoint + (t - c.start) * c.speed;
@@ -3693,6 +3696,7 @@ const Timeline = (() => {
           const prev = others.filter(o => o.start < c.start - EPS).pop();
           if (prev) lo = Math.max(lo, end(prev, fps));
         }
+        if (hi < lo - EPS) return c.start;             // no room: the clip stays as it is
         t = Math.max(lo, Math.min(hi, snapT(t, fps)));
         const d = t - c.start;
         if (rev) c.outPoint -= d * c.speed;
@@ -3783,6 +3787,10 @@ const Timeline = (() => {
       const c = find(p, id), fps = fpsOf(p);
       if (!c || !limited(c) || !Number.isFinite(v)) return null;
       v = Math.min(SPEED_MAX, Math.max(SPEED_MIN, Math.round(v * 100) / 100));
+      // The clip stays at least one frame long.
+      const vFrame = Math.floor((c.outPoint - c.inPoint) * fps * 100 + 1e-6) / 100;
+      if (vFrame < SPEED_MIN) return c.speed;
+      v = Math.min(v, vFrame);
       if (Math.abs(v - c.speed) < 1e-9) return c.speed;
       const oldEnd = end(c, fps), k = c.speed / v;
       for (const name of Object.keys(c.keys || {})) {
@@ -3912,6 +3920,14 @@ const Timeline = (() => {
       });
       if (p.selection && p.selection.kind === 'transition' && !p.transitions.some(t => t.id === p.selection.id)) p.selection = null;
     }
+    // Before each commit: fade in + fade out fit in the clip (a trim, split or speed change can shorten it).
+    function clampFades(p) {
+      const fps = fpsOf(p);
+      for (const c of p.clips) {
+        const len = end(c, fps) - c.start, sum = (c.fadeIn || 0) + (c.fadeOut || 0);
+        if (sum > len + EPS) { const f = Math.max(0, len) / sum; c.fadeIn *= f; c.fadeOut *= f; }
+      }
+    }
     function removeTransition(p, trId) {
       const i = p.transitions.findIndex(t => t.id === trId);
       if (i < 0) return false;
@@ -3922,7 +3938,7 @@ const Timeline = (() => {
 
     return { setSpeed, SPEED_MIN, SPEED_MAX, dur, end, onTrack, packV1, resolveFree, insertIndex, insertTime, move, trim, split, duplicate, remove, findSnap,
       addAudioTrack, audioTrackFor, pruneAudioTracks, detachAudio,
-      handle, maxTransition, minTransition, neighbours, addTransition, setTransitionDuration, fixTransitions, removeTransition };
+      handle, maxTransition, minTransition, neighbours, addTransition, setTransitionDuration, fixTransitions, removeTransition, clampFades };
   })();
 
   // ---------- geometry ----------
@@ -3978,6 +3994,9 @@ const Timeline = (() => {
     if (sel) for (const list of Object.values(sel.keys || {})) for (const k of list) t.push(sel.start + k.t);
     return t;
   }
+
+  let uiFontFamily = '';
+  const uiFont = () => uiFontFamily || (uiFontFamily = getComputedStyle(document.body).fontFamily);
 
   // Card size is cached from the ResizeObserver: reading clientWidth in every frame would force a
   // synchronous layout after each timecode update during playback.
@@ -4226,7 +4245,7 @@ const Timeline = (() => {
       const badge = (c.reversed ? '◀ ' : '') + (c.speed !== 1 ? +c.speed.toFixed(2) + '× ' : '');
       label = badge + label;
       const lm = Math.max(a, head()) + 4;
-      g.font = '600 10px ' + getComputedStyle(document.body).fontFamily;
+      g.font = '600 10px ' + uiFont();
       g.textBaseline = 'top';
       const [x, y] = R(lm, pos + 3, 0, 0);
       g.fillStyle = 'rgba(0,0,0,.55)';
@@ -4327,7 +4346,7 @@ const Timeline = (() => {
     const t0 = Math.max(0, (0 - center()) / pxps + viewTime), t1 = (dims.main - center()) / pxps + viewTime;
     g.fillStyle = colors.tick;
     if (minor) for (let t = Math.ceil(t0 / minor) * minor; t <= t1; t += minor) g.fillRect(...R(Math.round(mainOf(t)), rs - 4, 1, 4));
-    g.font = '10px ' + getComputedStyle(document.body).fontFamily;
+    g.font = '10px ' + uiFont();
     g.textBaseline = 'top';
     for (let k = Math.ceil(t0 / step - 1e-9); k * step <= t1; k++) {
       const t = k * step, m = Math.round(mainOf(t));
@@ -4381,7 +4400,8 @@ const Timeline = (() => {
     drawRuler(end);
     placeHeads();
     placePlus();
-    empty.hidden = Store.project.clips.length > 0;
+    const noClips = Store.project.clips.length === 0;
+    if (empty.hidden === noClips) { empty.hidden = !noClips; document.getElementById('app').toggleAttribute('data-empty', noClips); }
   }
   function invalidate() { if (!raf && card) raf = requestAnimationFrame(draw); }
 
@@ -4431,7 +4451,7 @@ const Timeline = (() => {
     const v1 = tracks.find(t => t.id === 'V1');
     const size = v1 ? Math.min(40, v1.size) : 0, m = v1 ? mainOf(Store.trackEnd('V1')) + GAP + 2 : 0;
     const visible = !!v1 && m >= head() && m + size <= dims.main;
-    plus.hidden = !visible;
+    if (plus.hidden === visible) plus.hidden = !visible;
     if (visible) {
       const [x, y, w, h] = R(m, v1.pos + (v1.size - size) / 2, size, size);
       // It moves every frame while playing: position with a transform (no layout), size only when it changes.
@@ -4526,6 +4546,7 @@ const Timeline = (() => {
       const { m, c } = local(p);
       const hit = hitTest(m, c);
       const mouse = e.pointerType === 'mouse';
+      slop = mouse ? MOVE_SLOP.mouse : MOVE_SLOP.touch;
       if (hit.handle) {
         gest = { mode: 'pending-trim', hit, m0: m, c0: c, last: m };
       } else if (hit.clip && mouse) {
@@ -4551,7 +4572,7 @@ const Timeline = (() => {
       if (!gest) return;
       const { m, c } = local(p);
       gest.pm = m; gest.pc = c;
-      const far = Math.abs(m - gest.m0) >= MOVE_SLOP || (gest.c0 != null && Math.abs(c - gest.c0) >= MOVE_SLOP);
+      const far = Math.abs(m - gest.m0) >= slop || (gest.c0 != null && Math.abs(c - gest.c0) >= slop);
       switch (gest.mode) {
         case 'pending-trim': if (far) beginTrim(gest.hit, gest.m0, m); break;
         case 'pending-move': if (far) beginMove(gest.hit.clip, gest.m0, m, c); break;
@@ -4559,7 +4580,7 @@ const Timeline = (() => {
         case 'trim': updateTrim(m); autoScroll(); break;
         case 'scroll': {
           if (!gest.moved) {
-            if (Math.abs(m - gest.m0) < MOVE_SLOP) return;
+            if (Math.abs(m - gest.m0) < slop) return;
             gest.moved = true;
             cancelLongPress();
             if (Engine.playing) Engine.pause();     // a user scroll during play pauses (§3.3)
@@ -4809,7 +4830,7 @@ const Timeline = (() => {
     Layout.on(closeMenu);
     input.addEventListener('change', () => { const f = [...input.files]; if (f.length) importFiles(f, input.dataset.mode || 'end'); });
     // At each commit: empty audio tracks go away, transitions follow their cuts.
-    Store.setNormalize(p => { Ops.pruneAudioTracks(p); Ops.fixTransitions(p); });
+    Store.setNormalize(p => { Ops.pruneAudioTracks(p); Ops.fixTransitions(p); Ops.clampFades(p); });
     Store.on(invalidate);
     Media.on((kind, m) => { if (kind === 'remove') Thumbs.drop(m.id); invalidate(); });
     Engine.on(({ time }) => { if (!interacting) viewTime = time; invalidate(); });
@@ -5057,7 +5078,8 @@ const Drawer = (() => {
       e.sec.hidden = !vis.has(p.id);
       if (p.id === 'project' || p.id === 'file') continue;                                              // built once (init)
       if (kind != null && (p.id === 'clip' || p.id === 'transition' || p.id in builders)) continue;    // built by the render functions
-      e.inner.textContent = (p.needsClip && kind == null) ? 'Select a clip' : 'No controls yet.';
+      if (p.needsClip && kind == null) e.inner.innerHTML = '<span class="if-clips">Select a clip</span><span class="if-empty">No clips yet. Tap + in the timeline to add media or text.</span>';
+      else e.inner.textContent = 'No controls yet.';
     }
   }
 
@@ -6381,7 +6403,7 @@ const ProjectIO = (() => {
     try {
       const { manifest, blobs } = await read(file);
       const missing = await apply(manifest.project, manifest.media, blobs);
-      if (missing.length) Env.notice(`${missing.length} media file(s) are missing from the project.`, 6000);
+      if (missing.length) Env.notice(missing.length === 1 ? '1 media file is missing from the project.' : `${missing.length} media files are missing from the project.`, 6000);
       last = { ok: true, name: file.name };
       Autosave.saveNow();
     } catch (e) {
@@ -6550,7 +6572,7 @@ const Autosave = (() => {
       if (b) { blobs.set(e.id, b); written.add(e.id); }
     }
     const missing = await ProjectIO.apply(rec.project, rec.media, blobs);
-    if (missing.length) Env.notice(`${missing.length} media file(s) were not autosaved and are missing.`, 6000);
+    if (missing.length) Env.notice(missing.length === 1 ? '1 media file was not autosaved and is missing.' : `${missing.length} media files were not autosaved and are missing.`, 6000);
   }
 
   // Startup. Autosave starts only after the restore question is answered, so the saved session is not
@@ -7527,6 +7549,25 @@ const Tests = (() => {
       eq(pos(q, 'V2'), 'x@0+4 y@4+2 z@7+1', 'free track: later clips move only as far as needed');
       O.setSpeed(q, 'x', 1);
       eq(pos(q, 'V2'), 'x@0+2 y@4+2 z@7+1', 'shorter: nothing moves');
+    });
+    test('Edit limits: speed keeps a frame, trim with no room changes nothing, fades fit (v1.0 review)', () => {
+      const get0 = Media.get;
+      Media.get = id => id === 'mL' ? { id: 'mL', duration: 10, derived: {} } : get0(id);
+      try {
+        const p = mk([['a', 'V2', 0, 0.1, 'video', 9.9], ['b', 'V1', 0, 2]]);
+        const a = p.clips[0]; a.mediaId = 'mL';
+        eq(O.setSpeed(p, 'a', 4), 3, 'speed limited so the clip stays one frame long');
+        near(Store.clipEnd(a) - a.start, 1 / 30, 1e-9, 'one frame');
+        a.speed = 1; a.inPoint = 9.99; a.outPoint = 10;          // shorter than a frame of source left
+        O.trim(p, 'a', 'end', 1);
+        eq(a.inPoint + ',' + a.outPoint, '9.99,10', 'trim end with no room: unchanged');
+        O.trim(p, 'a', 'start', 0.5);
+        ok(a.inPoint >= 0 && a.outPoint <= 10, 'trim start stays in the source');
+        const b = p.clips[1]; b.fadeIn = 1.5; b.fadeOut = 1.5;
+        O.trim(p, 'b', 'end', 1); O.clampFades(p);
+        near(b.fadeIn + b.fadeOut, 1, 1e-9, 'fades limited to the trimmed length');
+        near(b.fadeIn, 0.5, 1e-9, 'in proportion');
+      } finally { Media.get = get0; }
     });
     test('Reverse: trim and split map the source backwards (§9.2)', () => {
       const get0 = Media.get;

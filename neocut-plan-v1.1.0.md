@@ -4,6 +4,8 @@ Changes from v1.0.0: in-app AAC-LC encoder as a fallback (§8.7), pitch toggle w
 
 Amendments during the build (user decisions): minimum panel sizes (§2.2), `Preview` module (§1.1), + button moved to phase v0.2.0 (§15), tracks shrink to fit the timeline (§3.2), memory limits for images, thumbnails and waveforms (§7.1), streamed waveforms for large files in phase v0.9.0 (§15), clip mute field (§1.2), audio tracks only when used and audio import at the playhead (§1.1, §3.2, §3.5), detach audio placement (§4.2), built-in fonts and font files (§6.6), add menu and second + button (§3.5), transition details with audio crossfade and blend modes (§6.5), preview zoom in the transport bar (§2.3, §4.1), export details found in v0.9.0 (§8.1–§8.6), AAC encoder details and native AAC delay measurement (§8.1, §8.7), `index.html` copy (§14.1), reverse and speed details found in v0.11.0 (§9, §10), project file and autosave details found in v0.12.0 (§11).
 
+v1.0.0 review notes (not user decisions): measurements and fixes in §15.1; drag threshold and edit limits in §3.7.
+
 Language: ASD-STE100 Simplified Technical English.
 Audience: an LLM coding agent (Claude Code) that builds the app phase by phase.
 
@@ -249,6 +251,8 @@ Top layer first. Horizontal (top to bottom) and vertical (left to right) use the
 - During a move, a ghost clip follows the pointer. On V1 an insert marker shows where the clip will go.
 - Moving across the track axis changes the track. Video, image and text clips go to V1 or V2 only. Audio clips go to audio tracks only.
 - Trim limits: a video clip cannot trim past its source media. Images and text have no limit. Minimum clip length: 1 frame.
+- Drag threshold (v1.0): a pointer must move 10 px (touch, pen) or 4 px (mouse) before a press becomes a scroll, move or trim. A finger drifts more than a mouse; with less, taps and long presses turn into scrolls.
+- Before each undo step is saved (with the audio track and transition rules), fade in + fade out are limited to the clip length, in proportion (v1.0: a trim or split could leave them longer than the clip). A trim with no room (the clip already at its source limit) changes nothing. A speed change is limited so that the clip stays at least 1 frame long.
 
 ### 3.8 Snapping
 
@@ -766,6 +770,16 @@ Each phase delivers `neocut-vX.Y.Z.html` and `neocut-vX.Y.Z.min.html`. Each phas
 | v1.0.0 | Polish + performance | Test 3 video layers, memory checks on phones, gesture tuning, empty states, notices | Smooth on a mid-range Android phone at 1080p |
 
 ---
+
+### 15.1 v1.0.0 review notes
+
+Measured in headless Chromium with a software GPU (SwiftShader); a check on a mid-range Android phone is still needed.
+
+- Memory: 6 cycles of import, play, select, speed, reverse, export, save/reopen and reset. JS heap levels off at about 3.2 MB, DOM nodes and event listeners stay flat, no decoder, encoder, worker or extra WebGL context stays open, and media elements release their source. Cancelled exports and reverse jobs, and an export from a damaged file, also leave nothing open.
+- CPU: 0 % when idle (empty or paused project). During playback, one style recalc and one small layout (about 0.2 ms) per frame, from the timecode. App script is under 2 % of the frame time; the rest is the GPU (software here) and the video upload.
+- Three video layers (V1 transition + V2 overlay): every frame drawn, 3 video decoders, clock in real time. Export time is mostly `new VideoFrame(canvas)`, which is a pixel read-back on a software GPU and a GPU copy on real hardware.
+- Edit fuzz: about 14,000 random edits (move, trim, split, duplicate, delete, speed, reverse, detach, transitions, fades, keys, text, undo, redo) with invariants after each step (V1 packed, no overlaps, frame grid, source ranges, fades, transitions at cuts, audio tracks A1..An with clips) and a project file round trip. Found and fixed: fades longer than the clip, a speed change to less than a frame, a trim past the source of such a clip.
+- Empty states: the timeline hint shows in both layouts (it was under the lanes in the vertical layout); with no clips the Clip panel says how to add one.
 
 ## 16. Open questions
 
