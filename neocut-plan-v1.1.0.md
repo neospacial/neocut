@@ -685,6 +685,7 @@ Manifest:
 - `build.mjs` (Node). Inputs: `src/neocut.html`, `src/fonts/` (built-in fonts, §6.6). Outputs:
   - `dist/neocut-vX.Y.Z.html`: full file, with self-tests.
   - `dist/neocut-vX.Y.Z.min.html`: remove the `Tests` module (between its markers), then minify JS, CSS and HTML.
+  - `index.html` in the repository root: an exact copy of the latest `.min.html` (user decision).
 - Read the version from one constant `APP_VERSION` in the source.
 
 ### 14.2 Self-tests

@@ -3,6 +3,7 @@
 // Fonts:  src/fonts (embedded, see fontCss)
 // Output: dist/neocut-vX.Y.Z.html      (full, with self-tests)
 //         dist/neocut-vX.Y.Z.min.html  (Tests module removed, JS/CSS/HTML minified)
+//         index.html                   (exact copy of the latest min build)
 import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import { transformSync } from 'esbuild';
 
@@ -68,6 +69,7 @@ writeFileSync(full, fullText);
 const minText = withFonts(minifyHtml(stripModule(src, 'Tests')));
 if (/\bTests\s*=/.test(minText)) throw new Error('Tests module left in min build');
 writeFileSync(min, minText);
+writeFileSync('index.html', minText);       // root copy of the latest minified build (user decision)
 console.log(`neocut v${version}`);
 console.log(`  ${full}  ${(fullText.length / 1024).toFixed(1)} KiB`);
 console.log(`  ${min}  ${(minText.length / 1024).toFixed(1)} KiB`);
