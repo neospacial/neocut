@@ -655,6 +655,135 @@ if (+version.split('.')[1] >= 7) {
   }
 }
 
+// Text clips and transitions: T button, Text panel, fonts, Transition panel, bow-tie, preview (v0.8.0+).
+if (+version.split('.')[1] >= 8) {
+  for (const [w, h] of [[1280, 720], [390, 844]]) {
+    const { p, ctx, errors } = await page(full, { width: w, height: h });
+    const tag = `text+transitions ${w}x${h}`;
+    async function pixel(fx, fy) {
+      const box = await p.locator('#preview-canvas').boundingBox();
+      const png = await p.screenshot({ clip: { x: box.x + box.width * fx - 1, y: box.y + box.height * fy - 1, width: 3, height: 3 } });
+      return p.evaluate(async b => {
+        const u = Uint8Array.from(atob(b), c => c.charCodeAt(0));
+        const bm = await createImageBitmap(new Blob([u], { type: 'image/png' }));
+        const c = new OffscreenCanvas(bm.width, bm.height), g = c.getContext('2d'); g.drawImage(bm, 0, 0);
+        return [...g.getImageData(1, 1, 1, 1).data.slice(0, 3)];
+      }, png.toString('base64'));
+    }
+    const near = (a, b, tol = 6) => a.every((v, i) => Math.abs(v - b[i]) <= tol);
+    const text = () => p.evaluate(() => { const c = Store.selectedClip(); return c && c.text && { ...c.text, type: c.type, track: c.trackId }; });
+    // T button: a text clip on V2 at the playhead, selected, Text panel open.
+    await p.click('#tl-text');
+    let t = await text();
+    if (!t || t.type !== 'text' || t.track !== 'V2' || t.font !== 'Montserrat') fail(`${tag}: add text ${JSON.stringify(t)}`);
+    if (await p.getAttribute('[data-panel="text"]', 'data-open') === null) fail(`${tag}: Text panel not open`);
+    // Typing is one undo step.
+    await p.locator('.dp-textarea').fill('Hi there');
+    await p.locator('.dp-info').click();
+    t = await text();
+    if (t.content !== 'Hi there') fail(`${tag}: text content ${t.content}`);
+    await p.evaluate(() => Store.undo());
+    if ((await text()).content !== 'Title') fail(`${tag}: undo text`);
+    await p.evaluate(() => Store.redo());
+    await p.selectOption('[aria-label="Font"]', 'Oswald');
+    await p.locator('[data-panel="text"] .dp-btn', { hasText: 'Shadow' }).click();
+    t = await text();
+    if (t.font !== 'Oswald' || !t.shadow) fail(`${tag}: font/shadow ${JSON.stringify(t)}`);
+    // Background box only (a space): the preview shows the box color at 60 %.
+    await p.locator('.dp-textarea').fill(' ');
+    await p.locator('.dp-info').click();
+    await p.locator('[data-panel="text"] .dp-btn', { hasText: 'Background box' }).click();
+    await p.fill('input[aria-label="Box color"]', '#ff0000');
+    await p.evaluate(() => Engine.setTime(1));
+    await p.waitForTimeout(300);
+    const boxPx = await pixel(0.5, 0.5);
+    if (!near(boxPx, [153, 0, 0])) fail(`${tag}: text box pixel ${boxPx}`);
+    // Load a font file (the embedded Nunito bytes stand in for a user file).
+    const fontB64 = await p.evaluate(async () => {
+      const rule = [...document.styleSheets[0].cssRules].find(r => r instanceof CSSFontFaceRule && /Nunito/.test(r.style.fontFamily));
+      const url = /url\("?([^")]+)"?\)/.exec(rule.style.getPropertyValue('src'))[1];
+      return url.split(',')[1];
+    });
+    const chooser = p.waitForEvent('filechooser');
+    await p.locator('.dp-btn', { hasText: 'Load font' }).click();
+    await (await chooser).setFiles({ name: 'My Font.woff2', mimeType: 'font/woff2', buffer: Buffer.from(fontB64, 'base64') });
+    await p.waitForFunction(() => Store.project.fonts.length === 1, null, { timeout: 5000 }).catch(() => {});
+    const lf = await p.evaluate(() => ({ fonts: Store.project.fonts, font: Store.selectedClip().text.font,
+      shown: document.querySelector('[aria-label="Font"]').selectedOptions[0]?.textContent }));
+    if (lf.fonts.length !== 1 || lf.font !== lf.fonts[0].family || lf.shown !== 'My Font') fail(`${tag}: load font ${JSON.stringify(lf)}`);
+    if (shots) await p.screenshot({ path: `${shots}/v${version}-text-${w}x${h}.png` });
+
+    // Transitions between two images on V1 (images have unlimited handles).
+    await p.evaluate(async () => {
+      Store.reset(); Media.clear(); Engine.setTime(0);
+      const png = async col => { const c = new OffscreenCanvas(320, 180), g = c.getContext('2d'); g.fillStyle = col; g.fillRect(0, 0, 320, 180); return new File([await c.convertToBlob()], col.slice(1) + '.png', { type: 'image/png' }); };
+      await Timeline.importFiles([await png('#ff0000'), await png('#0000ff')]);
+      Engine.setTime(2.5);
+    });
+    await p.waitForTimeout(200);
+    const r0 = await p.evaluate(() => Timeline.clientRect(Store.project.clips[0].id));
+    await p.mouse.click(r0.x + r0.w * 0.3, r0.y + r0.h / 2);
+    await p.waitForTimeout(100);
+    if (await p.isHidden('[data-panel="transition"]')) fail(`${tag}: Transition panel hidden for a V1 clip`);
+    await p.locator('[data-panel="transition"] .dp-btn', { hasText: 'Add at end' }).click();
+    const tr = await p.evaluate(() => ({ list: Store.project.transitions, sel: Store.project.selection }));
+    if (tr.list.length !== 1 || tr.list[0].duration !== 0.5 || tr.sel.kind !== 'transition') fail(`${tag}: add transition ${JSON.stringify(tr)}`);
+    await p.selectOption('[aria-label="Transition type"]', 'wipeR');
+    await p.click('[data-panel="transition"] .sl-val');
+    await p.keyboard.type('1'); await p.keyboard.press('Enter');
+    const d = await p.evaluate(() => Store.project.transitions[0]);
+    if (d.type !== 'wipeR' || d.duration !== 1) fail(`${tag}: type/duration ${JSON.stringify(d)}`);
+    await p.evaluate(() => Engine.setTime(5));
+    await p.waitForTimeout(300);
+    const L = await pixel(0.25, 0.5), Rr = await pixel(0.75, 0.5);
+    if (!near(L, [0, 0, 255]) || !near(Rr, [255, 0, 0])) fail(`${tag}: wipe right at the cut ${L} ${Rr}`);
+    if (shots) await p.screenshot({ path: `${shots}/v${version}-transition-${w}x${h}.png` });
+    // Tap the bow-tie selects the transition; Delete transition removes it; undo brings it back.
+    await p.keyboard.press('Escape');
+    const bt = await p.evaluate(id => Timeline.transitionPoint(id), d.id);
+    await p.mouse.click(bt.x, bt.y);
+    await p.waitForTimeout(100);
+    const sel = await p.evaluate(() => Store.project.selection);
+    if (!sel || sel.kind !== 'transition') fail(`${tag}: bow-tie tap ${JSON.stringify(sel)}`);
+    await p.locator('.dp-btn', { hasText: 'Delete transition' }).click();
+    if (await p.evaluate(() => Store.project.transitions.length) !== 0) fail(`${tag}: delete transition`);
+    await p.click('[data-action="undo"]');
+    if (await p.evaluate(() => Store.project.transitions.length) !== 1) fail(`${tag}: undo delete`);
+
+    // A crossfade between two parts of a video: both elements decode during the transition; playback runs through it.
+    if (w === 1280) {
+      const b64 = await makeWebm(p, 3);
+      const v = await p.evaluate(async b64 => {
+        Store.reset(); Media.clear(); Engine.setTime(0);
+        const u = Uint8Array.from(atob(b64), c => c.charCodeAt(0));
+        await Timeline.importFiles([new File([u], 'v.webm', { type: 'video/webm' })]);
+        const c = Store.project.clips[0];
+        Store.select(c.id);
+        Engine.setTime(1.5); Timeline.actions.split();
+        Store.select(c.id);
+        const r = Timeline.actions.addTransition('end');
+        Engine.setTime(1.5);
+        await new Promise(res => setTimeout(res, 800));
+        const ls = Engine.layers();
+        const ids = Engine.pools.video.filter(e => e.clipId).map(e => e.clipId).sort();
+        return { r, ls: ls === 'wait' ? 'wait' : ls.map(l => !!l.trans), ids, clips: Store.project.clips.map(c => c.id).sort() };
+      }, b64);
+      if (v.r.duration !== 0.5 || JSON.stringify(v.ls) !== '[true]' || JSON.stringify(v.ids) !== JSON.stringify(v.clips)) fail(`${tag}: video transition ${JSON.stringify(v)}`);
+      await p.evaluate(() => Engine.setTime(0.8));
+      const f0 = await p.evaluate(() => Engine.stats.frames);
+      await p.click('[data-action="play"]');
+      await p.waitForTimeout(1500);
+      const s = await p.evaluate(() => ({ t: Engine.time, playing: Engine.playing, frames: Engine.stats.frames }));
+      await p.click('[data-action="play"]');
+      if (!(s.t > 2) || s.frames - f0 < 15) fail(`${tag}: playback through the transition ${JSON.stringify(s)} from ${f0}`);
+      console.log(`${tag}: video crossfade ok, ${s.frames - f0} frames over 1.5 s`);
+    }
+    if (errors.length) fail(`${tag} errors: ` + errors.join(' | '));
+    console.log(`${tag}: box ${boxPx}, wipe ${L}/${Rr}, font ${lf.shown}`);
+    await ctx.close();
+  }
+}
+
 // Error screen when a feature is missing.
 {
   const ctx = await browser.newContext();

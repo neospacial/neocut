@@ -3207,6 +3207,13 @@ const Timeline = (() => {
       const [x, y, w, h] = R(a, tr.pos, b - a, tr.size);
       return { x: r.left + x, y: r.top + y, w, h };
     },
+    // Client point of a transition's bow-tie (dev checks).
+    transitionPoint(id) {
+      const tr = Store.project.transitions.find(t => t.id === id), w = tr && Store.transitionWindow(tr), v1 = tracks.find(t => t.id === 'V1');
+      if (!w || !v1) return null;
+      const b = bowTie(w, v1), r = card.getBoundingClientRect();
+      return dims.horiz ? { x: r.left + b.x, y: r.top + b.y } : { x: r.left + b.y, y: r.top + b.x };
+    },
     laneRect(trackId) {
       const tr = tracks.find(t => t.id === trackId), r = card.getBoundingClientRect();
       const [x, y, w, h] = R(0, tr.pos, dims.main, tr.size);

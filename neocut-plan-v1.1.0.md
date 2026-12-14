@@ -2,7 +2,7 @@
 
 Changes from v1.0.0: in-app AAC-LC encoder as a fallback (§8.7), pitch toggle with in-app time stretch (§10), autosave to IndexedDB (§11.4), new phases (§15). No on-preview handles. No proxies. All open questions are closed.
 
-Amendments during the build (user decisions): minimum panel sizes (§2.2), `Preview` module (§1.1), + button moved to phase v0.2.0 (§15), tracks shrink to fit the timeline (§3.2), memory limits for images, thumbnails and waveforms (§7.1), streamed waveforms for large files in phase v0.9.0 (§15), clip mute field (§1.2), audio tracks only when used and audio import at the playhead (§1.1, §3.2, §3.5), detach audio placement (§4.2).
+Amendments during the build (user decisions): minimum panel sizes (§2.2), `Preview` module (§1.1), + button moved to phase v0.2.0 (§15), tracks shrink to fit the timeline (§3.2), memory limits for images, thumbnails and waveforms (§7.1), streamed waveforms for large files in phase v0.9.0 (§15), clip mute field (§1.2), audio tracks only when used and audio import at the playhead (§1.1, §3.2, §3.5), detach audio placement (§4.2), built-in fonts and font files (§6.6), T button for text (§3.5), transition details (§6.5).
 
 Language: ASD-STE100 Simplified Technical English.
 Audience: an LLM coding agent (Claude Code) that builds the app phase by phase.
@@ -92,7 +92,8 @@ project = {
   ],
   clips: [ Clip ],
   transitions: [ Transition ],
-  selection: null            // not in undo history
+  fonts: [ { mediaId, family, label } ],   // fonts loaded from files (§6.6)
+  selection: null            // not in undo history: { kind: 'clip' | 'transition', id }
 }
 
 Clip = {
@@ -111,7 +112,7 @@ Clip = {
             volume, pan },
   keys: { paramName: [ { t, v } ] },   // t is seconds from clip start
   text: { content, font, size, weight, color, align, outline, outlineColor,
-          shadow, box, boxColor }      // text clips only
+          shadow, box, boxColor, boxOpacity }   // text clips only; sizes in project px
 }
 
 Transition = { id, trackId: 'V1', leftClipId, rightClipId,
@@ -217,6 +218,7 @@ Top layer first. Horizontal (top to bottom) and vertical (left to right) use the
 - Video and image files go to the end of V1, in selection order.
 - Audio-only files go to the playhead, on the first audio track that is free for the whole clip, or on a new audio track if none is (user decision). If all 4 are busy there, show a notice and skip the file.
 - After import, scroll so the new clip start is at the playhead.
+- A T button shows after the + button. Tap adds a text clip (5 s) at the playhead on V2, at the nearest free place. The new clip is selected and the Text panel opens.
 
 ### 3.6 Track rules
 
@@ -276,14 +278,14 @@ Top layer first. Horizontal (top to bottom) and vertical (left to right) use the
 | Panel | Controls | Applies to |
 |---|---|---|
 | Clip | Split at playhead, duplicate, delete, ripple delete, detach audio, speed (0.25×–4×), reverse toggle | all clips |
-| Text | Text field, font (system list), size, weight, color, alignment, outline, shadow, background box | text |
+| Text | Text field, font (built-in, loaded, device), Load font…, size, weight, color, alignment, outline + color, shadow, background box + color + opacity | text |
 | Transform | Fit / Fill / 100% buttons, scale, position X, position Y, rotation, flip H, flip V, crop L/R/T/B, reset | video, image, text |
 | Compositing | Opacity, blend mode | video, image, text |
 | Color | Exposure, brightness, contrast, saturation, temperature, tint, hue, reset | video, image |
 | Audio | Volume, pan, fade in, fade out, mute | video (unless detached), audio |
 
 Detach audio: a new audio clip (same media, times, speed, volume/pan keys) goes on the first audio track that is free for the whole clip range, or on a new audio track if none is free (the same rule as audio import). The video clip stays and is silent. If 4 audio tracks are full, show a notice.
-| Transition | Type, duration, delete | selected transition, or the cut at the playhead |
+| Transition | Type, duration, delete. For a selected V1 clip: Add at start, Add at end (or select the transition that is there) | selected transition, V1 clips |
 | Project | Resolution, frame rate, background color, project name | always |
 | File | Save project, open project, export, new project | always |
 
@@ -417,12 +419,23 @@ Normal, multiply, screen, overlay, soft light, add, darken, lighten, difference.
 - Images and text clips have unlimited handles.
 - Default duration: 0.5 s. Range: 2 frames to 3 s.
 - Add from the drawer: select a clip, open the Transition panel, choose "Add at start" or "Add at end".
+- Duration is on a 2-frame grid (half of it is whole frames). It is also at most the length of each of the two clips.
+- In the transition, the outgoing clip continues past its out-point and the incoming clip starts before its in-point. Their audio is silent outside the clip range (hard audio cut).
+- The mix of the two clips goes onto the layers below with the normal blend (the blend mode of a V1 clip does not apply during its transition).
+- Before each undo step is saved: remove transitions whose two clips no longer meet at a cut on V1, and limit each duration to the handles again (a trim can shorten it).
+- A split moves the end transition to the right part. A duplicate on V1 moves it to the copy.
+- Delete with a transition selected removes the transition.
 
 ### 6.6 Text
 
 - Draw text to an offscreen 2D canvas at project resolution scale, then upload it as a texture.
 - Re-render the text canvas only when text properties change.
-- Fonts: system fonts only (`system-ui`, `serif`, `sans-serif`, `monospace`, plus common local names). No web fonts.
+- The text canvas is sized to the text block (plus box, outline and shadow), not the whole frame. A new text clip uses fit mode `native` and sits at the frame center.
+- Fonts (user decision), in three groups:
+  - Built-in: Montserrat, Playfair Display, Oswald, Nunito, Dancing Script, Permanent Marker, Roboto Mono. Open-licence fonts (SIL OFL 1.1; Permanent Marker: Apache 2.0) from the Fontsource packages, Latin and Latin Extended, upright only, variable weight where available. They are in `src/fonts/` and the build script embeds them as base64 WOFF2 `@font-face` rules, with the licence texts in a comment. No network.
+  - Loaded: "Load font…" picks a .ttf, .otf, .woff or .woff2 file. It is registered with `FontFace` under a unique family name and kept as media (kind `font`), so it is saved with the project (`.neocut` and autosave) and listed in `project.fonts`.
+  - Device: `system-ui`, `sans-serif`, `serif`, `monospace`.
+- If a font is not loaded yet, draw with the fallback, then again when it is ready.
 
 ---
 
@@ -663,7 +676,7 @@ Manifest:
 
 ### 14.1 Build script (dev only)
 
-- `build.mjs` (Node). Inputs: `src/neocut.html`. Outputs:
+- `build.mjs` (Node). Inputs: `src/neocut.html`, `src/fonts/` (built-in fonts, §6.6). Outputs:
   - `dist/neocut-vX.Y.Z.html`: full file, with self-tests.
   - `dist/neocut-vX.Y.Z.min.html`: remove the `Tests` module (between its markers), then minify JS, CSS and HTML.
 - Read the version from one constant `APP_VERSION` in the source.
