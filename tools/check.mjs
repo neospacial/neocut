@@ -618,8 +618,9 @@ if (atLeast(7)) {
       await p.locator(`[data-param="${param}"]`).scrollIntoViewIfNeeded();
       await p.click(`[data-param="${param}"] .sl-val`); await p.fill('.sl-edit', v); await p.keyboard.press('Enter');
     }
-    const f = await p.evaluate(() => { const c = Store.selectedClip(); return [c.fadeIn, c.fadeOut, c.params.volume, Engine.gainAt(c, 0.5)].join(','); });
-    const want = await p.evaluate(() => { const c = Store.selectedClip(); return [1, +(Store.clipEnd(c) - c.start - 1).toFixed(2), 50, 0.25].join(','); });
+    // Values within 0.01 (the field shows 2 decimals; the fade out is then limited to the frame-snapped length).
+    const f = await p.evaluate(() => { const c = Store.selectedClip(); return [c.fadeIn, c.fadeOut, c.params.volume, Engine.gainAt(c, 0.5)].map(x => +x.toFixed(2)).join(','); });
+    const want = await p.evaluate(() => { const c = Store.selectedClip(); return [1, Store.clipEnd(c) - c.start - 1, 50, 0.25].map(x => +x.toFixed(2)).join(','); });
     if (f !== want) fail(`${tag}: fades ${f} (fade out limited to the clip length minus the fade in)`);
     if (await p.locator('[data-param="fadeIn"] .sl-keys').isVisible()) fail(`${tag}: fades must not have keyframe buttons`);
     await p.click('[data-panel="audio"] .dp-btn:text-is("Mute")');
