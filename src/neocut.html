@@ -181,7 +181,7 @@ svg { display: block; }
 
 /* Slider rows (§4.3) */
 .sl { padding: 6px 0 2px; }
-.sl-top { display: flex; flex-wrap: wrap; align-items: center; column-gap: 6px; min-height: 24px; }
+.sl-top { display: flex; flex-wrap: wrap; align-items: center; column-gap: 6px; row-gap: 8px; min-height: 24px; }   /* row-gap: room for the key buttons' hit area when wrapped */
 /* Value and keyframe buttons stay together; in a narrow drawer they move under the label, right-aligned. */
 .sl-right { display: flex; align-items: center; gap: 6px; margin-left: auto; }
 .sl-label { flex: 1 0 auto; white-space: nowrap; color: var(--c-text); font-size: var(--fs-s); cursor: pointer; touch-action: manipulation; }
