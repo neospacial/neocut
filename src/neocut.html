@@ -17,9 +17,12 @@
   --c-line: #2a2a30;
   --c-text: #e8e8ec;
   --c-text-dim: #8b8b94;
-  --c-accent: #4f8cff;
-  --c-accent-dim: rgba(79, 140, 255, 0.18);
-  --c-danger: #ff5a5a;
+  /* Themes (user decision, from neomosh): colours only, set on <html data-theme> by the App panel.
+     Default: chartreuse #ccff00 for the accent, #ff0080 for delete and warnings. */
+  --c-accent: #ccff00;
+  --c-accent-dim: rgba(204, 255, 0, 0.16);
+  --c-on-accent: #000;
+  --c-danger: #ff0080;
   --c-preview-bar: #1a1a1c;
   --c-overlay: rgba(14, 14, 16, 0.92);
   --c-lane: #1a1a1e;
@@ -53,6 +56,32 @@
   --sa-r: env(safe-area-inset-right, 0px);
   --sa-b: env(safe-area-inset-bottom, 0px);
   --sa-l: env(safe-area-inset-left, 0px);
+}
+/* OS: the iOS look (yellow accent, red for delete). */
+html[data-theme="os"] {
+  --c-app: #000; --c-panel: #1c1c1e; --c-panel-2: #2c2c2e; --c-panel-3: #3a3a3c; --c-line: #38383a;
+  --c-text: #fff; --c-text-dim: #8e8e93; --c-lane: #161618; --c-overlay: rgba(28, 28, 30, .95);
+  --c-accent: #ffd60a; --c-accent-dim: rgba(255, 214, 10, .18); --c-on-accent: #000; --c-danger: #ff3b30;
+}
+/* Contrast: white accent, full white text, outlines on the controls. */
+html[data-theme="contrast"] {
+  --c-app: #000; --c-panel: #000; --c-panel-2: #000; --c-panel-3: #000; --c-line: rgba(255, 255, 255, .6);
+  --c-text: #fff; --c-text-dim: #fff; --c-lane: #0a0a0a; --c-overlay: #000;
+  --c-accent: #fff; --c-accent-dim: rgba(255, 255, 255, .24); --c-on-accent: #000; --c-danger: #fff;
+}
+html[data-theme="contrast"] .panel, html[data-theme="contrast"] .tl-menu, html[data-theme="contrast"] .clip-menu,
+html[data-theme="contrast"] .job-card { box-shadow: 0 0 0 1.5px #fff; }
+html[data-theme="contrast"] .dp-btn, html[data-theme="contrast"] .dp-select, html[data-theme="contrast"] .dp-text,
+html[data-theme="contrast"] .dp-num, html[data-theme="contrast"] .tp-btn[aria-pressed="true"] { box-shadow: inset 0 0 0 1.5px #fff; }
+html[data-theme="contrast"] .danger { text-decoration: underline; }
+html[data-theme="contrast"] .sl-range::-webkit-slider-runnable-track { background: rgba(255, 255, 255, .6); }
+html[data-theme="contrast"] .sl-range::-webkit-slider-thumb { border-color: #000; box-shadow: 0 0 0 1.5px #fff; }
+/* Night: soft, warm accents and warm text. */
+html[data-theme="night"] {
+  --c-app: #0d0b09; --c-panel: #1c1814; --c-panel-2: #241f1a; --c-panel-3: #2f2822; --c-line: rgba(255, 226, 196, .10);
+  --c-text: #f2e6d8; --c-text-dim: #a8998a; --c-lane: #1f1b17; --c-overlay: rgba(28, 24, 20, .95);
+  --c-accent: #e8b27d; --c-accent-dim: rgba(232, 178, 125, .18); --c-on-accent: #1c1814; --c-danger: #d9785a;
+  --c-wave: rgba(255, 236, 214, .75);
 }
 @media (prefers-reduced-motion: reduce) {
   :root { --dur-panel: 0ms; }
@@ -147,13 +176,6 @@ svg { display: block; }
 .tl-heads[data-compact="true"] .tl-head { font-size: 9px; }
 .tl-heads[data-compact="true"] .tl-hbtn { width: 14px; height: 14px; }
 .tl-heads[data-compact="true"] .tl-hbtn svg { width: 11px; height: 11px; }
-.tl-plus {
-  position: absolute; z-index: 3; display: grid; place-items: center;
-  border-radius: var(--radius-btn); background: var(--c-accent); color: #fff;
-}
-.tl-plus::after { content: ""; position: absolute; inset: -4px; }  /* 48 px hit area */
-.tl-plus svg { width: 22px; height: 22px; }
-.tl-plus:active { filter: brightness(.9); }
 .tl-here {
   position: absolute; z-index: 3; left: 0; top: 0; display: grid; place-items: center;
   color: var(--c-accent); background: var(--c-panel-2);
@@ -161,7 +183,7 @@ svg { display: block; }
 .tl-here::after { content: ""; position: absolute; inset: -6px 0 -12px; }   /* larger hit area */
 .tl-here svg { width: 18px; height: 18px; }
 .tl-here:hover { background: var(--c-panel-3); }
-/* Add menu (§3.5): opened by either + button. */
+/* Add menu (§3.5): opened by the + button. */
 .tl-menu {
   position: absolute; z-index: 5; min-width: 160px; padding: 4px; display: flex; flex-direction: column; gap: 2px;
   background: var(--c-overlay); border: 1px solid var(--c-line); border-radius: var(--radius-panel);
@@ -174,6 +196,8 @@ svg { display: block; }
 .tl-menu button:hover, .tl-menu button:focus-visible { background: var(--c-panel-3); }
 .tl-menu svg { width: 20px; height: 20px; flex: none; color: var(--c-accent); }
 .tl-menu .tl-menu-hint { padding: 4px 12px 2px; color: var(--c-text-dim); font-size: var(--fs-s); }
+.tl-menu button:disabled { opacity: .4; cursor: default; background: none; }
+.clip-menu .danger, .clip-menu .danger svg { color: var(--c-danger); }
 
 /* Drawer controls */
 .dp-info { display: flex; justify-content: space-between; gap: 8px; margin-bottom: 8px; color: var(--c-text); }
@@ -224,6 +248,9 @@ svg { display: block; }
 .sl-range:focus-visible::-webkit-slider-thumb { box-shadow: 0 0 0 3px var(--c-accent-dim); }
 .dp-seg { display: flex; gap: 6px; padding: 6px 0; }
 .dp-seg .dp-btn { flex: 1 1 0; min-width: 0; }
+.dp-wrap-seg { flex-wrap: wrap; }
+.dp-wrap-seg .dp-btn { flex: 1 1 calc(50% - 6px); }
+.dp-label { padding-top: 4px; color: var(--c-text-dim); font-size: var(--fs-s); }
 .dp-btn[aria-pressed="true"] { background: var(--c-accent-dim); color: var(--c-accent); }
 .dp-textarea {
   display: block; width: 100%; min-height: 56px; resize: vertical; margin: 6px 0 2px; padding: 8px;
@@ -234,6 +261,10 @@ svg { display: block; }
 .dp-color { width: 44px; height: 32px; padding: 0 2px; border: 1px solid var(--c-line); border-radius: var(--radius-btn); background: var(--c-panel-2); cursor: pointer; }
 .dp-btn:disabled { opacity: .4; cursor: default; }
 .dp-field { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 0; color: var(--c-text); }
+.dp-field > span { flex: none; }
+.dp-field > select, .dp-field > input { min-width: 0; max-width: 100%; flex: 0 1 auto; }
+.dp-stack { display: flex; flex-direction: column; gap: 6px; }
+.dp-stack .dp-btn { width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-align: left; padding: 0 12px; }
 .dp-select {
   min-height: 36px; padding: 0 8px; border-radius: var(--radius-btn); border: 1px solid var(--c-line);
   background: var(--c-panel-3); color: var(--c-text); font: inherit; font-size: var(--fs-s);
@@ -247,7 +278,7 @@ svg { display: block; }
 .dp-note { margin-top: 8px; color: var(--c-text-dim); font-size: var(--fs-s); }
 .dp-check { display: flex; gap: 8px; align-items: flex-start; font-size: var(--fs-s); margin: 8px 0; }
 .dp-check input { margin-top: 2px; }
-.dp-btn.primary { background: var(--c-accent); color: #fff; }
+.dp-btn.primary { background: var(--c-accent); color: var(--c-on-accent); }
 
 /* Job dialog (export) */
 #job {
@@ -387,8 +418,13 @@ svg { display: block; }
       <div class="tl-empty">Tap + to add media or text</div>
       <div class="tl-heads" id="tl-heads"></div>
       <div class="tl-playhead"></div>
-      <button type="button" class="tl-plus" id="tl-plus" aria-label="Add at the end" title="Add at the end" aria-haspopup="menu"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg></button>
       <button type="button" class="tl-here" id="tl-here" aria-label="Add at the playhead" title="Add at the playhead" aria-haspopup="menu"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg></button>
+      <div class="tl-menu clip-menu" id="clip-menu" role="menu" aria-label="Clip" hidden>
+        <button type="button" role="menuitem" data-cm="split"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v18"/><path d="M5 8l-3 4 3 4M19 8l3 4-3 4"/></svg>Split</button>
+        <button type="button" role="menuitem" data-cm="duplicate"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 4H6a2 2 0 0 0-2 2v10"/></svg>Duplicate</button>
+        <button type="button" role="menuitem" data-cm="delete" class="danger"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg>Delete</button>
+        <button type="button" role="menuitem" data-cm="detach"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 10v4M8 7v10M12 9v6M16 5v14M20 10v4"/></svg>Detach audio</button>
+      </div>
       <div class="tl-menu" id="tl-menu" role="menu" hidden>
         <div class="tl-menu-hint" id="tl-menu-hint"></div>
         <button type="button" role="menuitem" data-add="media"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M10 9l5 3-5 3z" fill="currentColor"/></svg>Media</button>
@@ -418,7 +454,7 @@ svg { display: block; }
 
 <script>
 'use strict';
-const APP_VERSION = '1.0.0';
+const APP_VERSION = '1.1.0';
 const MAX_VIDEO_TRACKS = 2;   // §1.1
 const MAX_AUDIO_TRACKS = 4;   // §1.1: start with 2
 
@@ -505,6 +541,33 @@ const Env = (() => {
     }
     return { avcCodec: api.avcCodec, aacPath: api.aacPath };
   }
+
+  // App preferences (the App panel): not in the project; kept in localStorage on this device.
+  // theme: colours only (user decision, the neomosh themes). 'default' (chartreuse), 'os', 'contrast', 'night'.
+  const PREF_KEY = 'neocut.prefs';
+  const THEMES = [['default', 'Default'], ['os', 'OS'], ['contrast', 'Contrast'], ['night', 'Night']];
+  const prefs = { theme: 'default' };
+  try { Object.assign(prefs, JSON.parse(localStorage.getItem(PREF_KEY) || '{}')); } catch (e) { /* defaults */ }
+  const prefListeners = new Set();
+  function applyTheme() {
+    if (!THEMES.some(([id]) => id === prefs.theme)) prefs.theme = 'default';
+    document.documentElement.dataset.theme = prefs.theme;
+    const meta = document.querySelector('meta[name="theme-color"]');
+    if (meta) meta.content = getComputedStyle(document.documentElement).getPropertyValue('--c-app').trim() || '#000000';
+  }
+  applyTheme();
+  Object.assign(api, {
+    THEMES,
+    pref: k => prefs[k],
+    setPref(k, v) {
+      if (prefs[k] === v) return;
+      prefs[k] = v;
+      try { localStorage.setItem(PREF_KEY, JSON.stringify(prefs)); } catch (e) { /* not kept */ }
+      if (k === 'theme') applyTheme();
+      for (const fn of prefListeners) fn(k, v);
+    },
+    onPref(fn) { prefListeners.add(fn); return () => prefListeners.delete(fn); }
+  });
 
   return api;
 })();
@@ -3537,9 +3600,10 @@ const Timeline = (() => {
   const AUTO_EDGE = 48;                // px from the panel edge that starts auto-scroll
   const AUTO_SPEED = 0.6;              // px per ms at the edge
 
-  let card, canvas, g, heads, plus, here, menu, input, empty;
+  let card, canvas, g, heads, here, menu, clipMenu, input, empty;
+  let clipMenuFor = null;              // id of the clip the clip menu is open for
+  let lastPointer = 'mouse';           // pointerType of the last pointerdown
   let slop = MOVE_SLOP.mouse;          // of the current pointer (set on pointerdown)
-  let addMode = 'end';                 // which + opened the menu: 'end' (end of V1) or 'here' (playhead, V2)
   let pxps = 40;                       // px per second
   let viewTime = 0;                    // continuous scroll time; Engine.time is the frame-snapped time
   let interacting = false;
@@ -4401,7 +4465,8 @@ const Timeline = (() => {
     }
     drawRuler(end);
     placeHeads();
-    placePlus();
+    placeAdd();
+    if (clipMenuFor !== null) { const sc = Store.selectedClip(); if (!sc || sc.id !== clipMenuFor) closeClipMenu(); }
     const noClips = Store.project.clips.length === 0;
     if (empty.hidden === noClips) { empty.hidden = !noClips; document.getElementById('app').toggleAttribute('data-empty', noClips); }
   }
@@ -4448,29 +4513,18 @@ const Timeline = (() => {
     heads.replaceChildren(frag);
   }
 
-  // + button directly after the last clip on V1 (§3.5). The second + fills the corner above the track headers.
-  function placePlus() {
-    const v1 = tracks.find(t => t.id === 'V1');
-    const size = v1 ? Math.min(40, v1.size) : 0, m = v1 ? mainOf(Store.trackEnd('V1')) + GAP + 2 : 0;
-    const visible = !!v1 && m >= head() && m + size <= dims.main;
-    if (plus.hidden === visible) plus.hidden = !visible;
-    if (visible) {
-      const [x, y, w, h] = R(m, v1.pos + (v1.size - size) / 2, size, size);
-      // It moves every frame while playing: position with a transform (no layout), size only when it changes.
-      const sz = w + 'px';
-      if (plus.style.width !== sz) Object.assign(plus.style, { left: '0px', top: '0px', width: sz, height: h + 'px' });
-      plus.style.transform = `translate(${x}px, ${y}px)`;
-    }
+  // The + button fills the corner above the track headers (§3.5, user decision).
+  function placeAdd() {
     const [cw, ch] = dims.horiz ? [head(), ruler()] : [ruler(), head()];
     if (here.style.width !== cw + 'px' || here.style.height !== ch + 'px') Object.assign(here.style, { width: cw + 'px', height: ch + 'px' });
   }
 
   // ---------- add menu (§3.5, user decision) ----------
-  // Both + buttons open the same menu. 'end': media as before, text at the end of V1.
-  // 'here': video, images and text at the playhead on V2; audio at the playhead on a free audio track.
-  function openMenu(mode, anchor) {
-    addMode = mode;
-    document.getElementById('tl-menu-hint').textContent = mode === 'end' ? 'Add at the end' : 'Add at the playhead';
+  // One + button, at the playhead: video and images go on V1 when the playhead is at or after its end (V1 has
+  // no gaps: they are added at its end), else on V2 at the playhead; text on V2 at the playhead; audio at the
+  // playhead on a free audio track.
+  function openMenu(anchor) {
+    document.getElementById('tl-menu-hint').textContent = 'Add at the playhead';
     menu.hidden = false;
     const c = card.getBoundingClientRect(), a = anchor.getBoundingClientRect();
     const mw = menu.offsetWidth, mh = menu.offsetHeight;
@@ -4481,11 +4535,48 @@ const Timeline = (() => {
     menu.querySelector('button').focus();
   }
   function closeMenu() { menu.hidden = true; }
+
+  // ---------- clip menu (user decision, v1.1) ----------
+  // Split, Duplicate, Delete, Detach audio. Opens with a right click (mouse) or a tap on the selected clip
+  // (touch). Delete on V1 closes the gap (V1 has no gaps); on other tracks it leaves the gap.
+  function openClipMenu(clip, cx, cy) {
+    closeMenu();
+    const m = Media.get(clip.mediaId), t = Engine.time;
+    const inside = t > clip.start + 1e-6 && t < Store.clipEnd(clip) - 1e-6;
+    const canDetach = clip.type === 'video' && !clip.audioDetached && !(m && m.hasAudio === false);
+    const set = (k, on, why) => { const b = clipMenu.querySelector(`[data-cm="${k}"]`); b.disabled = !on; b.title = on ? '' : why; };
+    set('split', inside, 'Move the playhead inside the clip to split it');
+    set('duplicate', true);
+    set('delete', true);
+    set('detach', canDetach, clip.type !== 'video' ? 'Only video clips have audio to detach'
+      : clip.audioDetached ? 'The audio is already detached' : 'This clip has no audio');
+    clipMenuFor = clip.id;
+    clipMenu.hidden = false;
+    const c = card.getBoundingClientRect(), mw = clipMenu.offsetWidth, mh = clipMenu.offsetHeight;
+    let x = cx - c.left, y = cy - c.top;
+    if (x + mw > c.width - 4) x = Math.max(4, x - mw);
+    if (y + mh > c.height - 4) y = Math.max(4, c.height - mh - 4);
+    Object.assign(clipMenu.style, { left: x + 'px', top: y + 'px' });
+    const first = clipMenu.querySelector('button:not(:disabled)');
+    if (first) first.focus({ preventScroll: true, focusVisible: false });
+  }
+  function closeClipMenu() { if (clipMenuFor === null && clipMenu.hidden) return; clipMenu.hidden = true; clipMenuFor = null; }
+  function clipMenuAction(k) {
+    const id = clipMenuFor;
+    closeClipMenu();
+    if (!id) return;
+    if (!Store.selectedClip() || Store.selectedClip().id !== id) Store.select(id);
+    if (Engine.playing) Engine.pause();
+    if (k === 'split' && !actions.split()) Env.notice('Move the playhead inside the clip to split it.');
+    else if (k === 'duplicate') actions.duplicate();
+    else if (k === 'delete') actions.remove();
+    else if (k === 'detach' && !actions.detachAudio()) Env.notice('No free audio track for this clip.');
+  }
   function choose(kind) {
     closeMenu();
-    if (kind === 'text') { addText(addMode); return; }
+    if (kind === 'text') { addText('here'); return; }
     Engine.unlock();
-    input.value = ''; input.dataset.mode = addMode;
+    input.value = '';
     input.click();
   }
 
@@ -4523,6 +4614,15 @@ const Timeline = (() => {
     const reduced = matchMedia('(prefers-reduced-motion: reduce)');
     const local = p => { const r = card.getBoundingClientRect(); const x = p.x - r.left, y = p.y - r.top; return dims.horiz ? { m: x, c: y } : { m: y, c: x }; };
     const dist = () => { const [p, q] = [...pts.values()]; return Math.hypot(p.x - q.x, p.y - q.y) || 1; };
+    // Right click on a clip (mouse): select it and open the clip menu. No browser menu on the timeline.
+    card.addEventListener('contextmenu', e => {
+      e.preventDefault();
+      if (lastPointer !== 'mouse' || e.target.closest('.tl-menu')) return;   // a touch long press lifts the clip instead
+      const { m, c } = local({ x: e.clientX, y: e.clientY });
+      const hit = hitTest(m, c);
+      if (hit.clip) { Store.select(hit.clip.id); openClipMenu(hit.clip, e.clientX, e.clientY); }
+      else closeClipMenu();
+    });
 
     function startScroll(p) {
       const { m } = local(p);
@@ -4615,9 +4715,9 @@ const Timeline = (() => {
         case 'move': finishMove(g0, cancel); break;
         case 'trim': finishTrim(g0, cancel); break;
         case 'pending-trim': case 'pending-move':
-          if (!cancel) tap(g0.hit); break;
+          if (!cancel) tap(g0.hit, e); break;
         case 'scroll':
-          if (!g0.moved) { if (!cancel) tap(g0.hit); break; }
+          if (!g0.moved) { if (!cancel) tap(g0.hit, e); break; }
           if (!reduced.matches && !cancel) {
             const s = g0.samples, a = s[0], b = s[s.length - 1], dt = performance.now() - a.t;
             const v = dt > 0 && performance.now() - b.t < 60 ? (b.m - a.m) / dt : 0;
@@ -4629,10 +4729,13 @@ const Timeline = (() => {
     card.addEventListener('pointerup', up);
     card.addEventListener('pointercancel', up);
 
-    // Tap: select the clip, or clear the selection (§3.7).
-    function tap(hit) {
-      if (hit && hit.transition) Store.select(hit.transition.id, 'transition');
-      else Store.select(hit && hit.clip ? hit.clip.id : null);
+    // Tap: select the clip, or clear the selection (§3.7). Touch: a tap on the selected clip opens the clip menu.
+    function tap(hit, e) {
+      if (hit && hit.transition) { Store.select(hit.transition.id, 'transition'); return; }
+      const clip = hit && hit.clip, sel = Store.project.selection;
+      const again = clip && sel && sel.kind === 'clip' && sel.id === clip.id;
+      Store.select(clip ? clip.id : null);
+      if (again && e && e.pointerType !== 'mouse') openClipMenu(clip, e.clientX, e.clientY);
     }
 
     // ----- move -----
@@ -4760,14 +4863,16 @@ const Timeline = (() => {
     const wasEmpty = Store.projectEnd() === 0;
     const playhead = Engine.time;
     let first = null, nextV2 = playhead;
+    const toV1 = mode === 'end' || playhead >= Store.trackEnd('V1') - 1e-6;   // decided once for all the files
     for (const f of files) {
       let m;
       try { m = await Media.add(f); } catch (e) { Env.notice(e.message); continue; }
       const dur = m.kind === 'image' ? 5 : Math.max(1, Math.floor(m.duration * fps + 1e-6)) / fps;
-      // Video and images: end of V1 (§3.5). Audio: at the playhead, on the first audio track that is free
-      // there, a new track if none is (user decision).
+      // Video and images: end of V1 (mode 'end', or 'here' with the playhead at or after the end of V1), else
+      // V2 at the playhead. Audio: at the playhead, on the first audio track that is free there, a new track
+      // if none is (user decision).
       let trackId = 'V1', start = Store.trackEnd('V1');
-      if (mode === 'here' && m.kind !== 'audio') {
+      if (!toV1 && m.kind !== 'audio') {
         trackId = 'V2';
         start = Ops.resolveFree(Ops.onTrack(Store.project, 'V2'), nextV2, dur, fps, Infinity).start;
         nextV2 = Store.snapTime(start + dur);
@@ -4813,24 +4918,29 @@ const Timeline = (() => {
     canvas = document.getElementById('tl-canvas');
     g = canvas.getContext('2d');
     heads = document.getElementById('tl-heads');
-    plus = document.getElementById('tl-plus');
     here = document.getElementById('tl-here');
     menu = document.getElementById('tl-menu');
+    clipMenu = document.getElementById('clip-menu');
+    Env.onPref(k => { if (k === 'theme') { colors = null; invalidate(); } });
+    clipMenu.addEventListener('click', e => { const b = e.target.closest('[data-cm]'); if (b && !b.disabled) clipMenuAction(b.dataset.cm); });
+    clipMenu.addEventListener('keydown', e => { if (e.key === 'Escape') { e.stopPropagation(); closeClipMenu(); } });
     input = document.getElementById('file-input');
     empty = card.querySelector('.tl-empty');
-    const toggle = (mode, el) => () => { if (!menu.hidden && addMode === mode) closeMenu(); else openMenu(mode, el); };
-    plus.addEventListener('click', toggle('end', plus));
-    here.addEventListener('click', toggle('here', here));
+    here.addEventListener('click', () => { if (!menu.hidden) closeMenu(); else openMenu(here); });
     menu.addEventListener('click', e => { const b = e.target.closest('[data-add]'); if (b) choose(b.dataset.add); });
     // Close on a tap outside the menu (capture: before the timeline gestures), or Escape.
-    window.addEventListener('pointerdown', e => { if (!menu.hidden && !e.target.closest('#tl-menu, #tl-plus, #tl-here')) closeMenu(); }, true);
+    window.addEventListener('pointerdown', e => {
+      lastPointer = e.pointerType;
+      if (!menu.hidden && !e.target.closest('#tl-menu, #tl-here')) closeMenu();
+      if (!clipMenu.hidden && !e.target.closest('#clip-menu')) closeClipMenu();
+    }, true);
     menu.addEventListener('keydown', e => {
       if (e.key === 'Escape') { e.stopPropagation(); closeMenu(); }
       const items = [...menu.querySelectorAll('button')], i = items.indexOf(document.activeElement);
       if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); items[(i + (e.key === 'ArrowDown' ? 1 : items.length - 1)) % items.length].focus(); }
     });
     Layout.on(closeMenu);
-    input.addEventListener('change', () => { const f = [...input.files]; if (f.length) importFiles(f, input.dataset.mode || 'end'); });
+    input.addEventListener('change', () => { const f = [...input.files]; if (f.length) importFiles(f, 'here'); });
     // At each commit: empty audio tracks go away, transitions follow their cuts.
     Store.setNormalize(p => { Ops.pruneAudioTracks(p); Ops.fixTransitions(p); Ops.clampFades(p); });
     Store.on(invalidate);
@@ -4853,11 +4963,11 @@ const Timeline = (() => {
     Store.commit(label);
     return true;
   }
-  // Delete with a transition selected removes the transition.
-  function removeSelected(ripple) {
+  // Delete with a transition selected removes the transition. A clip: V1 closes the gap, other tracks keep it.
+  function removeSelected() {
     const tr = Store.selectedTransition();
     if (tr) { Ops.removeTransition(Store.project, tr.id); Store.commit('Delete transition'); return true; }
-    return act(ripple ? 'Ripple delete' : 'Delete', (p, c) => Ops.remove(p, c.id, ripple));
+    return act('Delete', (p, c) => Ops.remove(p, c.id, false));
   }
   // Transitions from the Transition panel (§6.5). side: 'start' | 'end' of the selected V1 clip.
   function addTransition(side) {
@@ -4875,7 +4985,6 @@ const Timeline = (() => {
     split: () => act('Split', (p, c) => Ops.split(p, c.id, Engine.time)),
     duplicate: () => act('Duplicate', (p, c) => { const id = Ops.duplicate(p, c.id); if (id) p.selection = { kind: 'clip', id }; return id; }),
     remove: () => removeSelected(false),
-    rippleRemove: () => removeSelected(true),
     detachAudio: () => act('Detach audio', (p, c) => {
       const id = Ops.detachAudio(p, c.id);
       if (id) p.selection = { kind: 'clip', id };
@@ -4884,7 +4993,8 @@ const Timeline = (() => {
   };
 
   return {
-    init, importFiles, invalidate, setView, setZoom, ops: Ops, actions, openMenu, closeMenu,
+    init, importFiles, invalidate, setView, setZoom, ops: Ops, actions, openMenu, closeMenu, openClipMenu, closeClipMenu,
+    get clipMenuFor() { return clipMenuFor; },
     // Screen rect of a clip or a track lane (client px). Used by the dev checks.
     clientRect(id) {
       const c = Store.project.clips.find(x => x.id === id), tr = c && tracks.find(t => t.id === c.trackId);
@@ -4937,31 +5047,36 @@ const Drawer = (() => {
 
   // §4.2. needsClip: panel shows "Select a clip" without a selection.
   // appliesTo: selection kinds that show the panel. 'always' panels show for every selection.
+  // Order (user decision, v1.1): clip panels, Speed after Audio, Effects before Transition; Generators, Project,
+  // File and App always show. There is no Clip panel: Split, Duplicate, Delete and Detach are in the clip menu.
   const PANELS = [
-    { id: 'clip', title: 'Clip', needsClip: true, appliesTo: ['video', 'image', 'text', 'audio'] },
     { id: 'text', title: 'Text', needsClip: true, appliesTo: ['text'] },
     { id: 'transform', title: 'Transform', needsClip: true, appliesTo: ['video', 'image', 'text'] },
     { id: 'compositing', title: 'Compositing', needsClip: true, appliesTo: ['video', 'image', 'text'] },
     { id: 'color', title: 'Color', needsClip: true, appliesTo: ['video', 'image'] },
     { id: 'audio', title: 'Audio', needsClip: true, appliesTo: ['video', 'audio'] },
+    { id: 'speed', title: 'Speed', needsClip: true, appliesTo: ['video', 'audio'] },
+    { id: 'effects', title: 'Effects', needsClip: true, appliesTo: ['video', 'image', 'text', 'audio'], empty: 'No effects yet.' },
     { id: 'transition', title: 'Transition', needsClip: false, appliesTo: ['transition'] },   // and V1 clips (§6.5)
+    { id: 'generators', title: 'Generators', needsClip: false, appliesTo: 'always', empty: 'No generators yet.' },
     { id: 'project', title: 'Project', needsClip: false, appliesTo: 'always' },
-    { id: 'file', title: 'File', needsClip: false, appliesTo: 'always' }
+    { id: 'file', title: 'File', needsClip: false, appliesTo: 'always' },
+    { id: 'app', title: 'App', needsClip: false, appliesTo: 'always' }
   ];
 
   // Which panels are visible for a selection kind (null = nothing selected).
-  // With no selection, the Clip panel stays visible with "Select a clip"; other clip-only panels hide.
+  // With no selection only the panels that always show are visible.
   function visiblePanels(kind, detached = false, onV1 = false) {
     return PANELS.filter(p => {
       if (p.appliesTo === 'always') return true;
-      if (kind == null) return p.id === 'clip';
+      if (kind == null) return false;
       if (p.id === 'audio' && kind === 'video' && detached) return false;   // §4.2: video unless detached
       if (p.id === 'transition' && onV1 && kind !== 'audio') return true;    // add at start / end (§6.5)
       return p.appliesTo.includes(kind);
     }).map(p => p.id);
   }
 
-  const openState = { clip: true, project: false, file: false };
+  const openState = {};
   const els = {};
   let selectionKind = null;
 
@@ -5078,72 +5193,12 @@ const Drawer = (() => {
     for (const p of PANELS) {
       const e = els[p.id];
       e.sec.hidden = !vis.has(p.id);
-      if (p.id === 'project' || p.id === 'file') continue;                                              // built once (init)
-      if (kind != null && (p.id === 'clip' || p.id === 'transition' || p.id in builders)) continue;    // built by the render functions
-      if (p.needsClip && kind == null) e.inner.innerHTML = '<span class="if-clips">Select a clip</span><span class="if-empty">No clips yet. Tap + in the timeline to add media or text.</span>';
-      else e.inner.textContent = 'No controls yet.';
+      if (p.id === 'project' || p.id === 'file' || p.id === 'app') continue;                          // built once (init)
+      if (kind != null && (p.id === 'transition' || p.id in builders)) continue;                        // built by the render functions
+      if (e.inner.textContent !== (p.empty || '')) e.inner.textContent = p.empty || '';
     }
   }
 
-  // Clip panel (§4.2): actions, detach audio, speed (§10) with Keep pitch, reverse (§9).
-  const CLIP_ACTIONS = [
-    ['split', 'Split at playhead'], ['duplicate', 'Duplicate'],
-    ['remove', 'Delete'], ['rippleRemove', 'Ripple delete']
-  ];
-  let clipPanelFor = null, clipUi = null;
-  function renderClipPanel(c) {
-    const inner = els.clip.inner;
-    const key = c.id + '|' + c.trackId + '|' + c.audioDetached + '|' + (c.text ? c.text.content : '');
-    if (clipPanelFor === key) { clipUi.update(); return; }
-    clipPanelFor = key;
-    const m = Media.get(c.mediaId), fps = Store.fps();
-    const info = document.createElement('div'); info.className = 'dp-info';
-    const name = document.createElement('span');
-    name.textContent = m ? m.name : c.type === 'text' && c.text ? (c.text.content.split('\n')[0].trim() || 'Text') : c.type;
-    const meta = document.createElement('span');
-    info.append(name, meta);
-    const grid = document.createElement('div'); grid.className = 'dp-actions';
-    for (const [id, label] of CLIP_ACTIONS) {
-      const b = document.createElement('button');
-      b.type = 'button'; b.className = 'dp-btn'; b.textContent = label; b.dataset.act = id;
-      b.onclick = () => {
-        if (!Timeline.actions[id]() && id === 'split') Env.notice('Move the playhead inside the clip to split it.');
-      };
-      grid.appendChild(b);
-    }
-    if (c.type === 'video' && !c.audioDetached) {
-      const b = document.createElement('button');
-      b.type = 'button'; b.className = 'dp-btn'; b.textContent = 'Detach audio'; b.dataset.act = 'detachAudio';
-      if (m && m.hasAudio === false) { b.disabled = true; b.title = 'This clip has no audio'; }
-      b.onclick = () => { if (!Timeline.actions.detachAudio()) Env.notice('No free audio track for this clip.'); };
-      grid.appendChild(b);
-    }
-    const parts = [info, grid], updates = [];
-    if (c.type === 'video' || c.type === 'audio') {
-      const sp = slider('speed');
-      // Keep pitch (§10.1): shows only when speed != 1.
-      const pitch = buttonRow([['Keep pitch', () => edit(x => { x.keepPitch = !x.keepPitch; }, 'Keep pitch'), 'keepPitch']]);
-      pitch.querySelector('button').dataset.act = 'keepPitch';
-      const rev = buttonRow([['Reverse', () => toggleReverse(), 'reversed']]);
-      rev.querySelector('button').dataset.act = 'reverse';
-      parts.push(sp.el, pitch, rev);
-      updates.push(() => {
-        sp.update();
-        const x = Store.selectedClip();
-        pitch.hidden = !x || x.speed === 1;
-        pressState([pitch, rev]);
-      });
-    }
-    inner.replaceChildren(...parts);
-    clipUi = {
-      update() {
-        const x = Store.selectedClip();
-        if (x) { const t = `${x.trackId} · ${formatTimecode(Store.clipEnd(x) - x.start, fps)}`; if (meta.textContent !== t) meta.textContent = t; }
-        for (const u of updates) u();
-      }
-    };
-    clipUi.update();
-  }
   // Reverse (§9): the first time, a job makes the reversed copy of the media; later toggles are instant.
   async function toggleReverse() {
     const c = Store.selectedClip();
@@ -5406,6 +5461,24 @@ const Drawer = (() => {
     Store.commit('Load font');
   }
   const builders = {
+    // Speed (§10) with Keep pitch, and Reverse (§9). Video and audio clips.
+    speed() {
+      const sp = slider('speed');
+      // Keep pitch (§10.1): shows only when speed != 1.
+      const pitch = buttonRow([['Keep pitch', () => edit(x => { x.keepPitch = !x.keepPitch; }, 'Keep pitch'), 'keepPitch']]);
+      pitch.querySelector('button').dataset.act = 'keepPitch';
+      const rev = buttonRow([['Reverse', () => toggleReverse(), 'reversed']]);
+      rev.querySelector('button').dataset.act = 'reverse';
+      return {
+        els: [sp.el, pitch, rev],
+        update() {
+          sp.update();
+          const x = Store.selectedClip();
+          pitch.hidden = !x || x.speed === 1;
+          pressState([pitch, rev]);
+        }
+      };
+    },
     text() {
       const ta = document.createElement('textarea'); ta.className = 'dp-textarea'; ta.rows = 2;
       ta.setAttribute('aria-label', 'Text'); ta.spellcheck = false;
@@ -5570,8 +5643,8 @@ const Drawer = (() => {
   }
 
   // Project panel (§4.2): name, resolution, frame rate, background. File panel: export, new project.
-  const RESOLUTIONS = [[3840, 2160, '4K UHD'], [2560, 1440, '1440p'], [1920, 1080, '1080p'], [1280, 720, '720p'],
-    [1080, 1920, 'Vertical 1080×1920'], [720, 1280, 'Vertical 720×1280'], [1080, 1080, 'Square 1080×1080'], [1080, 1350, 'Portrait 1080×1350']];
+  // Shown as width×height only (user decision: short labels fit the phone drawer).
+  const RESOLUTIONS = [[3840, 2160], [2560, 1440], [1920, 1080], [1280, 720], [1080, 1920], [720, 1280], [1080, 1080], [1080, 1350]];
   const RATES = [[24, 1], [25, 1], [30, 1], [50, 1], [60, 1], [24000, 1001], [30000, 1001], [60000, 1001]];
   let projectPanel = null;
   function field(label, input) {
@@ -5606,9 +5679,9 @@ const Drawer = (() => {
       const p = Store.project, st = p.settings;
       if (document.activeElement !== name) name.value = p.name;
       const key = st.width + 'x' + st.height;
-      if (!RESOLUTIONS.some(([w, h]) => w + 'x' + h === key)) RESOLUTIONS.push([st.width, st.height, `${st.width}×${st.height}`]);
-      if (res.options.length !== RESOLUTIONS.length) res.replaceChildren(...RESOLUTIONS.map(([w, h, l]) => {
-        const o = document.createElement('option'); o.value = w + 'x' + h; o.textContent = l.includes('×') ? l : `${l} (${w}×${h})`; return o;
+      if (!RESOLUTIONS.some(([w, h]) => w + 'x' + h === key)) RESOLUTIONS.push([st.width, st.height]);
+      if (res.options.length !== RESOLUTIONS.length) res.replaceChildren(...RESOLUTIONS.map(([w, h]) => {
+        const o = document.createElement('option'); o.value = w + 'x' + h; o.textContent = `${w}×${h}`; return o;
       }));
       res.value = key;
       fps.value = (st.fpsNum || st.fps) + '/' + (st.fpsDen || 1);
@@ -5625,8 +5698,21 @@ const Drawer = (() => {
         Autosave.clear();
       }]
     ]);
+    file.className = 'dp-stack';      // one button per row, text on one line (user decision)
     file.querySelectorAll('button').forEach((b, i) => { b.dataset.act = ['saveProject', 'openProject', 'export', 'newProject'][i]; });
     els.file.inner.replaceChildren(file);
+
+    // App panel (user decision): settings for the app on this device, not the project. Theme: colours only.
+    const themeLabel = document.createElement('div'); themeLabel.className = 'dp-label'; themeLabel.textContent = 'Theme';
+    const themes = buttonRow(Env.THEMES.map(([id, label]) => [label, () => Env.setPref('theme', id)]));
+    themes.className = 'dp-seg dp-wrap-seg'; themes.id = 'app-theme';
+    const showTheme = () => themes.querySelectorAll('button').forEach((b, i) => {
+      b.dataset.theme = Env.THEMES[i][0];
+      b.setAttribute('aria-pressed', String(Env.pref('theme') === Env.THEMES[i][0]));
+    });
+    Env.onPref(showTheme);
+    showTheme();
+    els.app.inner.replaceChildren(themeLabel, themes);
   }
 
   function refresh() {
@@ -5635,8 +5721,8 @@ const Drawer = (() => {
     if (tr && (!lastSel || lastSel !== tr.id)) setOpen('transition', true);     // a newly selected transition shows its panel
     lastSel = tr ? tr.id : null;
     setSelection(tr ? 'transition' : c ? c.type : null, !!(c && c.audioDetached), !!(c && c.trackId === 'V1'));
-    if (c) { renderClipPanel(c); renderParamPanels(c); }
-    else { clipPanelFor = null; for (const k of Object.keys(built)) delete built[k]; }
+    if (c) renderParamPanels(c);
+    else for (const k of Object.keys(built)) delete built[k];
     if (!els.transition.sec.hidden && (c || tr)) renderTransitionPanel(c, tr); else trPanel = null;
     for (const [b, on] of [[els.undo, Store.canUndo], [els.redo, Store.canRedo]]) {
       b.disabled = !on;
@@ -6715,14 +6801,17 @@ const Tests = (() => {
       }
     });
     test('Drawer: panels for no selection', () => {
-      eq(Drawer.visiblePanels(null).join(','), 'clip,project,file');
+      eq(Drawer.visiblePanels(null).join(','), 'generators,project,file,app');
     });
-    test('Drawer: panels for each kind', () => {
-      eq(Drawer.visiblePanels('video').join(','), 'clip,transform,compositing,color,audio,project,file');
-      eq(Drawer.visiblePanels('image').join(','), 'clip,transform,compositing,color,project,file');
-      eq(Drawer.visiblePanels('text').join(','), 'clip,text,transform,compositing,project,file');
-      eq(Drawer.visiblePanels('audio').join(','), 'clip,audio,project,file');
-      eq(Drawer.visiblePanels('transition').join(','), 'transition,project,file');
+    test('Drawer: panels for each kind (v1.1 order: Speed after Audio, Effects before Transition)', () => {
+      const always = 'generators,project,file,app';
+      eq(Drawer.visiblePanels('video').join(','), 'transform,compositing,color,audio,speed,effects,' + always);
+      eq(Drawer.visiblePanels('video', false, true).join(','), 'transform,compositing,color,audio,speed,effects,transition,' + always);
+      eq(Drawer.visiblePanels('video', true).join(','), 'transform,compositing,color,speed,effects,' + always, 'detached: no Audio');
+      eq(Drawer.visiblePanels('image').join(','), 'transform,compositing,color,effects,' + always);
+      eq(Drawer.visiblePanels('text').join(','), 'text,transform,compositing,effects,' + always);
+      eq(Drawer.visiblePanels('audio').join(','), 'audio,speed,effects,' + always);
+      eq(Drawer.visiblePanels('transition').join(','), 'transition,' + always);
     });
     test('Drawer: open state is kept per panel', () => {
       const before = Drawer.isOpen('project');
@@ -7347,7 +7436,7 @@ const Tests = (() => {
       ok(L && L.premul && L.source.width > 0, 'text layer');
       Store.reset(); Engine.setTime(0);
     });
-    await testAsync('Add menu: media at the playhead on V2, text at the end of V1', async () => {
+    await testAsync('Add menu: media at the playhead on V2 or V1, text at the end of V1', async () => {
       Store.reset(); Media.clear(); Engine.setTime(0);
       await Timeline.importFiles([await pngFile('a.png', 16, 16, '#f00')]);            // V1 0..5
       Engine.setTime(1);
@@ -7358,7 +7447,46 @@ const Tests = (() => {
       const id = Timeline.actions.addText('end');
       const t = Store.project.clips.find(c => c.id === id);
       eq(t.trackId, 'V1'); eq(t.start, 5, 'end of V1');
+      // The + (v1.1): with the playhead at or after the end of V1, media goes on V1 (all the files).
+      Engine.setTime(Store.trackEnd('V1') + 2);
+      await Timeline.importFiles([await pngFile('d.png', 16, 16, '#fff'), await pngFile('e.png', 16, 16, '#fff')], 'here');
+      eq(Timeline.ops.onTrack(Store.project, 'V1').map(c => c.start).join(','), '0,5,10,15', 'V1, after its end');
       Store.reset(); Media.clear(); Engine.setTime(0);
+    });
+    await testAsync('Clip menu: items, Delete keeps gaps off V1 (v1.1)', async () => {
+      Store.reset(); Media.clear(); Engine.setTime(0);
+      await Timeline.importFiles([await pngFile('a.png', 16, 16, '#f00'), await pngFile('b.png', 16, 16, '#0f0')]);   // V1 0..5, 5..10
+      Engine.setTime(1);
+      await Timeline.importFiles([await pngFile('c.png', 16, 16, '#00f'), await pngFile('d.png', 16, 16, '#fff')], 'here'); // V2 1..6, 6..11
+      const [a, , c] = Store.project.clips;
+      const menu = document.getElementById('clip-menu'), item = k => menu.querySelector(`[data-cm="${k}"]`);
+      Store.select(a.id); Timeline.openClipMenu(a, 10, 10);
+      ok(!menu.hidden, 'open'); eq(Timeline.clipMenuFor, a.id);
+      ok(!item('split').disabled, 'split: playhead inside'); ok(item('detach').disabled, 'detach: not a video');
+      Engine.setTime(7); Timeline.closeClipMenu(); Timeline.openClipMenu(a, 10, 10);
+      ok(item('split').disabled, 'split: playhead outside');
+      item('delete').click();
+      ok(menu.hidden, 'closed after an item');
+      eq(Timeline.ops.onTrack(Store.project, 'V1').map(x => x.start).join(','), '0', 'V1 closes the gap');
+      Store.select(c.id); Timeline.openClipMenu(Store.project.clips.find(x => x.id === c.id), 10, 10); item('delete').click();
+      eq(Timeline.ops.onTrack(Store.project, 'V2').map(x => x.start).join(','), '6', 'V2 keeps the gap');
+      Store.select(null); Timeline.openClipMenu(Store.project.clips[0], 10, 10); Store.emit('select'); Timeline.invalidate();
+      await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+      ok(menu.hidden, 'closes when its clip is no longer selected');
+      Store.reset(); Media.clear(); Engine.setTime(0);
+    });
+    test('Themes: the App panel sets the theme on <html> and keeps it (v1.1)', () => {
+      const before = Env.pref('theme');
+      for (const [id] of Env.THEMES) {
+        Env.setPref('theme', id);
+        eq(document.documentElement.dataset.theme, id);
+        eq(document.querySelector(`#app-theme [data-theme="${id}"]`).getAttribute('aria-pressed'), 'true', 'pressed: ' + id);
+      }
+      Env.setPref('theme', 'default');
+      eq(getComputedStyle(document.documentElement).getPropertyValue('--c-accent').trim(), '#ccff00', 'Default: chartreuse');
+      eq(JSON.parse(localStorage.getItem('neocut.prefs')).theme, 'default', 'kept');
+      Env.setPref('theme', 'nope'); eq(document.documentElement.dataset.theme, 'default', 'unknown: Default');
+      Env.setPref('theme', before);
     });
     await testAsync('Fonts: built-in fonts are embedded and load (§6.6)', async () => {
       const fams = new Set([...document.fonts].map(f => f.family.replace(/"/g, '')));
@@ -7717,7 +7845,7 @@ function initKeys() {
     }
     if (e.altKey) return;
     switch (e.code) {
-      case 'Delete': case 'Backspace': e.preventDefault(); e.shiftKey ? Timeline.actions.rippleRemove() : Timeline.actions.remove(); break;
+      case 'Delete': case 'Backspace': e.preventDefault(); Timeline.actions.remove(); break;
       case 'KeyS': Timeline.actions.split(); break;
       case 'Escape': Store.select(null); break;
       case 'Space': e.preventDefault(); if (!e.repeat) Preview.spaceDown(); break;

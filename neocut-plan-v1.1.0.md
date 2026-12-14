@@ -4,6 +4,8 @@ Changes from v1.0.0: in-app AAC-LC encoder as a fallback (§8.7), pitch toggle w
 
 Amendments during the build (user decisions): minimum panel sizes (§2.2), `Preview` module (§1.1), + button moved to phase v0.2.0 (§15), tracks shrink to fit the timeline (§3.2), memory limits for images, thumbnails and waveforms (§7.1), streamed waveforms for large files in phase v0.9.0 (§15), clip mute field (§1.2), audio tracks only when used and audio import at the playhead (§1.1, §3.2, §3.5), detach audio placement (§4.2), built-in fonts and font files (§6.6), add menu and second + button (§3.5), transition details with audio crossfade and blend modes (§6.5), preview zoom in the transport bar (§2.3, §4.1), export details found in v0.9.0 (§8.1–§8.6), AAC encoder details and native AAC delay measurement (§8.1, §8.7), `index.html` copy (§14.1), reverse and speed details found in v0.11.0 (§9, §10), project file and autosave details found in v0.12.0 (§11).
 
+v1.1.0 (user decisions): one + at the playhead (§3.5), clip menu and no Clip panel, Speed, Effects, Generators and App panels (§4.1, §4.2), themes (§13), short resolution labels (§4.2).
+
 v1.0.0 review notes (not user decisions): measurements and fixes in §15.1; drag threshold and edit limits in §3.7.
 
 Language: ASD-STE100 Simplified Technical English.
@@ -58,7 +60,7 @@ Write each module as an object or closure in its own clearly marked section. Use
 
 | Module | Responsibility |
 |---|---|
-| `Env` | Feature checks, error screen, device info |
+| `Env` | Feature checks, error screen, device info, app preferences and the theme (v1.1) |
 | `Store` | Project state, undo/redo, change events |
 | `Media` | Media registry: Blobs, object URLs, metadata, peaks, derived media |
 | `Layout` | Orientation detection, panel geometry, resize handling |
@@ -217,14 +219,13 @@ Top layer first. Horizontal (top to bottom) and vertical (left to right) use the
 
 ### 3.5 The + button
 
-- Show the + button directly after the last clip on V1 (at time 0 if V1 is empty).
-- A second + button fills the empty corner above the track headers (user decision).
-- Tap on either + opens an add menu (user decision): **Media** and **Text**. More items can be added later. Tap outside or Escape closes it.
+- One + button, in the corner above the track headers (user decision, v1.1: the + at the end of V1 is removed).
+- Tap on the + opens an add menu (user decision): **Media** and **Text**. More items can be added later. Tap outside or Escape closes it.
   - Media opens a file picker: `accept="video/*,image/*,audio/*"`, `multiple`.
   - Text adds a 5 s text clip. It is selected and the Text panel opens.
-- The + at the end of V1 adds at the end: media as in the rules below; text at the end of V1.
-- The + above the track headers adds at the playhead on another layer: video, images and text on V2, at the nearest free place (several files one after the other); audio as in the rules below.
-- Video and image files go to the end of V1, in selection order.
+- The + adds at the playhead:
+  - Video and image files: when the playhead is at or after the end of V1, at the end of V1 (V1 has no gaps), in selection order. Else on V2 at the playhead, at the nearest free place, one after the other. The choice is made once for all the selected files.
+  - Text: on V2 at the playhead, at the nearest free place.
 - Audio-only files go to the playhead, on the first audio track that is free for the whole clip, or on a new audio track if none is (user decision). If all 4 are busy there, show a notice and skip the file.
 - After import, scroll so the new clip start is at the playhead.
 
@@ -280,26 +281,33 @@ Top layer first. Horizontal (top to bottom) and vertical (left to right) use the
    preview zoom (§2.3), go to first frame, step back 1 frame, play/pause, step forward 1 frame, go to last frame. Timecode `HH:MM:SS:FF`. Undo, redo, snap toggle.
    If the bar does not fit in one row (vertical mode on a phone), use two rows for the play buttons, timecode and edit buttons (plus the zoom row in vertical mode).
 2. **Scrolling area** with collapsible panels. Each panel has a header row. Tap the header to open or close it. Keep the open/closed state per panel.
-3. Panels that need a selected clip show "Select a clip" when nothing is selected.
+3. With nothing selected, only the panels that always show are visible (Generators, Project, File, App).
 4. Show only the panels that apply to the selection type (for example, no Color panel for an audio clip).
+5. **Clip menu** (user decision, v1.1): Split, Duplicate, Delete, Detach audio. It opens with a right click on a clip (mouse; the clip is selected), or a tap on the clip that is already selected (touch). Tap outside, Escape, or a change of selection closes it. An item that does not apply is disabled with a reason: Split when the playhead is not inside the clip; Detach audio for a clip that is not a video, has no audio, or is already detached.
+   - Delete: on V1 the later clips move left (V1 has no gaps); on other tracks the gap stays. There is no separate ripple delete. The Delete and Backspace keys do the same.
 
 ### 4.2 Panels
 
 | Panel | Controls | Applies to |
 |---|---|---|
-| Clip | Split at playhead, duplicate, delete, ripple delete, detach audio, speed (0.25×–4×), reverse toggle | all clips |
 | Text | Text field, font (built-in, loaded, device), Load font…, size, weight, color, alignment, outline + color, shadow, background box + color + opacity | text |
 | Transform | Fit / Fill / 100% buttons, scale, position X, position Y, rotation, flip H, flip V, crop L/R/T/B, reset | video, image, text |
 | Compositing | Opacity, blend mode | video, image, text |
 | Color | Exposure, brightness, contrast, saturation, temperature, tint, hue, reset | video, image |
 | Audio | Volume, pan, fade in, fade out, mute | video (unless detached), audio |
+| Speed | Speed (0.25×–4×), Keep pitch (when speed ≠ 1), Reverse | video, audio |
+| Effects | Empty for now ("No effects yet."). Effects that can be applied to a clip come later | all clips |
 
 Detach audio: a new audio clip (same media, times, speed, volume/pan keys) goes on the first audio track that is free for the whole clip range, or on a new audio track if none is free (the same rule as audio import). The video clip stays and is silent. If 4 audio tracks are full, show a notice.
 | Transition | Type, duration, delete. For a selected V1 clip: Add at start, Add at end (or select the transition that is there) | selected transition, V1 clips |
+| Generators | Empty for now ("No generators yet."). Generators make video and are added to the timeline as clips that can be any length | always |
 | Project | Resolution, frame rate, background color, project name | always |
-| File | Save project, open project, export, new project | always |
+| File | Save project, open project, export, new project (one button per row, text on one line) | always |
+| App | Theme. Settings for the app on this device, not the project (kept in `localStorage`, key `neocut.prefs`) | always |
 
-Project and File panels (v0.9.0): resolution presets 4K UHD, 1440p, 1080p, 720p, vertical 1080×1920 and 720×1280, square 1080×1080, portrait 1080×1350; frame rates 24, 25, 30, 50, 60, 23.976, 29.97, 59.94. A frame rate change moves clip starts onto the new frame grid. New project asks first when the project has clips. Save project and Open project arrive with `ProjectIO` (§15).
+Order (user decision, v1.1): Text, Transform, Compositing, Color, Audio, Speed, Effects, Transition, Generators, Project, File, App. There is no Clip panel: its actions are in the clip menu (§4.1), speed and reverse in the Speed panel.
+
+Project and File panels (v0.9.0): resolution presets, shown as width×height only (user decision, v1.1): 3840×2160, 2560×1440, 1920×1080, 1280×720, 1080×1920, 720×1280, 1080×1080, 1080×1350; frame rates 24, 25, 30, 50, 60, 23.976, 29.97, 59.94. A frame rate change moves clip starts onto the new frame grid. New project asks first when the project has clips. Save project and Open project arrive with `ProjectIO` (§15).
 
 ### 4.3 Slider row
 
@@ -725,6 +733,11 @@ Manifest:
 ## 13. Visual style
 
 - Minimal and sleek. Dark UI. One accent color for selection, keyframes and playhead.
+- Themes (user decision, v1.1, the themes of neomosh): colours only, set on `<html data-theme>` from the App panel.
+  - **Default**: accent chartreuse `#ccff00` (black text on it), `#ff0080` for delete and danger.
+  - **OS**: the iOS look: accent `#ffd60a`, `#ff3b30` for delete, iOS greys.
+  - **Contrast**: white accent, white text, black panels, outlines on panels and controls, delete underlined.
+  - **Night**: soft, warm accent `#e8b27d`, `#d9785a` for delete, warm text and panels.
 - Font: `system-ui`. Tabular numbers for timecode (`font-variant-numeric: tabular-nums`).
 - No shadows except to separate floating overlays. Radius 8 px on panels, 6 px on clips.
 - Store all colors and sizes as CSS custom properties in `:root`.
@@ -768,6 +781,7 @@ Each phase delivers `neocut-vX.Y.Z.html` and `neocut-vX.Y.Z.min.html`. Each phas
 | v0.11.0 | Speed + reverse | Speed control, Keep pitch toggle, `Stretch` module, reverse job with progress bar, derived media | Stretched audio keeps pitch; reversed clips scrub fast and export correctly |
 | v0.12.0 | Project files + autosave | `.neocut` save/load, derived media, version check, IndexedDB autosave and restore | Save, reload, open: identical project. Close the tab, reopen: restore works |
 | v1.0.0 | Polish + performance | Test 3 video layers, memory checks on phones, gesture tuning, empty states, notices | Smooth on a mid-range Android phone at 1080p |
+| v1.1.0 | UI clean-up (user decisions) | One + at the playhead, clip menu, Speed / Effects / Generators / App panels, themes, phone drawer clean-up | The drawer fits a phone; every theme is readable |
 
 ---
 

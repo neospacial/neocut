@@ -110,7 +110,7 @@ if (atLeast(2)) {
     const { p, ctx, errors } = await page(full, { width: w, height: h });
     const b64 = await makeWebm(p);
     const chooser = p.waitForEvent('filechooser');
-    await p.click('#tl-plus'); await p.click('#tl-menu [data-add="media"]');
+    await p.click('#tl-here'); await p.click('#tl-menu [data-add="media"]');
     await (await chooser).setFiles({ name: 'test.webm', mimeType: 'video/webm', buffer: Buffer.from(b64, 'base64') });
     await p.waitForFunction(() => Store.project.clips.length === 1, null, { timeout: 15000 });
     const clip = await p.evaluate(() => { const c = Store.project.clips[0]; const m = Media.get(c.mediaId); return { ...c, dur: m.duration, mw: m.width }; });
@@ -154,7 +154,7 @@ if (atLeast(3)) {
     const { p, ctx, errors } = await page(full, { width: w, height: h });
     const b64 = await makeWebm(p, 4);
     const chooser = p.waitForEvent('filechooser');
-    await p.click('#tl-plus'); await p.click('#tl-menu [data-add="media"]');
+    await p.click('#tl-here'); await p.click('#tl-menu [data-add="media"]');
     await (await chooser).setFiles({ name: 'test.webm', mimeType: 'video/webm', buffer: Buffer.from(b64, 'base64') });
     await p.waitForFunction(() => Store.project.clips.length === 1, null, { timeout: 15000 });
     await p.waitForTimeout(300);
@@ -320,19 +320,28 @@ if (atLeast(4)) {
     await drag(b6, to6, { lift: true });
     o = await order();
     if (o !== `${B}@0 ${A}@5`) fail(`${tag}: invalid drop not cancelled ${o}`);
-    // 7. Split B at 2 s with the Clip panel; duplicate; delete; ripple delete.
+    // 7. Split B at 2 s with the clip menu (right click, or a tap on the selected clip); duplicate; delete.
+    async function clipMenu(id, item) {
+      const r = await rect(id), [x, y] = ctr(r);
+      if (input === 'mouse') { await p.mouse.click(x, y, { button: 'right' }); await p.waitForTimeout(80); }
+      else { if (await sel() !== id) await tap([x, y]); await tap([x, y]); }
+      const open = await p.evaluate(() => Timeline.clipMenuFor);
+      if (open !== id) { fail(`${tag}: clip menu for ${id}: ${open}`); return; }
+      await p.click(`#clip-menu [data-cm="${item}"]`);
+      if (await p.evaluate(() => !document.getElementById('clip-menu').hidden)) fail(`${tag}: clip menu stays open after ${item}`);
+    }
     const rb7 = await rect(B);
     const s7 = await sel();
     await tap(ctr(rb7));
     if (await sel() !== B) fail(`${tag}: tap B before split: rect ${JSON.stringify(rb7)} sel before ${s7} after ${await sel()} ` + JSON.stringify(await p.evaluate(() => [Timeline.viewTime, Timeline.tracks])));
     await p.evaluate(() => Engine.setTime(2));
-    await p.click('[data-act="split"]');
+    await clipMenu(B, 'split');
     let n = await p.evaluate(() => Store.project.clips.length);
     if (n !== 4) fail(`${tag}: split (${n} clips) ` + JSON.stringify(await p.evaluate(() => ({ t: Engine.time, sel: Store.project.selection, clips: Store.project.clips.map(c => [c.id, c.trackId, c.start, c.inPoint, c.outPoint]) }))));
-    await p.click('[data-act="duplicate"]');
+    await clipMenu(await sel(), 'duplicate');
     n = await p.evaluate(() => Store.project.clips.length);
     if (n !== 5) fail(`${tag}: duplicate (${n} clips)`);
-    await p.click('[data-act="remove"]');
+    await clipMenu(await sel(), 'delete');
     n = await p.evaluate(() => [Store.project.clips.length, Store.projectEnd()]);
     if (n[0] !== 4 || n[1] !== 10) fail(`${tag}: delete ${n}`);
     // 8. Undo all the way, then redo once.
@@ -601,8 +610,8 @@ if (atLeast(7)) {
     if (r.rms > 0.002) fail(`${tag}: muted tracks not silent ${r.rms}`);
     await p.click('[data-action="undo"]'); await p.click('[data-action="undo"]');
     // Detach audio from the video (A1 is busy: goes to A2), then the video itself is silent.
-    await p.evaluate(() => Store.select(Store.project.clips[0].id));
-    await p.click('.dp-btn[data-act="detachAudio"]');
+    await p.evaluate(() => { const c = Store.project.clips[0], r = Timeline.clientRect(c.id); Store.select(c.id); Timeline.openClipMenu(c, r.x + 10, r.y + 10); });
+    await p.click('#clip-menu [data-cm="detach"]');
     const det = await p.evaluate(() => { const c = Store.selectedClip(); return `${c.type}@${c.trackId} video detached ${Store.project.clips[0].audioDetached} panel ${!document.querySelector('[data-panel="audio"]').hidden}`; });
     if (det !== 'audio@A2 video detached true panel true') fail(`${tag}: detach ${det}`);
     if (await p.evaluate(() => Engine.gainAt(Store.project.clips[0], 1)) !== 0) fail(`${tag}: detached video not silent`);
@@ -683,8 +692,9 @@ if (atLeast(8)) {
     const near = (a, b, tol = 6) => a.every((v, i) => Math.abs(v - b[i]) <= tol);
     const text = () => p.evaluate(() => { const c = Store.selectedClip(); return c && c.text && { ...c.text, type: c.type, track: c.trackId }; });
     // T button: a text clip on V2 at the playhead, selected, Text panel open.
-    // Add menu: the + at the end and the + above the track headers open it; Escape and a tap outside close it.
-    await p.click('#tl-plus');
+    // Add menu: the + above the track headers opens it (the only +, v1.1); Escape and a tap outside close it.
+    if (await p.locator('#tl-plus').count()) fail(`${tag}: the + at the end of V1 is still there`);
+    await p.click('#tl-here');
     if (await p.isHidden('#tl-menu')) fail(`${tag}: + does not open the menu`);
     await p.keyboard.press('Escape');
     if (!(await p.isHidden('#tl-menu'))) fail(`${tag}: Escape does not close the menu`);
@@ -698,15 +708,11 @@ if (atLeast(8)) {
     await p.click('#tl-here'); await p.click('#tl-menu [data-add="text"]');
     let t = await text();
     if (!t || t.type !== 'text' || t.track !== 'V2' || t.font !== 'Montserrat') fail(`${tag}: add text ${JSON.stringify(t)}`);
-    // + at the end, Text: a text clip at the end of V1.
-    await p.click('#tl-plus'); await p.click('#tl-menu [data-add="text"]');
-    const t2 = await p.evaluate(() => { const c = Store.selectedClip(); return { track: c.trackId, start: c.start, n: Store.project.clips.length }; });
-    if (t2.track !== 'V1' || t2.start !== 0 || t2.n !== 2) fail(`${tag}: text at the end ${JSON.stringify(t2)}`);
-    await p.evaluate(() => { Store.undo(); Store.select(Store.project.clips[0].id); });
+    await p.evaluate(() => Store.select(Store.project.clips[0].id));
     if (await p.getAttribute('[data-panel="text"]', 'data-open') === null) fail(`${tag}: Text panel not open`);
     // Typing is one undo step.
     await p.locator('.dp-textarea').fill('Hi there');
-    await p.locator('.dp-info').click();
+    await p.evaluate(() => document.activeElement.blur());
     t = await text();
     if (t.content !== 'Hi there') fail(`${tag}: text content ${t.content}`);
     await p.evaluate(() => Store.undo());
@@ -718,7 +724,7 @@ if (atLeast(8)) {
     if (t.font !== 'Oswald' || !t.shadow) fail(`${tag}: font/shadow ${JSON.stringify(t)}`);
     // Background box only (a space): the preview shows the box color at 60 %.
     await p.locator('.dp-textarea').fill(' ');
-    await p.locator('.dp-info').click();
+    await p.evaluate(() => document.activeElement.blur());
     await p.locator('[data-panel="text"] .dp-btn', { hasText: 'Background box' }).click();
     await p.fill('input[aria-label="Box color"]', '#ff0000');
     await p.evaluate(() => Engine.setTime(1));
@@ -1069,7 +1075,8 @@ if (atLeast(11)) {
       await Timeline.importFiles([await __gen({ secs: 3 })]); await Media.whenPeaksDone();
       Store.project.selection = { kind: 'clip', id: Store.project.clips[0].id }; Store.commit('sel');
     });
-    const btn = p.locator('[data-panel="clip"] [data-act="reverse"]');
+    await p.evaluate(() => Drawer.setOpen('speed', true));
+    const btn = p.locator('[data-panel="speed"] [data-act="reverse"]');
     await btn.scrollIntoViewIfNeeded(); await btn.click();
     await p.waitForSelector('#job:not([hidden]) .job-bar', { timeout: 5000 });
     await p.waitForFunction(() => document.getElementById('job').hidden, null, { timeout: 30000 });
@@ -1078,7 +1085,7 @@ if (atLeast(11)) {
     await btn.click(); await p.waitForTimeout(100);
     const b = await p.evaluate(() => [Store.project.clips[0].reversed, Media.all().length, document.getElementById('job').hidden]);
     const ur = await p.evaluate(() => { document.querySelector('[aria-label="Undo"]').click(); const x = Store.project.clips[0].reversed; document.querySelector('[aria-label="Redo"]').click(); return [x, Store.project.clips[0].reversed]; });
-    await p.locator('[data-panel="clip"] .sl[data-param="speed"] .sl-val').click();
+    await p.locator('[data-panel="speed"] .sl[data-param="speed"] .sl-val').click();
     await p.keyboard.press('Control+A'); await p.keyboard.type('2'); await p.keyboard.press('Enter');
     const sp = await p.evaluate(() => { const c = Store.project.clips[0]; return [c.speed, +(Store.clipEnd(c) - c.start).toFixed(4), !document.querySelector('[data-act="keepPitch"]').closest('.dp-seg').hidden]; });
     await p.locator('[data-act="keepPitch"]').click();
