@@ -2,8 +2,9 @@
 // Usage: node tools/check.mjs [version]   Screenshots go to $SHOTS (optional).
 import { createRequire } from 'node:module';
 const { chromium } = createRequire(import.meta.url)('playwright');
-import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { readFileSync, writeFileSync, statSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { resolve, join } from 'node:path';
 
 const version = process.argv[2] || /APP_VERSION\s*=\s*'([\d.]+)'/.exec(readFileSync('src/neocut.html', 'utf8'))[1];
 const full = 'file://' + resolve(`dist/neocut-v${version}.html`);
@@ -1086,6 +1087,106 @@ if (+version.split('.')[1] >= 11 || +version.split('.')[0] >= 1) {
     if (errors.length) fail(`speed/reverse UI ${w}x${h} errors: ` + errors.join(' | '));
     console.log(`speed/reverse UI ${w}x${h} ok`);
     await ctx.close();
+  }
+}
+
+// Project files and autosave (v0.12.0+), minified build: save, close the tab, restore, open the saved file.
+if (+version.split('.')[1] >= 12 || +version.split('.')[0] >= 1) {
+  const url = min, media = readFileSync(resolve('tools/testmedia.js'), 'utf8');
+  const ctx = await browser.newContext({ viewport: { width: 1280, height: 720 }, acceptDownloads: true });
+  await ctx.addInitScript(() => { delete window.showSaveFilePicker; });
+  const errors = [];
+  const open = async () => { const p = await ctx.newPage(); p.on('pageerror', e => errors.push(e.message)); p.on('console', m => { if (m.type() === 'error') errors.push(m.text()); }); p.on('dialog', d => d.accept()); await p.goto(url); await p.addScriptTag({ content: media }); await p.waitForTimeout(300); return p; };
+  const state = p => p.evaluate(async () => {
+    const { selection, ...rest } = Store.project;
+    const ents = Media.all().map(m => { const e = Media.entry(m); return JSON.stringify(e); }).sort();
+    const sums = {};
+    for (const m of Media.all().sort((a, b) => a.id < b.id ? -1 : 1)) { const u = new Uint8Array(await m.blob.arrayBuffer()); let h = 0; for (let i = 0; i < u.length; i++) h = (h * 31 + u[i]) | 0; sums[m.id] = u.length + ':' + h; }
+    const fonts = (Store.project.fonts || []).map(f => document.fonts.check(`20px "${f.family}"`));
+    return JSON.stringify({ p: rest, ents, sums, fonts });
+  });
+  // 1. Build a project: MP4 (audio), image, text in a loaded font, reversed + speed, transition, keyframes.
+  let p = await open();
+  await p.evaluate(async () => {
+    Object.assign(Store.project.settings, { width: 640, height: 360 });
+    await Timeline.importFiles([await __gen({ secs: 3 }), await __gen({ secs: 2, bursts: [0.3] })]); await Media.whenPeaksDone();
+    const oc = new OffscreenCanvas(64, 36); oc.getContext('2d').fillStyle = '#0f0'; oc.getContext('2d').fillRect(0, 0, 64, 36);
+    Engine.setTime(0.5); await Timeline.importFiles([new File([await oc.convertToBlob()], 'green.png', { type: 'image/png' })], 'here');
+    const [a, b] = Store.project.clips;
+    Store.project.name = 'Persist test';
+    const m = Media.get(b.mediaId);
+    Media.addDerived(m, 'reversed', await Reverse.build(m, { cancelled: false, progress() {} }), 'r.mp4').then(() => {});
+    await new Promise(r => setTimeout(r, 500));
+    b.reversed = true; Timeline.ops.setSpeed(Store.project, b.id, 1.5);
+    Timeline.ops.addTransition(Store.project, a.id, 'end');
+    Keys.set(a, 'opacity', 0.5, 30, 30);
+    // A text clip in a font loaded from a file (one of the embedded fonts, as a file).
+    const src = [...document.querySelectorAll('style')].map(x => x.textContent).join('').match(/url\((data:[^)]+)\)/)[1];
+    const fm = await Media.addFont(new File([await (await fetch(src)).blob()], 'My Font.woff2'));
+    Store.project.fonts.push({ mediaId: fm.id, family: fm.family, label: fm.label });
+    const tx = Store.makeClip({ type: 'text', trackId: 'V2', start: 2, outPoint: 1 }); tx.text.content = 'Saved'; tx.text.font = fm.family;
+    Store.project.clips.push(tx);
+    Store.commit('setup');
+  });
+  const s1 = await state(p);
+  // Save through the File panel (download).
+  await p.evaluate(() => Drawer.setOpen('file', true)); await p.waitForTimeout(400);
+  await p.locator('[data-panel="file"] [data-act="saveProject"]').scrollIntoViewIfNeeded();
+  await p.locator('[data-panel="file"] [data-act="saveProject"]').click();
+  const [dl] = await Promise.all([p.waitForEvent('download'), p.locator('#job [data-job="save"]').click()]);
+  const path = join(tmpdir(), 'neocut-check-' + dl.suggestedFilename());
+  await dl.saveAs(path);
+  const exp1 = await p.evaluate(async () => { const r = await __analyze((await Export.run({ cancelled: false, progress() {} }, { bitrate: 3e6 })).blob); return JSON.stringify({ codes: r.frames.map(f => f.code), px: r.frames.map(f => f.px), bursts: r.bursts }); });
+  // Wait for autosave (2 s debounce), then close the tab.
+  await p.waitForTimeout(2500);
+  await p.close();
+  // 2. Reopen: restore prompt.
+  p = await open();
+  await p.waitForSelector('#job:not([hidden])', { timeout: 5000 });
+  const title = await p.locator('#job h2').textContent();
+  await p.locator('#job [data-job="restore"]').click();
+  await p.waitForFunction(() => document.getElementById('job').hidden && Store.project.clips.length > 0, null, { timeout: 10000 });
+  const s2 = await state(p);
+  const exp2 = await p.evaluate(async () => { const r = await __analyze((await Export.run({ cancelled: false, progress() {} }, { bitrate: 3e6 })).blob); return JSON.stringify({ codes: r.frames.map(f => f.code), px: r.frames.map(f => f.px), bursts: r.bursts }); });
+  // 3. New project, then open the saved file (with confirm).
+  await p.evaluate(() => { Store.reset(); Media.clear(); });
+  await p.locator('#project-input').setInputFiles(path);
+  await p.waitForFunction(() => Store.project.clips.length > 0, null, { timeout: 10000 });
+  const s3 = await state(p);
+  const undoOff = await p.evaluate(() => !Store.canUndo);
+  await p.waitForTimeout(2500);
+  await p.close();
+  // 4. Discard.
+  p = await open();
+  await p.waitForSelector('#job:not([hidden])', { timeout: 5000 });
+  await p.locator('#job [data-job="discard"]').click();
+  await p.waitForFunction(() => Autosave.status === 'on', null, { timeout: 5000 });
+  const emptyAfterDiscard = await p.evaluate(() => Store.project.clips.length === 0);
+  await p.close();
+  p = await open();
+  const noPrompt = await p.evaluate(() => document.getElementById('job').hidden);
+  // 5. Bad file.
+  const bad = join(tmpdir(), 'neocut-check-bad.neocut');
+  writeFileSync(bad, 'not a project');
+  await p.locator('#project-input').setInputFiles(bad);
+  await p.waitForTimeout(300);
+  const notice = await p.evaluate(() => document.getElementById('notice').textContent);
+  const st = await p.evaluate(() => Autosave.status);
+  const res = { title, same12: s1 === s2, same13: s1 === s3, exportSame: exp1 === exp2, undoOff, emptyAfterDiscard, noPrompt, notice: /not a neocut project/.test(notice), st };
+  if (JSON.stringify(res) !== JSON.stringify({ title: 'Restore last session?', same12: true, same13: true, exportSame: true, undoOff: true, emptyAfterDiscard: true, noPrompt: true, notice: true, st: 'on' })) fail('project files / autosave ' + JSON.stringify(res));
+  else console.log(`project file ${statSync(path).size} bytes: save, close tab, restore, open: identical project, media and export; discard ok; bad file refused`);
+  if (errors.length) fail('project files / autosave errors: ' + errors.join(' | '));
+  await ctx.close();
+
+  // No IndexedDB: a notice, and the app works.
+  {
+    const c2 = await browser.newContext();
+    await c2.addInitScript(() => { delete window.indexedDB; });
+    const p2 = await c2.newPage();
+    await p2.goto(min); await p2.waitForTimeout(300);
+    const r2 = await p2.evaluate(() => [Autosave.status, document.getElementById('notice').textContent]);
+    if (r2[0] !== 'unavailable' || !/Autosave is not available/.test(r2[1])) fail('no IndexedDB: ' + r2); else console.log('no IndexedDB: notice ok');
+    await c2.close();
   }
 }
 

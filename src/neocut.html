@@ -244,6 +244,8 @@ svg { display: block; }
 }
 .dp-text { width: 12em; min-width: 0; flex: 0 1 auto; }
 .dp-note { margin-top: 8px; color: var(--c-text-dim); font-size: var(--fs-s); }
+.dp-check { display: flex; gap: 8px; align-items: flex-start; font-size: var(--fs-s); margin: 8px 0; }
+.dp-check input { margin-top: 2px; }
 .dp-btn.primary { background: var(--c-accent); color: #fff; }
 
 /* Job dialog (export) */
@@ -392,6 +394,7 @@ svg { display: block; }
         <button type="button" role="menuitem" data-add="text"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M5 6h14M12 6v13M9 19h6"/></svg>Text</button>
       </div>
       <input type="file" id="file-input" accept="video/*,image/*,audio/*" multiple hidden>
+      <input type="file" id="project-input" accept=".neocut" hidden>
       <input type="file" id="font-input" accept=".ttf,.otf,.woff,.woff2,font/ttf,font/otf,font/woff,font/woff2" hidden>
     </div>
   </section>
@@ -414,7 +417,7 @@ svg { display: block; }
 
 <script>
 'use strict';
-const APP_VERSION = '0.11.0';
+const APP_VERSION = '0.12.0';
 const MAX_VIDEO_TRACKS = 2;   // §1.1
 const MAX_AUDIO_TRACKS = 4;   // §1.1: start with 2
 
@@ -683,6 +686,22 @@ const Store = (() => {
 
     // fn(project) runs before every commit (Timeline: remove empty audio tracks).
     setNormalize(fn) { normalize = fn; },
+    // A project from a file or autosave (§11.3): missing fields get their defaults; the history starts here.
+    load(project) {
+      const d = defaultProject();
+      const p = { ...d, ...structuredClone(project), selection: null };
+      p.settings = { ...d.settings, ...p.settings };
+      p.transitions = p.transitions || []; p.fonts = p.fonts || [];
+      for (const c of p.clips) {
+        const base = api.makeClip({ type: c.type, trackId: c.trackId });
+        for (const k of Object.keys(base)) if (c[k] === undefined) c[k] = base[k];
+        c.params = { ...DEFAULT_PARAMS, ...c.params };
+        if (c.type === 'text') c.text = { ...DEFAULT_TEXT, ...c.text };
+      }
+      api.project = p; seq = 0;
+      past = []; future = []; current = snapshot();
+      api.emit('reset');
+    },
     reset() {
       api.project = defaultProject(); seq = 0;
       past = []; future = []; current = snapshot();
@@ -901,6 +920,40 @@ const Media = (() => {
     emit('derived', base);
     return m;
   }
+  // Serializable description of a media entry (project file §11.1, autosave §11.4): no Blob, no URL.
+  const b64 = u8 => { let s = ''; for (let i = 0; i < u8.length; i += 0x8000) s += String.fromCharCode.apply(null, u8.subarray(i, i + 0x8000)); return btoa(s); };
+  const unb64 = str => { const s = atob(str), u = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) u[i] = s.charCodeAt(i); return u; };
+  function entry(m) {
+    const e = { id: m.id, name: m.name, type: m.type, kind: m.kind, size: m.blob.size, duration: m.duration, width: m.width, height: m.height,
+      hasAudio: m.hasAudio, fps: m.fps, codec: m.codec };
+    if (m.peaks) e.peaks = { rate: m.peaks.rate, levels: m.peaks.levels.map(l => ({ spp: l.spp, data: b64(new Uint8Array(l.data.buffer, l.data.byteOffset, l.data.byteLength)) })) };
+    if (m.derived.reversed) e.derived = { reversed: m.derived.reversed };
+    if (m.derivedFrom) { e.derivedFrom = m.derivedFrom; e.derivedKind = m.derivedKind; }
+    if (m.kind === 'font') { e.family = m.family; e.label = m.label; }
+    return e;
+  }
+  // A media entry from a saved description and its Blob (§11.3): same id (clips and fonts refer to it),
+  // metadata and peaks as saved, nothing read from the Blob except a font's data.
+  async function restore(e, blob) {
+    const m = {
+      id: e.id, name: e.name, type: e.type || blob.type || '', size: blob.size, blob, url: null, kind: e.kind,
+      duration: e.duration ?? null, width: e.width || 0, height: e.height || 0, hasAudio: e.hasAudio ?? null, fps: e.fps ?? null, codec: e.codec ?? null,
+      peaks: null, bitmap: null, decoding: null, derived: e.derived ? { ...e.derived } : {}
+    };
+    if (e.derivedFrom) { m.derivedFrom = e.derivedFrom; m.derivedKind = e.derivedKind; }
+    if (e.peaks) m.peaks = { rate: e.peaks.rate, levels: e.peaks.levels.map(l => { const u = unb64(l.data); return { spp: l.spp, data: new Int8Array(u.buffer, 0, u.length) }; }) };
+    if (m.kind === 'font') {
+      m.family = e.family; m.label = e.label;
+      try { m.face = new FontFace(e.family, await blob.arrayBuffer()); await m.face.load(); document.fonts.add(m.face); }
+      catch (err) { m.face = null; }
+    } else m.url = URL.createObjectURL(blob);
+    items.set(m.id, m);
+    const n = +(/^m(\d+)$/.exec(m.id) || [])[1];
+    if (n > seq) seq = n;
+    if ((m.kind === 'video' || m.kind === 'audio') && !m.peaks && !m.derivedFrom && m.hasAudio !== false) queuePeaks(m);
+    emit('add', m);
+    return m;
+  }
   // The media a clip plays: the reversed copy for a reversed clip (null if it is missing).
   function forClip(c) {
     const m = items.get(c.mediaId) || null;
@@ -1031,7 +1084,7 @@ const Media = (() => {
   function emit(kind, m) { for (const fn of listeners) fn(kind, m); }
 
   return {
-    add, addDerived, forClip, addFont, remove, clear, kindOf, computePeaks, PEAK_SPP, bitmap, bitmapReady, releaseBitmap, IMAGE_MAX,
+    add, addDerived, forClip, entry, restore, addFont, remove, clear, kindOf, computePeaks, PEAK_SPP, bitmap, bitmapReady, releaseBitmap, IMAGE_MAX,
     get: id => items.get(id) || null,
     all: () => [...items.values()],
     whenPeaksDone: () => peaksQueue,
@@ -2369,8 +2422,8 @@ const Stretch = (() => {
     return { stretch, makeRealFft };
   }
 
-  function workerMain() {
-    const core = stretchCore();
+  function workerMain(makeCore) {
+    const core = makeCore();
     self.onmessage = e => {
       const { planes, speed, rate } = e.data;
       try {
@@ -2380,7 +2433,8 @@ const Stretch = (() => {
     };
   }
   let url = null;
-  const workerUrl = () => url || (url = URL.createObjectURL(new Blob(['(' + stretchCore.toString() + ');\n(' + workerMain.toString().replace('stretchCore()', '(' + stretchCore.toString() + ')()') + ')();'], { type: 'text/javascript' })));
+  // The core is passed in as a function: no name is shared between the two sources (names change when minified).
+  const workerUrl = () => url || (url = URL.createObjectURL(new Blob(['(' + workerMain.toString() + ')(' + stretchCore.toString() + ');'], { type: 'text/javascript' })));
 
   // Stretches planes in a Worker. Returns a Promise of planes of length round(len / speed).
   function process(planes, speed, rate, { onProgress, signal } = {}) {
@@ -5537,17 +5591,18 @@ const Drawer = (() => {
       if (document.activeElement !== bg) bg.value = st.background;
     };
     const file = buttonRow([
+      ['Save project…', () => ProjectIO.saveDialog()],
+      ['Open project…', () => ProjectIO.pick()],
       ['Export…', () => Export.open()],
       ['New project', () => {
         if (Store.project.clips.length && !confirm('Start a new project? The current project will be closed.')) return;
         if (Engine.playing) Engine.pause();
         Store.reset(); Media.clear(); Engine.setTime(0);
+        Autosave.clear();
       }]
     ]);
-    file.querySelectorAll('button').forEach((b, i) => { b.dataset.act = ['export', 'newProject'][i]; });
-    const note = document.createElement('div'); note.className = 'dp-note';
-    note.textContent = 'Saving and opening projects arrive in a later version.';
-    els.file.inner.replaceChildren(file, note);
+    file.querySelectorAll('button').forEach((b, i) => { b.dataset.act = ['saveProject', 'openProject', 'export', 'newProject'][i]; });
+    els.file.inner.replaceChildren(file);
   }
 
   function refresh() {
@@ -6233,6 +6288,307 @@ const Reverse = (() => {
 })();
 /* ===== END MODULE: Reverse ===== */
 
+/* ===== MODULE: ProjectIO ===== */
+// The .neocut project file (§11): 16-byte header, JSON manifest, then the media Blobs one after the other.
+// Saving builds one Blob from the parts (media is not read into memory); opening slices the file.
+const ProjectIO = (() => {
+  const MAGIC = [78, 69, 79, 67, 85, 84, 0, 0];      // "NEOCUT\0\0"
+  const FORMAT = 1;
+
+  const snapshot = p => { const { selection, ...rest } = p; return structuredClone(rest); };
+  // Media the project needs: used by clips or loaded fonts, and their reversed copies. keepUnused: also
+  // reversed copies that no clip uses now (§9.2: the save dialog asks).
+  function mediaList(p, keepUnused = true) {
+    const ids = new Set();
+    for (const c of p.clips) if (c.mediaId) ids.add(c.mediaId);
+    for (const f of p.fonts || []) ids.add(f.mediaId);
+    const out = [];
+    for (const id of ids) {
+      const m = Media.get(id);
+      if (!m) continue;
+      out.push(m);
+      const r = m.derived.reversed && Media.get(m.derived.reversed);
+      if (r && (keepUnused || p.clips.some(c => c.mediaId === id && c.reversed))) out.push(r);
+    }
+    return out;
+  }
+  // Reversed copies that no clip uses: [{ m, size }].
+  function unusedDerived(p) {
+    const all = mediaList(p, true), used = new Set(mediaList(p, false));
+    return all.filter(m => !used.has(m));
+  }
+  // Manifest entries for a media list (derived links only to media in the list).
+  function entries(list) {
+    const ids = new Set(list.map(m => m.id));
+    return list.map(m => {
+      const e = Media.entry(m);
+      if (e.derived && !ids.has(e.derived.reversed)) delete e.derived;
+      return e;
+    });
+  }
+
+  // The file as a Blob.
+  function build(p = Store.project, keepUnused = true) {
+    const list = mediaList(p, keepUnused), media = entries(list);
+    let off = 0;
+    for (const e of media) { e.offset = off; off += e.size; }
+    const manifest = new TextEncoder().encode(JSON.stringify({ app: 'neocut', appVersion: APP_VERSION, project: snapshot(p), media }));
+    const head = new Uint8Array(16), dv = new DataView(head.buffer);
+    head.set(MAGIC, 0); dv.setUint32(8, FORMAT, true); dv.setUint32(12, manifest.length, true);
+    return new Blob([head, manifest, ...list.map(m => m.blob)], { type: 'application/octet-stream' });
+  }
+
+  // Reads the header and manifest. Returns { manifest, blobs: Map(id -> Blob slice) }. Throws with a message
+  // for a file that is not a project or comes from a newer version.
+  async function read(file) {
+    const head = new Uint8Array(await file.slice(0, 16).arrayBuffer());
+    if (head.length < 16 || MAGIC.some((b, i) => head[i] !== b)) throw new Error(`${file.name || 'This file'} is not a neocut project.`);
+    const dv = new DataView(head.buffer), version = dv.getUint32(8, true), n = dv.getUint32(12, true);
+    if (version > FORMAT) throw new Error(`This project was saved by a newer version of neocut (file format ${version}). Update neocut to open it.`);
+    if (version < 1 || 16 + n > file.size) throw new Error('The project file is damaged.');
+    let manifest;
+    try { manifest = JSON.parse(new TextDecoder().decode(await file.slice(16, 16 + n).arrayBuffer())); }
+    catch (e) { throw new Error('The project file is damaged.'); }
+    if (!manifest || !manifest.project || !Array.isArray(manifest.media)) throw new Error('The project file is damaged.');
+    const base = 16 + n, blobs = new Map();
+    for (const e of manifest.media) {
+      if (!(e.offset >= 0) || base + e.offset + e.size > file.size) throw new Error('The project file is damaged (media data is missing).');
+      blobs.set(e.id, file.slice(base + e.offset, base + e.offset + e.size, e.type || ''));
+    }
+    return { manifest, blobs };
+  }
+
+  // Replaces the open project with a saved one. blobs: Map(id -> Blob). Returns the ids of missing media.
+  async function apply(project, media, blobs) {
+    if (Engine.playing) Engine.pause();
+    Store.reset(); Media.clear();
+    const missing = [];
+    for (const e of media) {
+      const b = blobs.get(e.id);
+      if (!b) { missing.push(e.id); continue; }
+      await Media.restore(e, b);
+    }
+    // A reversed link to a copy that is not there is dropped (the copy is made again when needed).
+    for (const m of Media.all()) if (m.derived.reversed && !Media.get(m.derived.reversed)) delete m.derived.reversed;
+    Store.load(project);
+    Engine.setTime(0);
+    return missing;
+  }
+
+  let last = null;          // last result (dev checks)
+  // File > Open (§11.3).
+  async function open(file) {
+    try {
+      const { manifest, blobs } = await read(file);
+      const missing = await apply(manifest.project, manifest.media, blobs);
+      if (missing.length) Env.notice(`${missing.length} media file(s) are missing from the project.`, 6000);
+      last = { ok: true, name: file.name };
+      Autosave.saveNow();
+    } catch (e) {
+      last = { error: e.message };
+      Env.notice(e.message, 6000);
+    }
+  }
+  function pick() {
+    if (Store.project.clips.length && !confirm('Open a project? The current project will be closed.')) return;
+    const i = document.getElementById('project-input');
+    i.value = '';
+    i.click();
+  }
+
+  const fileName = p => ((p.name || 'untitled').replace(/[\\/:*?"<>|]+/g, '_').trim() || 'untitled') + '.neocut';
+  // File > Save (§11.2): a dialog that asks about reversed copies no clip uses (§9.2).
+  function saveDialog() {
+    if (Engine.playing) Engine.pause();
+    const p = Store.project;
+    const unused = unusedDerived(p), body = [];
+    const info = document.createElement('div'); info.className = 'job-info';
+    const all = mediaList(p, true);
+    const size = list => list.reduce((a, m) => a + m.blob.size, 0);
+    let keep = null;
+    const upd = () => { info.textContent = `${all.length} media file(s) · ${(size(keep && !keep.checked ? all.filter(m => !unused.includes(m)) : all) / 1e6).toFixed(1)} MB`; };
+    if (unused.length) {
+      const w = document.createElement('label'); w.className = 'dp-check';
+      keep = document.createElement('input'); keep.type = 'checkbox'; keep.checked = true; keep.id = 'save-keep-reversed';
+      const t = document.createElement('span'); t.textContent = `Keep reversed copies that no clip uses (${unused.length}, ${(size(unused) / 1e6).toFixed(1)} MB)`;
+      w.append(keep, t); keep.onchange = upd;
+      body.push(w);
+    }
+    upd(); body.unshift(info);
+    const d = Jobs.dialog('Save project', body, [['Close', () => d.close()], ['Save', () => go(), true]]);
+    async function go() {
+      let handle = null;
+      if (window.showSaveFilePicker) {
+        try { handle = await window.showSaveFilePicker({ suggestedName: fileName(p), types: [{ description: 'neocut project', accept: { 'application/octet-stream': ['.neocut'] } }] }); }
+        catch (e) { if (e && e.name === 'AbortError') return; handle = null; }
+      }
+      const blob = build(p, !keep || keep.checked);
+      const t = document.createElement('p');
+      try {
+        const how = await Export.save(blob, fileName(p), handle);
+        t.textContent = `${how === 'saved' ? 'Saved' : 'Downloaded'}: ${fileName(p)} (${(blob.size / 1e6).toFixed(1)} MB).`;
+        last = { ok: true, blob, how };
+      } catch (e) {
+        t.textContent = 'Save failed: ' + ((e && e.message) || e);
+        last = { error: t.textContent };
+      }
+      d.content.replaceChildren(t);
+      d.setActions([['Close', () => d.close(), true]]);
+    }
+  }
+
+  function init() {
+    const i = document.getElementById('project-input');
+    i.addEventListener('change', () => { if (i.files[0]) open(i.files[0]); });
+  }
+
+  return { init, build, read, apply, open, pick, saveDialog, mediaList, unusedDerived, FORMAT, get last() { return last; } };
+})();
+/* ===== END MODULE: ProjectIO ===== */
+
+/* ===== MODULE: Autosave ===== */
+// IndexedDB autosave (§11.4): media Blobs once (Chrome keeps them on disk), the project state 2 s after the
+// last change and when the page is hidden. On startup: "Restore last session?".
+const Autosave = (() => {
+  const DB = 'neocut', KEY = 'current', DELAY = 2000;
+  // The tab that last started autosave owns the record. A tab whose ownership was taken (another tab, or a
+  // tab that is closing as a new one starts) writes nothing more: no late write can undo a Discard.
+  const OWNER = Math.random().toString(36).slice(2) + Date.now().toString(36);
+  let db = null, on = false, mediaOff = false, timer = 0, writing = null;
+  const written = new Set();          // media ids known to be in the media store
+
+  function openDb() {
+    return new Promise((res, rej) => {
+      const r = indexedDB.open(DB, 1);
+      r.onupgradeneeded = () => { r.result.createObjectStore('state'); r.result.createObjectStore('media'); };
+      r.onsuccess = () => res(r.result);
+      r.onerror = () => rej(r.error);
+      r.onblocked = () => rej(new Error('blocked'));
+    });
+  }
+  // One request in its own transaction; resolves with its result when the transaction completes.
+  function req(store, mode, fn) {
+    return new Promise((res, rej) => {
+      const t = db.transaction(store, mode), r = fn(t.objectStore(store));
+      t.oncomplete = () => res(r && r.result);
+      t.onerror = () => rej(t.error);
+      t.onabort = () => rej(t.error || new Error('aborted'));
+    });
+  }
+  // Writes the state record in one transaction. Unless force, only while this tab owns it. Returns false if not.
+  function putState(rec, force) {
+    return new Promise((res, rej) => {
+      const t = db.transaction('state', 'readwrite'), st = t.objectStore('state');
+      let ok = true;
+      const g = st.get(KEY);
+      g.onsuccess = () => {
+        const cur = g.result;
+        if (!force && cur && cur.owner && cur.owner !== OWNER) { ok = false; return; }
+        st.put(rec, KEY);
+      };
+      t.oncomplete = () => res(ok);
+      t.onerror = () => rej(t.error);
+      t.onabort = () => rej(t.error || new Error('aborted'));
+    });
+  }
+  const isQuota = e => e && (e.name === 'QuotaExceededError' || /quota/i.test(e.message || ''));
+
+  const pending = new Map();          // media id -> write in progress (one write per media)
+  function putMedia(m) {
+    if (!db || mediaOff || written.has(m.id)) return Promise.resolve();
+    if (pending.has(m.id)) return pending.get(m.id);
+    const w = req('media', 'readwrite', s => s.put(m.blob, m.id)).then(() => { written.add(m.id); }, e => {
+      if (isQuota(e) && !mediaOff) { mediaOff = true; Env.notice('Autosave is off for media. Save the project to a file.', 8000); }
+    }).finally(() => pending.delete(m.id));
+    pending.set(m.id, w);
+    return w;
+  }
+
+  async function write() {
+    clearTimeout(timer); timer = 0;
+    if (!db || !on) return;
+    const p = Store.project, list = ProjectIO.mediaList(p, true);
+    for (const m of list) await putMedia(m);
+    const { selection, ...rest } = p;
+    const rec = { owner: OWNER, time: Date.now(), appVersion: APP_VERSION, project: structuredClone(rest), media: list.map(m => Media.entry(m)) };
+    let mine;
+    try { mine = await putState(rec, false); } catch (e) { return; }
+    if (!mine) { on = false; status = 'other'; Env.notice('Autosave continues in another tab.', 6000); return; }
+    // Media records that no clip and no derived link uses are removed.
+    const keep = new Set(rec.media.map(e => e.id));
+    const keys = await req('media', 'readonly', s => s.getAllKeys()).catch(() => []);
+    const gone = keys.filter(k => !keep.has(k));
+    if (gone.length) await req('media', 'readwrite', s => { for (const k of gone) s.delete(k); }).catch(() => {});
+    for (const k of gone) written.delete(k);
+  }
+  function saveNow() { if (!on) return Promise.resolve(); writing = (writing || Promise.resolve()).then(write, write); return writing; }
+  function schedule() { if (!on) return; clearTimeout(timer); timer = setTimeout(saveNow, DELAY); }
+
+  async function clear() {
+    clearTimeout(timer); timer = 0; written.clear();
+    if (!db) return;
+    await req('state', 'readwrite', s => s.clear()).catch(() => {});
+    await req('media', 'readwrite', s => s.clear()).catch(() => {});
+  }
+
+  async function start() {
+    on = true;
+    // Claim the record for this tab (the restored or empty project).
+    const { selection, ...rest } = Store.project;
+    await putState({ owner: OWNER, time: Date.now(), appVersion: APP_VERSION, project: structuredClone(rest), media: ProjectIO.mediaList(Store.project, true).map(m => Media.entry(m)) }, true).catch(() => {});
+    Store.on(kind => { if (kind !== 'selection' && kind !== 'nochange') schedule(); });
+    Media.on((kind, m) => { if (on && (kind === 'add') && m.blob) putMedia(m); });
+    const flush = () => { if (timer) saveNow(); };
+    document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') saveNow(); });
+    window.addEventListener('pagehide', flush);
+  }
+
+  async function restore(rec) {
+    const blobs = new Map();
+    for (const e of rec.media) {
+      const b = await req('media', 'readonly', s => s.get(e.id)).catch(() => null);
+      if (b) { blobs.set(e.id, b); written.add(e.id); }
+    }
+    const missing = await ProjectIO.apply(rec.project, rec.media, blobs);
+    if (missing.length) Env.notice(`${missing.length} media file(s) were not autosaved and are missing.`, 6000);
+  }
+
+  // Startup. Autosave starts only after the restore question is answered, so the saved session is not
+  // overwritten first.
+  let status = 'off', estimate = null;
+  async function init() {
+    if (!window.indexedDB) { status = 'unavailable'; Env.notice('Autosave is not available here. Save the project to a file.', 6000); return; }
+    try { db = await openDb(); }
+    catch (e) { status = 'unavailable'; Env.notice('Autosave is not available here. Save the project to a file.', 6000); return; }
+    if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
+    if (navigator.storage && navigator.storage.estimate) navigator.storage.estimate().then(e => { estimate = e; }, () => {});
+    const rec = await req('state', 'readonly', s => s.get(KEY)).catch(() => null);
+    if (!rec || !rec.project || !(rec.project.clips || []).length) { status = 'on'; await start(); return; }
+    const when = new Date(rec.time);
+    const t = document.createElement('p');
+    t.textContent = `“${rec.project.name || 'untitled'}”, ${rec.project.clips.length} clip(s), last changed ${when.toLocaleString()}.`;
+    status = 'asking';
+    await new Promise(done => {
+      const d = Jobs.dialog('Restore last session?', [t], [
+        ['Discard', async () => { d.setActions([]); await clear(); d.close(); done(); }],
+        ['Restore', async () => {
+          d.content.replaceChildren(Object.assign(document.createElement('p'), { textContent: 'Restoring…' }));
+          d.setActions([]);
+          try { await restore(rec); } catch (e) { Env.notice('Restore failed: ' + e.message, 6000); }
+          d.close(); done();
+        }, true]
+      ]);
+    });
+    status = 'on';
+    await start();
+  }
+
+  function stop() { on = false; clearTimeout(timer); timer = 0; status = 'off'; }
+
+  return { init, stop, saveNow, clear, get status() { return status; }, get mediaOff() { return mediaOff; }, get estimate() { return estimate; } };
+})();
+/* ===== END MODULE: Autosave ===== */
+
 /* ===== MODULE: Tests ===== */
 const Tests = (() => {
   const results = [];
@@ -6250,6 +6606,7 @@ const Tests = (() => {
 
   async function run() {
     results.length = 0;
+    if (typeof Autosave !== 'undefined') Autosave.stop();     // test projects are not autosaved
 
     test('Layout: horizontal 1920×1080 geometry', () => {
       const g = Layout.compute(1920, 1080);
@@ -7205,6 +7562,62 @@ const Tests = (() => {
       ok(!pitch.closest('.dp-seg').hidden, 'Keep pitch shown at 1.5x');
       p.selection = null; Store.emit('select');
     });
+    // ---- v0.12.0: project file ----
+    await testAsync('ProjectIO: save then open gives the same project and media (§11)', async () => {
+      Store.reset(); Media.clear(); Engine.setTime(0);
+      const oc = new OffscreenCanvas(8, 4); const g = oc.getContext('2d'); g.fillStyle = '#f00'; g.fillRect(0, 0, 8, 4);
+      const png = new File([await oc.convertToBlob()], 'red.png', { type: 'image/png' });
+      const m = await Media.add(png);
+      const p = Store.project;
+      p.name = 'Round trip'; p.settings.background = '#123456';
+      const c = Store.makeClip({ type: 'image', trackId: 'V1', mediaId: m.id, outPoint: 3 });
+      Keys.set(c, 'opacity', 1, 40, 30);
+      p.clips.push(c);
+      const tx = Store.makeClip({ type: 'text', trackId: 'V2', start: 1, outPoint: 2 }); tx.text.content = 'Hello\nworld';
+      p.clips.push(tx);
+      // A fake reversed copy (derived media) that no clip uses, and peaks on the source.
+      const r = await Media.restore({ id: 'm99', name: 'red (reversed).mp4', type: 'video/mp4', kind: 'video', duration: 3, width: 8, height: 4, hasAudio: false, derivedFrom: m.id, derivedKind: 'reversed' }, new Blob([new Uint8Array([1, 2, 3, 4, 5])], { type: 'video/mp4' }));
+      m.derived.reversed = r.id;
+      m.peaks = { rate: 48000, levels: [{ spp: 256, data: new Int8Array([-5, 7, -127, 127]) }] };
+      Store.commit('build');
+      const before = JSON.stringify(Store.project), entries = Media.all().map(x => JSON.stringify(Media.entry(x))).sort();
+      const blob = ProjectIO.build(Store.project, true);
+      const head = new Uint8Array(await blob.slice(0, 16).arrayBuffer());
+      eq(String.fromCharCode(...head.subarray(0, 6)), 'NEOCUT', 'magic'); eq(head[8], 1, 'format version 1');
+      const file = new File([blob], 'x.neocut');
+      const { manifest, blobs } = await ProjectIO.read(file);
+      eq(manifest.app, 'neocut'); eq(manifest.media.length, 2, 'media in the file');
+      ok(manifest.media.every((e, i) => i === 0 ? e.offset === 0 : e.offset === manifest.media[i - 1].offset + manifest.media[i - 1].size), 'offsets from the data section start');
+      await ProjectIO.apply(manifest.project, manifest.media, blobs);
+      eq(JSON.stringify(Store.project), before, 'project state identical');
+      eq(JSON.stringify(Media.all().map(x => JSON.stringify(Media.entry(x))).sort()), JSON.stringify(entries), 'media entries identical (peaks, derived link)');
+      const m2 = Media.get(m.id);
+      eq((await m2.blob.arrayBuffer()).byteLength, png.size);
+      eq(new Uint8Array(await m2.blob.arrayBuffer()).join(), new Uint8Array(await png.arrayBuffer()).join(), 'media bytes identical');
+      eq(Store.canUndo, false, 'history starts at the opened project');
+      ok(await Media.bitmapReady(m2), 'image decodes from the file slice');
+      // Without unused reversed copies.
+      const { manifest: m3 } = await ProjectIO.read(new File([ProjectIO.build(Store.project, false)], 'y.neocut'));
+      eq(m3.media.length, 1, 'unused reversed copy dropped'); ok(!m3.media[0].derived, 'link dropped with it');
+      Store.project.clips[0].reversed = true;
+      eq(ProjectIO.mediaList(Store.project, false).length, 2, 'a reversed clip keeps its copy');
+      Store.project.clips[0].reversed = false;
+      // Version check and damaged files.
+      const newer = new Uint8Array(await blob.arrayBuffer()); newer[8] = 2;
+      let err = null; try { await ProjectIO.read(new File([newer], 'n.neocut')); } catch (e) { err = e.message; }
+      ok(/newer version/.test(err || ''), 'newer format: ' + err);
+      err = null; try { await ProjectIO.read(new File(['hello world, not a project'], 'h.neocut')); } catch (e) { err = e.message; }
+      ok(/not a neocut project/.test(err || ''), 'not a project: ' + err);
+      err = null; try { await ProjectIO.read(new File([blob.slice(0, blob.size - 3)], 't.neocut')); } catch (e) { err = e.message; }
+      ok(/damaged/.test(err || ''), 'truncated: ' + err);
+    });
+    test('Store: load fills in fields a file does not have', () => {
+      const d = Store.defaultProject();
+      Store.load({ name: 'old', settings: { width: 1280, height: 720 }, tracks: d.tracks, clips: [{ id: 'c1', type: 'image', trackId: 'V1', start: 0, inPoint: 0, outPoint: 2, params: { opacity: 50 } }] });
+      const c = Store.project.clips[0];
+      eq(Store.project.settings.fps, 30); eq(Store.project.settings.width, 1280);
+      eq(c.speed, 1); eq(c.params.opacity, 50); eq(c.params.scale, 100); eq(c.fit, 'fit'); eq(Store.project.transitions.length, 0);
+    });
     Store.reset(); Media.clear(); Engine.setTime(0);
 
     show();
@@ -7289,6 +7702,8 @@ function initKeys() {
   Timeline.init();
   Engine.init();
   initKeys();
+  ProjectIO.init();
+  if (location.hash !== '#test') Autosave.init();
   Env.probeCodecs(Store.project.settings.width, Store.project.settings.height, Store.project.settings.fps);
   const runTests = () => {
     if (location.hash === '#test' && typeof Tests !== 'undefined') Tests.run();

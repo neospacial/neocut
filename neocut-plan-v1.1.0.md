@@ -2,7 +2,7 @@
 
 Changes from v1.0.0: in-app AAC-LC encoder as a fallback (§8.7), pitch toggle with in-app time stretch (§10), autosave to IndexedDB (§11.4), new phases (§15). No on-preview handles. No proxies. All open questions are closed.
 
-Amendments during the build (user decisions): minimum panel sizes (§2.2), `Preview` module (§1.1), + button moved to phase v0.2.0 (§15), tracks shrink to fit the timeline (§3.2), memory limits for images, thumbnails and waveforms (§7.1), streamed waveforms for large files in phase v0.9.0 (§15), clip mute field (§1.2), audio tracks only when used and audio import at the playhead (§1.1, §3.2, §3.5), detach audio placement (§4.2), built-in fonts and font files (§6.6), add menu and second + button (§3.5), transition details with audio crossfade and blend modes (§6.5), preview zoom in the transport bar (§2.3, §4.1), export details found in v0.9.0 (§8.1–§8.6), AAC encoder details and native AAC delay measurement (§8.1, §8.7), `index.html` copy (§14.1), reverse and speed details found in v0.11.0 (§9, §10).
+Amendments during the build (user decisions): minimum panel sizes (§2.2), `Preview` module (§1.1), + button moved to phase v0.2.0 (§15), tracks shrink to fit the timeline (§3.2), memory limits for images, thumbnails and waveforms (§7.1), streamed waveforms for large files in phase v0.9.0 (§15), clip mute field (§1.2), audio tracks only when used and audio import at the playhead (§1.1, §3.2, §3.5), detach audio placement (§4.2), built-in fonts and font files (§6.6), add menu and second + button (§3.5), transition details with audio crossfade and blend modes (§6.5), preview zoom in the transport bar (§2.3, §4.1), export details found in v0.9.0 (§8.1–§8.6), AAC encoder details and native AAC delay measurement (§8.1, §8.7), `index.html` copy (§14.1), reverse and speed details found in v0.11.0 (§9, §10), project file and autosave details found in v0.12.0 (§11).
 
 Language: ASD-STE100 Simplified Technical English.
 Audience: an LLM coding agent (Claude Code) that builds the app phase by phase.
@@ -697,6 +697,16 @@ Manifest:
 - New project and Discard clear both stores.
 - Quota: if a write fails with a quota error, stop media autosave and show a notice: "Autosave is off for media. Save the project to a file." Continue to save the state.
 - If IndexedDB is not available (for example some `file://` setups), disable autosave and show a one-time notice.
+
+### 11.5 Implementation notes (v0.12.0)
+
+- Manifest media entries also carry `kind`, `hasAudio`, `fps`, `codec`; fonts carry `family` and `label` (a text clip refers to the family, so a font keeps its media id); reversed copies carry `derivedFrom`. Peaks are base64 of the Int8 levels.
+- The file holds the media that clips and loaded fonts use, plus their reversed copies. The Save dialog has a checkbox (on by default) "Keep reversed copies that no clip uses"; off drops them and their links. Media that nothing uses is not saved.
+- Open: the media entries are restored with their ids and saved metadata (nothing is read from the Blobs except font data). Missing fields of older files get their defaults. The undo history starts at the opened project. A newer format version, a file that is not a project, or a damaged (short) file shows a notice and changes nothing.
+- File panel: Save project…, Open project…, Export…, New project. Open asks first if the current project has clips.
+- Autosave starts only after the restore question is answered (or when there is nothing to restore), so the saved session is never overwritten before the user decides. The prompt shows the project name, clip count and last change time. A state with no clips does not prompt.
+- The autosave state record holds the project and the media entries (without offsets); the `media` store holds only the Blobs. Media missing from the store at restore (quota) is reported in a notice; its clips stay.
+- One tab owns the autosave record: the tab that last started autosave (after its restore question) writes an owner id into it. Each state write checks the owner in the same transaction; a tab that no longer owns it stops autosaving and shows "Autosave continues in another tab." This also stops a tab that is closing from overwriting a new tab's Discard or restore.
 
 ---
 
