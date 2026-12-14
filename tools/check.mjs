@@ -107,7 +107,7 @@ if (+version.split('.')[1] >= 2) {
     const { p, ctx, errors } = await page(full, { width: w, height: h });
     const b64 = await makeWebm(p);
     const chooser = p.waitForEvent('filechooser');
-    await p.click('#tl-plus');
+    await p.click('#tl-plus'); await p.click('#tl-menu [data-add="media"]');
     await (await chooser).setFiles({ name: 'test.webm', mimeType: 'video/webm', buffer: Buffer.from(b64, 'base64') });
     await p.waitForFunction(() => Store.project.clips.length === 1, null, { timeout: 15000 });
     const clip = await p.evaluate(() => { const c = Store.project.clips[0]; const m = Media.get(c.mediaId); return { ...c, dur: m.duration, mw: m.width }; });
@@ -151,7 +151,7 @@ if (+version.split('.')[1] >= 3) {
     const { p, ctx, errors } = await page(full, { width: w, height: h });
     const b64 = await makeWebm(p, 4);
     const chooser = p.waitForEvent('filechooser');
-    await p.click('#tl-plus');
+    await p.click('#tl-plus'); await p.click('#tl-menu [data-add="media"]');
     await (await chooser).setFiles({ name: 'test.webm', mimeType: 'video/webm', buffer: Buffer.from(b64, 'base64') });
     await p.waitForFunction(() => Store.project.clips.length === 1, null, { timeout: 15000 });
     await p.waitForTimeout(300);
@@ -679,9 +679,26 @@ if (+version.split('.')[1] >= 8) {
     const near = (a, b, tol = 6) => a.every((v, i) => Math.abs(v - b[i]) <= tol);
     const text = () => p.evaluate(() => { const c = Store.selectedClip(); return c && c.text && { ...c.text, type: c.type, track: c.trackId }; });
     // T button: a text clip on V2 at the playhead, selected, Text panel open.
-    await p.click('#tl-text');
+    // Add menu: the + at the end and the + above the track headers open it; Escape and a tap outside close it.
+    await p.click('#tl-plus');
+    if (await p.isHidden('#tl-menu')) fail(`${tag}: + does not open the menu`);
+    await p.keyboard.press('Escape');
+    if (!(await p.isHidden('#tl-menu'))) fail(`${tag}: Escape does not close the menu`);
+    await p.click('#tl-here');
+    const hb = await p.locator('#tl-here').boundingBox(), mb = await p.locator('#tl-menu').boundingBox();
+    if (hb.width < 30 || hb.height < 18) fail(`${tag}: header + too small ${JSON.stringify(hb)}`);
+    if (!mb || mb.width < 100) fail(`${tag}: menu ${JSON.stringify(mb)}`);
+    await p.mouse.click(5, 5);
+    if (!(await p.isHidden('#tl-menu'))) fail(`${tag}: tap outside does not close the menu`);
+    // + above the headers, Text: a text clip at the playhead on V2.
+    await p.click('#tl-here'); await p.click('#tl-menu [data-add="text"]');
     let t = await text();
     if (!t || t.type !== 'text' || t.track !== 'V2' || t.font !== 'Montserrat') fail(`${tag}: add text ${JSON.stringify(t)}`);
+    // + at the end, Text: a text clip at the end of V1.
+    await p.click('#tl-plus'); await p.click('#tl-menu [data-add="text"]');
+    const t2 = await p.evaluate(() => { const c = Store.selectedClip(); return { track: c.trackId, start: c.start, n: Store.project.clips.length }; });
+    if (t2.track !== 'V1' || t2.start !== 0 || t2.n !== 2) fail(`${tag}: text at the end ${JSON.stringify(t2)}`);
+    await p.evaluate(() => { Store.undo(); Store.select(Store.project.clips[0].id); });
     if (await p.getAttribute('[data-panel="text"]', 'data-open') === null) fail(`${tag}: Text panel not open`);
     // Typing is one undo step.
     await p.locator('.dp-textarea').fill('Hi there');
@@ -745,6 +762,19 @@ if (+version.split('.')[1] >= 8) {
     const L = await pixel(0.25, 0.5), Rr = await pixel(0.75, 0.5);
     if (!near(L, [0, 0, 255]) || !near(Rr, [255, 0, 0])) fail(`${tag}: wipe right at the cut ${L} ${Rr}`);
     if (shots) await p.screenshot({ path: `${shots}/v${version}-transition-${w}x${h}.png` });
+    // + above the headers, Media: an image at the playhead on V2.
+    {
+      await p.evaluate(() => Engine.setTime(2));
+      const chooser = p.waitForEvent('filechooser');
+      await p.click('#tl-here'); await p.click('#tl-menu [data-add="media"]');
+      const png = await p.evaluate(async () => { const c = new OffscreenCanvas(32, 32), g = c.getContext('2d'); g.fillStyle = '#0f0'; g.fillRect(0, 0, 32, 32);
+        const u = new Uint8Array(await (await c.convertToBlob()).arrayBuffer()); let b = ''; for (const x of u) b += String.fromCharCode(x); return btoa(b); });
+      await (await chooser).setFiles({ name: 'g.png', mimeType: 'image/png', buffer: Buffer.from(png, 'base64') });
+      await p.waitForFunction(() => Store.project.clips.length === 3, null, { timeout: 5000 }).catch(() => {});
+      const c = await p.evaluate(() => { const c = Store.project.clips[2]; return c && { track: c.trackId, start: c.start }; });
+      if (!c || c.track !== 'V2' || c.start !== 2) fail(`${tag}: media at the playhead ${JSON.stringify(c)}`);
+      await p.evaluate(() => { Store.undo(); Engine.setTime(5); });
+    }
     // Tap the bow-tie selects the transition; Delete transition removes it; undo brings it back.
     await p.keyboard.press('Escape');
     const bt = await p.evaluate(id => Timeline.transitionPoint(id), d.id);

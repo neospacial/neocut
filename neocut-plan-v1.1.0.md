@@ -2,7 +2,7 @@
 
 Changes from v1.0.0: in-app AAC-LC encoder as a fallback (§8.7), pitch toggle with in-app time stretch (§10), autosave to IndexedDB (§11.4), new phases (§15). No on-preview handles. No proxies. All open questions are closed.
 
-Amendments during the build (user decisions): minimum panel sizes (§2.2), `Preview` module (§1.1), + button moved to phase v0.2.0 (§15), tracks shrink to fit the timeline (§3.2), memory limits for images, thumbnails and waveforms (§7.1), streamed waveforms for large files in phase v0.9.0 (§15), clip mute field (§1.2), audio tracks only when used and audio import at the playhead (§1.1, §3.2, §3.5), detach audio placement (§4.2), built-in fonts and font files (§6.6), T button for text (§3.5), transition details with audio crossfade and blend modes (§6.5), preview zoom in the transport bar (§2.3, §4.1).
+Amendments during the build (user decisions): minimum panel sizes (§2.2), `Preview` module (§1.1), + button moved to phase v0.2.0 (§15), tracks shrink to fit the timeline (§3.2), memory limits for images, thumbnails and waveforms (§7.1), streamed waveforms for large files in phase v0.9.0 (§15), clip mute field (§1.2), audio tracks only when used and audio import at the playhead (§1.1, §3.2, §3.5), detach audio placement (§4.2), built-in fonts and font files (§6.6), add menu and second + button (§3.5), transition details with audio crossfade and blend modes (§6.5), preview zoom in the transport bar (§2.3, §4.1).
 
 Language: ASD-STE100 Simplified Technical English.
 Audience: an LLM coding agent (Claude Code) that builds the app phase by phase.
@@ -215,11 +215,15 @@ Top layer first. Horizontal (top to bottom) and vertical (left to right) use the
 ### 3.5 The + button
 
 - Show the + button directly after the last clip on V1 (at time 0 if V1 is empty).
-- Tap opens a file picker: `accept="video/*,image/*,audio/*"`, `multiple`.
+- A second + button fills the empty corner above the track headers (user decision).
+- Tap on either + opens an add menu (user decision): **Media** and **Text**. More items can be added later. Tap outside or Escape closes it.
+  - Media opens a file picker: `accept="video/*,image/*,audio/*"`, `multiple`.
+  - Text adds a 5 s text clip. It is selected and the Text panel opens.
+- The + at the end of V1 adds at the end: media as in the rules below; text at the end of V1.
+- The + above the track headers adds at the playhead on another layer: video, images and text on V2, at the nearest free place (several files one after the other); audio as in the rules below.
 - Video and image files go to the end of V1, in selection order.
 - Audio-only files go to the playhead, on the first audio track that is free for the whole clip, or on a new audio track if none is (user decision). If all 4 are busy there, show a notice and skip the file.
 - After import, scroll so the new clip start is at the playhead.
-- A T button shows after the + button. Tap adds a text clip (5 s) at the playhead on V2, at the nearest free place. The new clip is selected and the Text panel opens.
 
 ### 3.6 Track rules
 
