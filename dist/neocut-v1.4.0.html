@@ -3368,8 +3368,9 @@ const Fx = (() => {
   // A curve setting: a preset name or its own points [[x, y], ...] (x 0..1, both ends kept).
   const curvePoints = v => Array.isArray(v) && v.length >= 2 ? v : (CURVES[v] || CURVES.linear)[1];
   const isLinear = v => !Array.isArray(v) ? v === 'linear' || !CURVES[v] : v.length === 2 && v[0][0] === 0 && v[0][1] === 0 && v[1][0] === 1 && v[1][1] === 1;
-  // Delay steps: 0 or 2..64 (1 is not a valid value; from 0 it goes to 2, from above to 0).
-  const fixSteps = (v, prev = 0) => (Math.round(v) === 1 ? (prev > 1 ? 0 : 2) : Math.max(0, Math.min(64, Math.round(v))));
+  // Delay steps: 1..64, a continuous range (user decision). 1 = smooth (no steps); 0 from older projects
+  // and presets means the same.
+  const fixSteps = v => Math.max(1, Math.min(64, Math.round(v) || 1));
   function curveTable(name) {
     const f = monotoneCurve(curvePoints(name)), out = new Float32Array(256);
     for (let i = 0; i < 256; i++) out[i] = Math.max(0, Math.min(1, f(i / 255)));
@@ -3385,7 +3386,7 @@ const Fx = (() => {
   // Time Map settings (neofx settings.js, Mode 1). Opacity and tint amount are 0..100 here (%).
   function timemapDefaults() {
     return {
-      maxDelay: 30, steps: 0, frameBlend: true, fill: true,
+      maxDelay: 30, steps: 1, frameBlend: true, fill: true,
       map: {
         source: 'builtin', type: 'linear', params: {},
         mediaId: null, fit: 'fill', outside: 0, x: 0, y: 0, scale: 1, rotation: 0, flipX: false, flipY: false,
@@ -7227,7 +7228,7 @@ const Drawer = (() => {
     const buf = document.createElement('div'); buf.className = 'dp-note fx-buffer';
     const time = fxGroup('time', 'Time', [
       add(fxSlider('maxDelay', 'Max delay', 0, 300, 0, ' frames', { keyed: true })),
-      add(fxSlider('steps', 'Delay steps', 0, 64, 0, '', { int: true, put: (c, v) => Fx.fixSteps(v, c.effect.params.steps) })),
+      add(fxSlider('steps', 'Delay steps', 1, 64, 0, '', { int: true, get: x => Fx.fixSteps(x.effect.params.steps), put: (c, v) => Fx.fixSteps(v), reset: () => 1 })),
       add(fxToggle('Frame blend', 'frameBlend')),
       add(fxToggle('Fill from previous clip', 'fill')),
       { el: buf }
@@ -9735,7 +9736,7 @@ const Tests = (() => {
       ok(Fx.isLinear('linear') && Fx.isLinear([[0, 0], [1, 1]]) && !Fx.isLinear([[0, 0], [0.5, 0.9], [1, 1]]) && !Fx.isLinear('sCurve'), 'linear test');
       const tb = Fx.curveTable([[0, 1], [1, 1]]);
       ok(tb.every(v => v === 1), 'a flat curve at 1');
-      eq(Fx.fixSteps(1, 0), 2); eq(Fx.fixSteps(1, 4), 0); eq(Fx.fixSteps(7.4, 0), 7); eq(Fx.fixSteps(99), 64);
+      eq(Fx.fixSteps(0), 1); eq(Fx.fixSteps(1), 1); eq(Fx.fixSteps(7.4), 7); eq(Fx.fixSteps(99), 64);
       // GPU: a custom map curve flat at 1 makes every pixel 10 frames late (the map itself is a gradient).
       Store.reset();
       Object.assign(Store.project.settings, { width: 64, height: 36, fps: 10, fpsNum: 10, fpsDen: 1 });
