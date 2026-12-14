@@ -21,6 +21,13 @@
   --c-danger: #ff5a5a;
   --c-preview-bar: #1a1a1c;
   --c-overlay: rgba(14, 14, 16, 0.92);
+  --c-lane: #1a1a1e;
+  --c-lane-out: rgba(0, 0, 0, 0.35);
+  --c-clip-video: #2c4f8a;
+  --c-clip-image: #3f5f3a;
+  --c-clip-audio: #2f6b63;
+  --c-clip-text: #7a4f8a;
+  --c-wave: rgba(220, 240, 255, 0.75);
 
   --font: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
   --fs-s: 12px;
@@ -130,19 +137,27 @@ svg { display: block; }
 .pv-ctl input[type="range"] { width: 96px; height: 32px; margin: 0; accent-color: var(--c-accent); }
 .pv-ctl span { min-width: 4ch; text-align: right; }
 
-/* Timeline view (v0.2.0) */
-.tl-layer { position: absolute; inset: 0; pointer-events: none; }
-.tl-clip {
-  position: absolute; overflow: hidden; border-radius: var(--radius-clip);
-  padding: 4px 6px; font-size: 11px; line-height: 1.2; color: #fff;
-  white-space: nowrap; text-overflow: ellipsis;
-  border: 1px solid rgba(255, 255, 255, .12);
+/* Timeline (v0.3.0) */
+#tl-canvas { position: absolute; left: 0; top: 0; width: 100%; height: 100%; display: block; }
+.tl-heads { position: absolute; z-index: 2; background: var(--c-panel-2); }
+#app[data-mode="horizontal"] .tl-heads { border-right: 1px solid var(--c-line); }
+#app[data-mode="vertical"] .tl-heads { border-bottom: 1px solid var(--c-line); }
+.tl-head {
+  position: absolute; display: flex; align-items: center; justify-content: space-between; gap: 2px;
+  padding: 0 2px 0 6px; font-size: 10px; font-weight: 700; color: var(--c-text-dim); overflow: hidden;
 }
-.tl-clip.video { background: #2c4f8a; }
-.tl-clip.image { background: #3f5f3a; }
-.tl-clip.audio { background: #2f6b63; }
-.tl-clip.text { background: #7a4f8a; }
-#app[data-mode="vertical"] .tl-clip span { writing-mode: vertical-rl; }
+#app[data-mode="vertical"] .tl-head { flex-direction: column; justify-content: center; padding: 2px 0; }
+.tl-head-btns { display: flex; }
+.tl-hbtn { position: relative; width: 18px; height: 18px; display: grid; place-items: center; border-radius: 4px; color: var(--c-text-dim); }
+.tl-hbtn::after { content: ""; position: absolute; inset: -6px -2px; }
+.tl-hbtn svg { width: 14px; height: 14px; }
+.tl-hbtn .off { display: none; }
+.tl-hbtn[aria-pressed="true"] { color: var(--c-danger); }
+.tl-hbtn[aria-pressed="true"] .off { display: inline; }
+.tl-hbtn[aria-pressed="true"] .on { display: none; }
+.tl-heads[data-compact="true"] .tl-head { font-size: 9px; }
+.tl-heads[data-compact="true"] .tl-hbtn { width: 14px; height: 14px; }
+.tl-heads[data-compact="true"] .tl-hbtn svg { width: 11px; height: 11px; }
 .tl-plus {
   position: absolute; z-index: 3; display: grid; place-items: center;
   border-radius: var(--radius-btn); background: var(--c-accent); color: #fff;
@@ -249,7 +264,8 @@ svg { display: block; }
   <section id="timeline" class="panel" aria-label="Timeline">
     <div class="card">
       <div class="tl-empty">Tap + to add video, images or audio</div>
-      <div class="tl-layer" id="tl-layer"></div>
+      <canvas id="tl-canvas"></canvas>
+      <div class="tl-heads" id="tl-heads"></div>
       <div class="tl-playhead"></div>
       <button type="button" class="tl-plus" id="tl-plus" aria-label="Add media" title="Add media"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg></button>
       <input type="file" id="file-input" accept="video/*,image/*,audio/*" multiple hidden>
@@ -267,7 +283,7 @@ svg { display: block; }
 
 <script>
 'use strict';
-const APP_VERSION = '0.2.0';
+const APP_VERSION = '0.3.0';
 
 /* ===== MODULE: Env ===== */
 const Env = (() => {
@@ -1009,10 +1025,12 @@ const Engine = (() => {
     const src = c.createMediaElementSource(el);
     const gain = c.createGain(), pan = c.createStereoPanner();
     src.connect(gain).connect(pan).connect(master);
-    const e = { kind, el, gain, pan, clipId: null, url: null, pending: null };
+    // pending: newest seek target that waits (latest-wins, §5.3). hold: a finished seek waits to be drawn
+    // before the pending seek starts, so the preview updates during a continuous scrub.
+    const e = { kind, el, gain, pan, clipId: null, url: null, pending: null, target: null, hold: false };
     el.addEventListener('seeked', () => {
-      if (e.pending != null) { const p = e.pending; e.pending = null; el.currentTime = p; }   // latest-wins (§5.3)
-      else frameReady(e);
+      if (e.pending != null) e.hold = true;
+      frameReady(e);
     });
     el.addEventListener('loadeddata', () => frameReady(e));
     return e;
@@ -1032,7 +1050,7 @@ const Engine = (() => {
     if (e.url !== media.url) { e.url = media.url; e.pending = null; e.el.src = media.url; }
     return e;
   }
-  function release(e) { e.el.pause(); e.clipId = null; e.pending = null; }
+  function release(e) { e.el.pause(); e.clipId = null; e.pending = null; e.hold = false; }
   function entryFor(clipId) {
     return pools.video.find(e => e.clipId === clipId) || pools.audio.find(e => e.clipId === clipId) || null;
   }
@@ -1046,9 +1064,22 @@ const Engine = (() => {
 
   function seekTo(e, target) {
     const el = e.el;
-    if (el.seeking) { e.pending = target; return; }
+    if (el.seeking || e.hold) {
+      const busyAt = el.seeking ? e.target : el.currentTime;
+      e.pending = Math.abs(busyAt - target) < 1e-4 ? null : target;
+      return;
+    }
     if (Math.abs(el.currentTime - target) < 1e-4) return;
+    e.target = target;
     el.currentTime = target;
+  }
+  // After a draw: start the seeks that waited for it.
+  function releaseHolds() {
+    for (const e of pools.video.concat(pools.audio)) {
+      if (!e.hold) continue;
+      e.hold = false;
+      if (e.pending != null) { const p = e.pending; e.pending = null; seekTo(e, p); }
+    }
   }
 
   // Assign pool elements to active (and pre-roll) clips and keep them in sync.
@@ -1119,6 +1150,7 @@ const Engine = (() => {
     sync();
     const top = topLayer();
     if (top !== 'wait') { Gfx.drawFrame(top ? [top] : [], Preview.frameRect()); stats.frames++; }
+    releaseHolds();
     emit();
     if (playing) invalidate();
   }
@@ -1181,17 +1213,30 @@ const Engine = (() => {
 /* ===== END MODULE: Engine ===== */
 
 /* ===== MODULE: Timeline ===== */
-// v0.2.0: a static view of the tracks and the + button (§3.5). The axis model is here already:
-// `main` is time and `cross` is tracks; place() is the one place that maps them to x/y (§3.1).
-// Custom scroll, zoom, ruler, thumbnails and waveforms arrive in v0.3.0. Editing arrives in v0.4.0.
+// Axis model (§3.1): `main` is time, `cross` is tracks. R() is the only place that maps them to x/y.
+// The timeline draws to one 2D canvas. Track headers, the + button and the playhead are DOM on top.
 const Timeline = (() => {
-  const PX_PER_SEC = 40;            // fixed in v0.2.0; pinch zoom arrives in v0.3.0
-  const TOP = 20;                   // space before the first track (ruler space, v0.3.0)
-  const GAP = 4;
+  const RULER = { h: 20, v: 40 };      // ruler band size on the cross axis
+  const HEAD = { h: 60, v: 44 };       // track header strip size on the main axis
+  const GAP = 2;
   const SIZE = { video: 56, audio: 36 };
-  const PLUS = 40;
-  let card = null, layer = null, plus = null, input = null, empty = null;
-  const nodes = new Map();
+  const V_MIN = 40;
+  const THUMB_H = 96;                  // thumbnail bitmap height, px
+  const MAX_LEVELS = 3;                // thumbnail zoom buckets kept per media (§3.9)
+  const FRICTION = 0.995;              // inertia velocity factor per ms
+  const MOVE_SLOP = 4;                 // px before a drag scrolls
+
+  let card, canvas, g, heads, plus, input, empty;
+  let pxps = 40;                       // px per second
+  let viewTime = 0;                    // continuous scroll time; Engine.time is the frame-snapped time
+  let interacting = false;
+  let raf = 0;
+  const dims = { main: 1, cross: 1, horiz: true, dpr: 1, w: 1, h: 1 };
+  let colors = null;
+  let tracks = [];                     // [{ id, kind, pos, size }] with ruler offset
+  let headsKey = '';
+
+  // ---------- pure helpers (tested) ----------
 
   // Track order: top layer first (§3.2).
   function trackOrder() {
@@ -1201,66 +1246,464 @@ const Timeline = (() => {
     return [...v, ...a];
   }
 
-  function horizontal() { return (Layout.current && Layout.current.mode) !== 'vertical'; }
-  function mainLen() { return horizontal() ? card.clientWidth : card.clientHeight; }
-  function crossLen() { return horizontal() ? card.clientHeight : card.clientWidth; }
+  // Cross-axis sizes. Horizontal: 56/36 px. Vertical: equal split, min 40 px.
+  // If the tracks do not fit, all sizes scale down by one factor (§3.2 amendment).
+  function trackSizes(order, avail, horiz) {
+    const n = order.length, gaps = GAP * (n + 1);
+    let sizes = horiz ? order.map(t => SIZE[t.kind]) : order.map(() => Math.max(V_MIN, (avail - gaps) / n));
+    const sum = sizes.reduce((a, b) => a + b, 0);
+    if (sum + gaps > avail) { const k = Math.max(0, avail - gaps) / sum; sizes = sizes.map(s => s * k); }
+    let p = GAP;
+    return order.map((t, i) => { const r = { id: t.id, kind: t.kind, pos: p, size: sizes[i] }; p += sizes[i] + GAP; return r; });
+  }
 
-  // Cross-axis position and size of each track.
-  function crossLayout() {
-    const order = trackOrder(), out = {};
-    if (horizontal()) {
-      let p = TOP;
-      for (const t of order) { out[t.id] = { pos: p, size: SIZE[t.kind] }; p += SIZE[t.kind] + GAP; }
-    } else {
-      const avail = crossLen() - GAP * (order.length + 1);
-      const size = Math.max(40, avail / order.length);
-      order.forEach((t, i) => { out[t.id] = { pos: GAP + i * (size + GAP), size }; });
+  // Zoom range (§3.4): whole project in the panel … 8 frames per 100 px.
+  function zoomLimits(mainLen, end, fps) {
+    const max = 100 * fps / 8;
+    return [Math.min(max, mainLen / Math.max(end, 1)), max];
+  }
+
+  // Ruler label step: the smallest "nice" step with at least minPx between labels.
+  function rulerStep(px, fps, minPx = 80) {
+    const c = [...[1, 2, 5, 10].map(f => f / fps), 0.5, 1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600, 7200]
+      .filter((v, i, a) => a.indexOf(v) === i).sort((a, b) => a - b);
+    return c.find(s => s * px >= minPx) || c[c.length - 1];
+  }
+  function rulerLabel(t, step, fps) {
+    const fr = Math.round(fps), f = Math.round(t * fps), s = Math.floor(f / fr), ff = f % fr;
+    const p = n => String(n).padStart(2, '0');
+    const h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60, ss = s % 60;
+    // Labels between whole seconds show only the frame number ("15f").
+    if (step < 1 && ff) return ff + 'f';
+    return h ? `${h}:${p(m)}:${p(ss)}` : `${m}:${p(ss)}`;
+  }
+
+  // Thumbnail bucket: source seconds between thumbnails, rounded up to a power of 2.
+  function thumbLevel(interval) { return Math.ceil(Math.log2(Math.max(interval, 1 / 256))); }
+
+  // ---------- geometry ----------
+  function ruler() { return dims.horiz ? RULER.h : RULER.v; }
+  function head() { return dims.horiz ? HEAD.h : HEAD.v; }
+  function R(m, c, ml, cl) { return dims.horiz ? [m, c, ml, cl] : [c, m, cl, ml]; }
+  function center() { return dims.main / 2; }
+  function mainOf(t) { return center() + (t - viewTime) * pxps; }
+
+  function measure() {
+    const w = card.clientWidth, h = card.clientHeight;
+    const horiz = (Layout.current && Layout.current.mode) !== 'vertical';
+    const dpr = window.devicePixelRatio || 1;
+    Object.assign(dims, { w, h, horiz, dpr, main: horiz ? w : h, cross: horiz ? h : w });
+    const cw = Math.max(1, Math.round(w * dpr)), ch = Math.max(1, Math.round(h * dpr));
+    if (canvas.width !== cw || canvas.height !== ch) { canvas.width = cw; canvas.height = ch; }
+    const avail = dims.cross - ruler();
+    tracks = trackSizes(trackOrder(), avail, horiz).map(t => ({ ...t, pos: t.pos + ruler() }));
+  }
+
+  function readColors() {
+    const cs = getComputedStyle(document.documentElement), v = n => cs.getPropertyValue(n).trim();
+    colors = {
+      video: v('--c-clip-video'), image: v('--c-clip-image'), audio: v('--c-clip-audio'), text: v('--c-clip-text'),
+      lane: v('--c-lane'), out: v('--c-lane-out'), ruler: v('--c-panel-2'), tick: v('--c-text-dim'),
+      line: v('--c-line'), wave: v('--c-wave')
+    };
+  }
+
+  // ---------- thumbnails (§3.9) ----------
+  const Thumbs = (() => {
+    const cache = new Map();   // mediaId -> { levels: Map(level -> Map(index -> bitmap)), lru: [level], el, img, imgBusy }
+    let wanted = [], busy = false;
+
+    function entry(m) {
+      let e = cache.get(m.id);
+      if (!e) { e = { levels: new Map(), lru: [], el: null, img: null, imgBusy: false }; cache.set(m.id, e); }
+      return e;
     }
-    return out;
-  }
-
-  function mainPos(t) { return mainLen() / 2 + (t - Engine.time) * PX_PER_SEC; }
-
-  // The only main/cross to x/y mapping.
-  function place(el, main, len, cross, size) {
-    const s = el.style;
-    if (horizontal()) { s.left = main + 'px'; s.width = len + 'px'; s.top = cross + 'px'; s.height = size + 'px'; }
-    else { s.top = main + 'px'; s.height = len + 'px'; s.left = cross + 'px'; s.width = size + 'px'; }
-  }
-
-  function render() {
-    if (!card) return;
-    const cl = crossLayout();
-    const seen = new Set();
-    for (const c of Store.project.clips) {
-      seen.add(c.id);
-      let n = nodes.get(c.id);
-      if (!n) {
-        n = document.createElement('div');
-        n.className = 'tl-clip ' + c.type;
-        const m = Media.get(c.mediaId);
-        const label = document.createElement('span');
-        label.textContent = c.type === 'text' ? (c.text && c.text.content || 'Text') : (m ? m.name : '');
-        n.appendChild(label);
-        layer.appendChild(n);
-        nodes.set(c.id, n);
+    function touch(e, lvl) { const i = e.lru.indexOf(lvl); if (i >= 0) e.lru.splice(i, 1); e.lru.push(lvl); }
+    function get(m, lvl, idx) {
+      const L = entry(m).levels.get(lvl), b = L && L.get(idx);
+      if (b) touch(entry(m), lvl);
+      return b || null;
+    }
+    // Any cached thumbnail for source time t (fallback while the right one is made).
+    function near(m, t) {
+      const e = cache.get(m.id);
+      if (!e) return null;
+      for (const [lvl, L] of e.levels) { const b = L.get(Math.floor(t / 2 ** lvl)); if (b) return b; }
+      return null;
+    }
+    function put(m, lvl, idx, bmp) {
+      const e = entry(m);
+      if (!e.levels.has(lvl)) e.levels.set(lvl, new Map());
+      e.levels.get(lvl).set(idx, bmp);
+      touch(e, lvl);
+      while (e.lru.length > MAX_LEVELS) {
+        const old = e.lru.shift();
+        for (const b of e.levels.get(old).values()) b.close();
+        e.levels.delete(old);
       }
-      const k = cl[c.trackId];
-      const a = mainPos(c.start), b = mainPos(Store.clipEnd(c));
-      place(n, a, Math.max(1, b - a), k.pos, k.size);
     }
-    for (const [id, n] of nodes) if (!seen.has(id)) { n.remove(); nodes.delete(id); }
+    function want(m, lvl, idx, prio) { wanted.push({ m, lvl, idx, prio }); }
+    function beginFrame() { wanted = []; }
+    function endFrame() { wanted.sort((a, b) => a.prio - b.prio); pump(); }
 
-    // + button directly after the last clip on V1, clamped so it stays reachable.
-    const k = cl.V1;
-    const m = Math.min(Math.max(mainPos(Store.trackEnd('V1')) + GAP, GAP), mainLen() - PLUS - GAP);
-    place(plus, m, PLUS, k.pos + (k.size - PLUS) / 2, PLUS);
+    function waitFor(el, ev, ms) {
+      return new Promise(res => {
+        const t = setTimeout(done, ms);
+        function done() { clearTimeout(t); el.removeEventListener(ev, done); res(); }
+        el.addEventListener(ev, done);
+      });
+    }
+    async function grab(m, t) {
+      const e = entry(m);
+      if (!e.el) {
+        e.el = document.createElement('video');
+        e.el.muted = true; e.el.preload = 'auto'; e.el.playsInline = true;
+        const ready = waitFor(e.el, 'loadeddata', 8000);
+        e.el.src = m.url;
+        await ready;
+      }
+      const el = e.el;
+      t = Math.max(0, Math.min(t, m.duration - 0.05));
+      if (Math.abs(el.currentTime - t) > 1e-3) {
+        const seeked = waitFor(el, 'seeked', 4000);
+        el.currentTime = t;
+        await seeked;
+      }
+      if (el.readyState < 2 || !el.videoWidth) return null;
+      const w = Math.max(1, Math.round(THUMB_H * el.videoWidth / el.videoHeight));
+      const oc = new OffscreenCanvas(w, THUMB_H);
+      oc.getContext('2d').drawImage(el, 0, 0, w, THUMB_H);
+      return createImageBitmap(oc);
+    }
+    async function pump() {
+      if (busy) return;
+      busy = true;
+      try {
+        while (wanted.length) {
+          const w = wanted.shift();
+          if (!Media.get(w.m.id) || get(w.m, w.lvl, w.idx)) continue;
+          const bmp = await grab(w.m, w.idx * 2 ** w.lvl).catch(() => null);
+          if (bmp && Media.get(w.m.id)) { put(w.m, w.lvl, w.idx, bmp); invalidate(); }
+        }
+      } finally { busy = false; }
+    }
+    // Image clips: one scaled bitmap, repeated.
+    function image(m) {
+      const e = entry(m);
+      if (!e.img && !e.imgBusy && m.bitmap) {
+        e.imgBusy = true;
+        const w = Math.max(1, Math.round(THUMB_H * m.width / m.height));
+        createImageBitmap(m.bitmap, { resizeWidth: w, resizeHeight: THUMB_H, resizeQuality: 'medium' })
+          .then(b => { e.img = b; invalidate(); }).catch(() => {});
+      }
+      return e.img;
+    }
+    function drop(id) {
+      const e = cache.get(id);
+      if (!e) return;
+      for (const L of e.levels.values()) for (const b of L.values()) b.close();
+      if (e.img) e.img.close();
+      if (e.el) { e.el.removeAttribute('src'); e.el.load(); }
+      cache.delete(id);
+    }
+    function count() { let n = 0; for (const e of cache.values()) for (const L of e.levels.values()) n += L.size; return n; }
+    return { get, near, want, beginFrame, endFrame, image, drop, count };
+  })();
+
+  // ---------- drawing ----------
+  function roundRect(x, y, w, h, r) {
+    r = Math.max(0, Math.min(r, w / 2, h / 2));
+    g.beginPath(); g.roundRect(x, y, w, h, r);
+  }
+
+  function drawThumbs(c, m, a, b, pos, size) {
+    const aspect = m.width / m.height || 16 / 9;
+    const tm = Math.max(8, dims.horiz ? size * aspect : size / aspect);   // tile length on the main axis
+    const i0 = Math.max(0, Math.floor((head() - a) / tm));
+    const iEnd = Math.min(b, dims.main);
+    if (c.type === 'image') {
+      const bmp = Thumbs.image(m);
+      if (!bmp) return;
+      for (let i = i0; a + i * tm < iEnd; i++) g.drawImage(bmp, ...R(a + i * tm, pos, tm, size));
+      return;
+    }
+    const lvl = thumbLevel(tm / pxps * c.speed), step = 2 ** lvl;
+    for (let i = i0; a + i * tm < iEnd; i++) {
+      const src = c.inPoint + i * tm / pxps * c.speed;
+      const idx = Math.floor(src / step);
+      let bmp = Thumbs.get(m, lvl, idx);
+      if (!bmp) {
+        Thumbs.want(m, lvl, idx, Math.abs(a + i * tm - center()));
+        bmp = Thumbs.near(m, src);
+      }
+      if (bmp) g.drawImage(bmp, ...R(a + i * tm, pos, tm, size));
+    }
+  }
+
+  function drawWave(c, m, a, b, pos, size) {
+    const p = m.peaks;
+    const spx = p.rate * c.speed / pxps;                  // source samples per px
+    let k = 0;
+    while (k + 1 < p.levels.length && p.levels[k + 1].spp <= spx) k++;
+    const L = p.levels[k], d = L.data, n = d.length / 2;
+    const from = Math.max(Math.floor(a), 0), to = Math.min(Math.ceil(b), Math.ceil(dims.main));
+    const mid = pos + size / 2, half = Math.max(1, size / 2 - 1);
+    g.fillStyle = colors.wave;
+    for (let px = from; px < to; px++) {
+      const s0 = (c.inPoint * p.rate + (px - a) * spx) / L.spp;
+      const i0 = Math.max(0, Math.floor(s0)), i1 = Math.min(n, Math.max(i0 + 1, Math.ceil(s0 + spx / L.spp)));
+      let lo = 0, hi = 0;
+      for (let i = i0; i < i1; i++) { if (d[2 * i] < lo) lo = d[2 * i]; if (d[2 * i + 1] > hi) hi = d[2 * i + 1]; }
+      const top = mid - hi / 127 * half, len = Math.max(1, (hi - lo) / 127 * half);
+      g.fillRect(...R(px, top, 1, len));
+    }
+  }
+
+  function drawClip(c, tr) {
+    const a = mainOf(c.start), b = mainOf(Store.clipEnd(c));
+    if (b < 0 || a > dims.main) return;
+    const m = Media.get(c.mediaId);
+    const pos = tr.pos + 1, size = Math.max(1, tr.size - 2), len = Math.max(1, b - a);
+    g.save();
+    roundRect(...R(a, pos, len, size), 6);
+    g.fillStyle = colors[c.type] || colors.video;
+    g.fill();
+    g.clip();
+    let wave = 0;
+    if (c.type === 'audio') wave = size;
+    else if (c.type === 'video' && m && m.hasAudio) wave = Math.max(6, Math.round(size * 0.3));
+    if (m && (c.type === 'video' || c.type === 'image')) drawThumbs(c, m, a, b, pos, size - (c.type === 'video' ? wave : 0));
+    if (wave && m && m.peaks) {
+      if (c.type === 'video') { g.fillStyle = 'rgba(0,0,0,.45)'; g.fillRect(...R(a, pos + size - wave, len, wave)); }
+      drawWave(c, m, a, b, pos + size - wave, wave);
+    }
+    // Label: name, plus a badge for speed or reverse.
+    if (size >= 14) {
+      let label = c.type === 'text' ? ((c.text && c.text.content) || 'Text') : (m ? m.name : '');
+      const badge = (c.reversed ? '◀ ' : '') + (c.speed !== 1 ? +c.speed.toFixed(2) + '× ' : '');
+      label = badge + label;
+      const lm = Math.max(a, head()) + 4;
+      g.font = '600 10px ' + getComputedStyle(document.body).fontFamily;
+      g.textBaseline = 'top';
+      const [x, y] = R(lm, pos + 3, 0, 0);
+      g.fillStyle = 'rgba(0,0,0,.55)';
+      const w = g.measureText(label).width;
+      g.fillRect(x - 2, y - 1, Math.min(w + 4, dims.horiz ? len : size), 13);
+      g.fillStyle = '#fff';
+      g.fillText(label, x, y);
+    }
+    g.restore();
+    g.strokeStyle = 'rgba(255,255,255,.14)';
+    g.lineWidth = 1;
+    roundRect(...R(a + 0.5, pos + 0.5, len - 1, size - 1), 6);
+    g.stroke();
+  }
+
+  function drawRuler(end) {
+    const fps = Store.fps(), rs = ruler();
+    g.fillStyle = colors.ruler;
+    g.fillRect(...R(0, 0, dims.main, rs));
+    const step = rulerStep(pxps, fps), minor = step >= 2 / fps ? step / (step < 1 ? 2 : 5) : 0;
+    const t0 = Math.max(0, (0 - center()) / pxps + viewTime), t1 = (dims.main - center()) / pxps + viewTime;
+    g.fillStyle = colors.tick;
+    if (minor) for (let t = Math.ceil(t0 / minor) * minor; t <= t1; t += minor) g.fillRect(...R(Math.round(mainOf(t)), rs - 4, 1, 4));
+    g.font = '10px ' + getComputedStyle(document.body).fontFamily;
+    g.textBaseline = 'top';
+    for (let k = Math.ceil(t0 / step - 1e-9); k * step <= t1; k++) {
+      const t = k * step, m = Math.round(mainOf(t));
+      g.fillRect(...R(m, rs - 9, 1, 9));
+      const [x, y] = dims.horiz ? [m + 3, 3] : [3, m + 2];
+      g.fillText(rulerLabel(t, step, fps), x, y);
+    }
+    g.fillStyle = colors.line;
+    g.fillRect(...R(0, rs - 1, dims.main, 1));
+  }
+
+  function draw() {
+    raf = 0;
+    if (!card) return;
+    if (!colors) readColors();
+    measure();
+    const end = Store.projectEnd();
+    if (end > 0) {                      // an empty project has no zoom range; keep the last zoom
+      const [zmin, zmax] = zoomLimits(dims.main, end, Store.fps());
+      pxps = Math.min(zmax, Math.max(zmin, pxps));
+    }
+    g.setTransform(dims.dpr, 0, 0, dims.dpr, 0, 0);
+    g.clearRect(0, 0, dims.w, dims.h);
+    // Lanes, darker outside [0, end].
+    const a0 = mainOf(0), a1 = mainOf(end);
+    for (const tr of tracks) {
+      g.fillStyle = colors.lane; g.fillRect(...R(0, tr.pos, dims.main, tr.size));
+      g.fillStyle = colors.out;
+      if (a0 > 0) g.fillRect(...R(0, tr.pos, a0, tr.size));
+      if (a1 < dims.main) g.fillRect(...R(Math.max(0, a1), tr.pos, dims.main - Math.max(0, a1), tr.size));
+    }
+    Thumbs.beginFrame();
+    const byId = Object.fromEntries(tracks.map(t => [t.id, t]));
+    for (const c of Store.project.clips) if (byId[c.trackId]) drawClip(c, byId[c.trackId]);
+    Thumbs.endFrame();
+    drawRuler(end);
+    placeHeads();
+    placePlus();
     empty.hidden = Store.project.clips.length > 0;
   }
+  function invalidate() { if (!raf && card) raf = requestAnimationFrame(draw); }
 
-  // Import files (§3.5): video and image to the end of V1, audio to the end of A1, in selection order.
+  // ---------- DOM overlays ----------
+  const ICON_MUTE = '<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9v6h4l5 4V5L8 9z"/><path class="on" d="M16 9a4 4 0 0 1 0 6"/><path class="off" d="M16 9l5 6M21 9l-5 6"/></svg>';
+  const ICON_EYE = '<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/><path class="off" d="M4 4l16 16"/></svg>';
+
+  function placeHeads() {
+    const key = dims.horiz + '|' + tracks.map(t => `${t.id}:${t.pos.toFixed(1)}:${t.size.toFixed(1)}`).join(',') + '|' +
+      Store.project.tracks.map(t => +t.mute + '' + +!!t.hidden).join('');
+    if (key === headsKey) return;
+    headsKey = key;
+    const rs = ruler(), hs = head(), s = heads.style;
+    if (dims.horiz) Object.assign(s, { left: '0px', top: rs + 'px', width: hs + 'px', height: (dims.cross - rs) + 'px' });
+    else Object.assign(s, { left: rs + 'px', top: '0px', width: (dims.cross - rs) + 'px', height: hs + 'px' });
+    heads.dataset.compact = String(tracks.length && tracks[0].size < 26);
+    const frag = document.createDocumentFragment();
+    for (const tr of tracks) {
+      const t = Store.track(tr.id);
+      const el = document.createElement('div');
+      el.className = 'tl-head';
+      const [x, y, w, h] = R(0, tr.pos - rs, hs, tr.size);
+      Object.assign(el.style, { left: x + 'px', top: y + 'px', width: w + 'px', height: h + 'px' });
+      const name = document.createElement('span'); name.textContent = tr.id;
+      const btns = document.createElement('span'); btns.className = 'tl-head-btns';
+      const mute = document.createElement('button');
+      mute.type = 'button'; mute.className = 'tl-hbtn'; mute.innerHTML = ICON_MUTE;
+      mute.setAttribute('aria-pressed', String(t.mute)); mute.setAttribute('aria-label', `Mute ${tr.id}`); mute.title = `Mute ${tr.id}`;
+      mute.onclick = () => { t.mute = !t.mute; Store.commit('Mute ' + tr.id); };
+      btns.appendChild(mute);
+      if (tr.kind === 'video') {
+        const hide = document.createElement('button');
+        hide.type = 'button'; hide.className = 'tl-hbtn'; hide.innerHTML = ICON_EYE;
+        hide.setAttribute('aria-pressed', String(!!t.hidden)); hide.setAttribute('aria-label', `Hide ${tr.id}`); hide.title = `Hide ${tr.id}`;
+        hide.onclick = () => { t.hidden = !t.hidden; Store.commit('Hide ' + tr.id); };
+        btns.appendChild(hide);
+      }
+      el.append(name, btns);
+      frag.appendChild(el);
+    }
+    heads.replaceChildren(frag);
+  }
+
+  // + button directly after the last clip on V1 (§3.5).
+  function placePlus() {
+    const v1 = tracks.find(t => t.id === 'V1');
+    if (!v1) { plus.hidden = true; return; }
+    const size = Math.min(40, v1.size), m = mainOf(Store.trackEnd('V1')) + GAP + 2;
+    const visible = m >= head() && m + size <= dims.main;
+    plus.hidden = !visible;
+    if (!visible) return;
+    const [x, y, w, h] = R(m, v1.pos + (v1.size - size) / 2, size, size);
+    Object.assign(plus.style, { left: x + 'px', top: y + 'px', width: w + 'px', height: h + 'px' });
+  }
+
+  // ---------- scroll, inertia, zoom (§3.3, §3.4) ----------
+  function setView(t) {
+    viewTime = Math.min(Math.max(0, t), Store.projectEnd());
+    Engine.setTime(viewTime);
+    invalidate();
+  }
+  function setZoom(p) {
+    const [zmin, zmax] = zoomLimits(dims.main, Store.projectEnd(), Store.fps());
+    pxps = Math.min(zmax, Math.max(zmin, p));
+    invalidate();
+  }
+  function endInteraction() { interacting = false; viewTime = Engine.time; invalidate(); }
+
+  let inertiaRaf = 0;
+  function stopInertia() { if (inertiaRaf) { cancelAnimationFrame(inertiaRaf); inertiaRaf = 0; } }
+  function startInertia(v) {             // v: px per ms on the main axis
+    let last = performance.now();
+    const stepFn = now => {
+      const dt = Math.min(50, now - last); last = now;
+      const before = viewTime;
+      setView(viewTime - v * dt / pxps);
+      v *= Math.pow(FRICTION, dt);
+      if (Math.abs(v) < 0.02 || viewTime === before) { inertiaRaf = 0; endInteraction(); return; }
+      inertiaRaf = requestAnimationFrame(stepFn);
+    };
+    inertiaRaf = requestAnimationFrame(stepFn);
+  }
+
+  function initGestures() {
+    const pts = new Map();
+    let drag = null, pinch = null, wheelTimer = 0;
+    const reduced = matchMedia('(prefers-reduced-motion: reduce)');
+    const mainAt = p => { const r = card.getBoundingClientRect(); return dims.horiz ? p.x - r.left : p.y - r.top; };
+    const dist = () => { const [p, q] = [...pts.values()]; return Math.hypot(p.x - q.x, p.y - q.y) || 1; };
+    const startDrag = p => { const m = mainAt(p); drag = { m0: m, last: m, moved: false, samples: [{ t: performance.now(), m }] }; };
+
+    card.addEventListener('pointerdown', e => {
+      if (e.target.closest('button')) return;
+      if (e.pointerType === 'mouse' && e.button !== 0) return;
+      stopInertia();
+      card.setPointerCapture(e.pointerId);
+      pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      interacting = true;
+      if (pts.size === 1) startDrag(pts.get(e.pointerId));
+      else if (pts.size === 2) { drag = null; pinch = { d: dist(), px: pxps }; }
+    });
+    card.addEventListener('pointermove', e => {
+      if (!pts.has(e.pointerId)) return;
+      pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      if (pinch && pts.size >= 2) { setZoom(pinch.px * dist() / pinch.d); return; }
+      if (!drag) return;
+      const m = mainAt(pts.get(e.pointerId));
+      if (!drag.moved) {
+        if (Math.abs(m - drag.m0) < MOVE_SLOP) return;
+        drag.moved = true;
+        if (Engine.playing) Engine.pause();     // a user scroll during play pauses (§3.3)
+      }
+      setView(viewTime - (m - drag.last) / pxps);
+      drag.last = m;
+      const now = performance.now();
+      drag.samples.push({ t: now, m });
+      while (drag.samples.length > 2 && now - drag.samples[0].t > 100) drag.samples.shift();
+    });
+    const up = e => {
+      if (!pts.has(e.pointerId)) return;
+      pts.delete(e.pointerId);
+      if (pinch) {
+        if (pts.size < 2) pinch = null;
+        if (pts.size === 1) startDrag([...pts.values()][0]);
+        else if (!pts.size) endInteraction();
+        return;
+      }
+      if (pts.size) return;
+      const d = drag; drag = null;
+      if (d && d.moved && !reduced.matches && e.type === 'pointerup') {
+        const s = d.samples, a = s[0], b = s[s.length - 1], dt = performance.now() - a.t;
+        const v = dt > 0 && performance.now() - b.t < 60 ? (b.m - a.m) / dt : 0;
+        if (Math.abs(v) > 0.1) { startInertia(v); return; }
+      }
+      endInteraction();
+    };
+    card.addEventListener('pointerup', up);
+    card.addEventListener('pointercancel', up);
+    card.addEventListener('wheel', e => {
+      e.preventDefault();
+      const k = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? dims.main : 1;
+      if (e.ctrlKey) { setZoom(pxps * Math.exp(-e.deltaY * k * 0.002)); return; }
+      const d = dims.horiz && Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
+      stopInertia();
+      if (Engine.playing) Engine.pause();
+      interacting = true;
+      setView(viewTime + d * k / pxps);
+      clearTimeout(wheelTimer);
+      wheelTimer = setTimeout(endInteraction, 150);
+    }, { passive: false });
+  }
+
+  // ---------- import (§3.5) ----------
+  // Video and image to the end of V1, audio to the end of A1, in selection order.
   async function importFiles(files) {
     const fps = Store.fps();
+    const wasEmpty = Store.projectEnd() === 0;
     let first = null;
     for (const f of files) {
       let m;
@@ -1274,27 +1717,40 @@ const Timeline = (() => {
     }
     if (first !== null) {
       Store.commit('Import');
+      // First media in an empty project: zoom so it fills the half of the panel after the playhead.
+      if (wasEmpty) setZoom((center() - head()) / Store.projectEnd());
       Engine.setTime(first);      // new clip start at the playhead
     }
-    render();
+    invalidate();
   }
 
   function init() {
     card = document.querySelector('#timeline .card');
-    layer = document.getElementById('tl-layer');
+    canvas = document.getElementById('tl-canvas');
+    g = canvas.getContext('2d');
+    heads = document.getElementById('tl-heads');
     plus = document.getElementById('tl-plus');
     input = document.getElementById('file-input');
     empty = card.querySelector('.tl-empty');
     plus.addEventListener('click', () => { Engine.unlock(); input.value = ''; input.click(); });
     input.addEventListener('change', () => { const f = [...input.files]; if (f.length) importFiles(f); });
-    Store.on(render);
-    Engine.on(render);
-    Layout.on(() => requestAnimationFrame(render));
-    new ResizeObserver(render).observe(card);
-    render();
+    Store.on(invalidate);
+    Media.on((kind, m) => { if (kind === 'remove') Thumbs.drop(m.id); invalidate(); });
+    Engine.on(({ time }) => { if (!interacting) viewTime = time; invalidate(); });
+    Layout.on(invalidate);
+    new ResizeObserver(invalidate).observe(card);
+    initGestures();
+    invalidate();
   }
 
-  return { init, render, importFiles, trackOrder, PX_PER_SEC };
+  return {
+    init, importFiles, invalidate, setView, setZoom,
+    trackOrder, trackSizes, zoomLimits, rulerStep, rulerLabel, thumbLevel,
+    get pxPerSec() { return pxps; },
+    get viewTime() { return viewTime; },
+    get tracks() { return tracks; },
+    thumbCount: () => Thumbs.count()
+  };
 })();
 /* ===== END MODULE: Timeline ===== */
 
@@ -1686,6 +2142,57 @@ const Tests = (() => {
     });
     Store.reset(); Media.clear(); Engine.setTime(0);
     document.getElementById('notice').hidden = true;
+    // ---- v0.3.0 ----
+    test('Timeline: track order is top layer first', () => {
+      eq(Timeline.trackOrder().map(t => t.id).join(','), 'V2,V1,A1,A2');
+    });
+    test('Timeline: track sizes, horizontal, room to spare', () => {
+      const s = Timeline.trackSizes(Timeline.trackOrder(), 400, true);
+      eq(s.map(t => t.size).join(','), '56,56,36,36');
+      eq(s[1].pos, 2 + 56 + 2);
+    });
+    test('Timeline: track sizes shrink to fit (horizontal, 100 px)', () => {
+      const s = Timeline.trackSizes(Timeline.trackOrder(), 100, true);
+      const last = s[s.length - 1];
+      near(last.pos + last.size + 2, 100, 1e-9, 'fills exactly');
+      near(s[0].size / s[2].size, 56 / 36, 1e-9, 'ratio kept');
+    });
+    test('Timeline: track sizes, vertical: equal split, min 40, shrink when narrow', () => {
+      let s = Timeline.trackSizes(Timeline.trackOrder(), 210, false);
+      near(s[0].size, 50, 1e-9); near(s[3].size, 50, 1e-9);
+      s = Timeline.trackSizes(Timeline.trackOrder(), 120, false);
+      near(s[3].pos + s[3].size + 2, 120, 1e-9, 'fits');
+      near(s[0].size, s[3].size, 1e-9, 'equal');
+    });
+    test('Timeline: zoom limits', () => {
+      const [lo, hi] = Timeline.zoomLimits(600, 60, 30);
+      near(hi, 375, 1e-9, '8 frames per 100 px'); near(lo, 10, 1e-9, 'whole project fits');
+      eq(Timeline.zoomLimits(600, 0, 30)[0], 375, 'empty project: min capped at max');
+    });
+    test('Timeline: ruler step and labels', () => {
+      near(Timeline.rulerStep(375, 30), 10 / 30, 1e-12, 'deep zoom uses frames');
+      eq(Timeline.rulerStep(40, 30), 2);
+      eq(Timeline.rulerStep(1, 30), 120);
+      eq(Timeline.rulerLabel(61.5, 1 / 3, 30), '15f');
+      eq(Timeline.rulerLabel(61, 1 / 3, 30), '1:01');
+      eq(Timeline.rulerLabel(3725, 60, 30), '1:02:05');
+      eq(Timeline.rulerLabel(5, 1, 30), '0:05');
+    });
+    test('Timeline: thumbnail buckets', () => {
+      eq(Timeline.thumbLevel(0.3), -1); eq(Timeline.thumbLevel(1), 0); eq(Timeline.thumbLevel(3), 2);
+    });
+    await testAsync('Timeline: scroll sets the time, clamped to the project', async () => {
+      Store.reset(); Media.clear();
+      const c = new OffscreenCanvas(16, 16); c.getContext('2d').fillRect(0, 0, 16, 16);
+      const f = new File([await c.convertToBlob()], 'x.png', { type: 'image/png' });
+      await Timeline.importFiles([f, f]);
+      Timeline.setView(3.01); eq(Engine.time, 3, 'frame snapped');
+      Timeline.setView(-1); eq(Engine.time, 0);
+      Timeline.setView(99); eq(Engine.time, 10);
+    });
+    Store.reset(); Media.clear(); Engine.setTime(0);
+
+
 
     show();
     return results;

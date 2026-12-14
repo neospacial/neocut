@@ -2,7 +2,7 @@
 
 Changes from v1.0.0: in-app AAC-LC encoder as a fallback (§8.7), pitch toggle with in-app time stretch (§10), autosave to IndexedDB (§11.4), new phases (§15). No on-preview handles. No proxies. All open questions are closed.
 
-Amendments during the build (user decisions): minimum panel sizes (§2.2), `Preview` module (§1.1), + button moved to phase v0.2.0 (§15).
+Amendments during the build (user decisions): minimum panel sizes (§2.2), `Preview` module (§1.1), + button moved to phase v0.2.0 (§15), tracks shrink to fit the timeline (§3.2).
 
 Language: ASD-STE100 Simplified Technical English.
 Audience: an LLM coding agent (Claude Code) that builds the app phase by phase.
@@ -191,6 +191,7 @@ Top layer first. Horizontal (top to bottom) and vertical (left to right) use the
 
 - A narrow track header strip shows track names, mute, and hide toggles.
 - The clip size on the cross axis: video tracks 56 px, audio tracks 36 px (horizontal mode). In vertical mode, split the panel width between the tracks. Minimum 40 px for each track.
+- If the tracks do not fit on the cross axis (for example a phone in landscape, where the timeline can be 120 px), scale all track sizes down by the same factor so that all tracks fit (user decision). There is no scroll on the cross axis.
 
 ### 3.3 Playhead and scroll
 

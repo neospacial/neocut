@@ -138,6 +138,72 @@ if (+version.split('.')[1] >= 2) {
   }
 }
 
+
+// Scroll scrubs the preview in both modes (v0.3.0+).
+if (+version.split('.')[1] >= 3) {
+  for (const [w, h] of [[1280, 720], [390, 844], [844, 390]]) {
+    const { p, ctx, errors } = await page(full, { width: w, height: h });
+    const b64 = await makeWebm(p, 4);
+    const chooser = p.waitForEvent('filechooser');
+    await p.click('#tl-plus');
+    await (await chooser).setFiles({ name: 'test.webm', mimeType: 'video/webm', buffer: Buffer.from(b64, 'base64') });
+    await p.waitForFunction(() => Store.project.clips.length === 1, null, { timeout: 15000 });
+    await p.waitForTimeout(300);
+    const box = await p.locator('#timeline .card').boundingBox();
+    const horiz = w > h;
+    const cx = box.x + box.width / 2, cy = box.y + box.height / 2 + (horiz ? 10 : 0);
+    const pxps = await p.evaluate(() => Timeline.pxPerSec);
+    // Drag 60 px toward the start of the main axis: time moves forward by 60 / pxps.
+    await p.mouse.move(cx, cy);
+    await p.mouse.down();
+    for (let i = 1; i <= 12; i++) await p.mouse.move(cx - (horiz ? 5 * i : 0), cy - (horiz ? 0 : 5 * i));
+    await p.waitForTimeout(150);   // let velocity decay: no inertia
+    await p.mouse.up();
+    await p.waitForTimeout(400);
+    const r = await p.evaluate(() => {
+      const e = Engine.pools.video.find(x => x.clipId);
+      return { t: Engine.time, vt: e ? e.el.currentTime : -1, thumbs: Timeline.thumbCount(), frames: Engine.stats.frames };
+    });
+    const exp = Math.round(60 / pxps * 30) / 30;
+    if (Math.abs(r.t - exp) > 2 / 30) fail(`${w}x${h} scrub time ${r.t}, expected ${exp}`);
+    if (Math.abs(r.vt - r.t) > 0.05) fail(`${w}x${h} preview not at scrub time: video ${r.vt} vs ${r.t}`);
+    if (r.thumbs < 1) fail(`${w}x${h} no thumbnails`);
+    // Flick: inertia carries the time further after release.
+    await p.mouse.move(cx, cy); await p.mouse.down();
+    for (let i = 1; i <= 4; i++) await p.mouse.move(cx - (horiz ? 15 * i : 0), cy - (horiz ? 0 : 15 * i));
+    await p.mouse.up();
+    const [tUp, fUp] = await p.evaluate(() => [Engine.time, Engine.stats.frames]);
+    await p.waitForTimeout(600);
+    const [tAfter, fAfter] = await p.evaluate(() => [Engine.time, Engine.stats.frames]);
+    if (fAfter - fUp < 3) fail(`${w}x${h} preview did not update during inertia scrub (${fAfter - fUp} frames)`);
+    await p.waitForTimeout(1500);
+    if (!(tAfter > tUp)) fail(`${w}x${h} no inertia (${tUp} -> ${tAfter})`);
+    // Ctrl + wheel zooms the timeline.
+    await p.mouse.move(cx, cy);
+    await p.keyboard.down('Control'); await p.mouse.wheel(0, -200); await p.keyboard.up('Control');
+    await p.waitForTimeout(100);
+    const px2 = await p.evaluate(() => Timeline.pxPerSec);
+    if (!(px2 > pxps)) fail(`${w}x${h} ctrl+wheel zoom ${pxps} -> ${px2}`);
+    // Play, then scroll: playback pauses.
+    await p.click('[data-action="first"]');
+    await p.click('[data-action="play"]');
+    await p.waitForTimeout(300);
+    await p.mouse.move(cx, cy); await p.mouse.down(); await p.mouse.move(cx - (horiz ? 20 : 0), cy - (horiz ? 0 : 20)); await p.mouse.up();
+    if (await p.evaluate(() => Engine.playing)) fail(`${w}x${h} scroll during play did not pause`);
+    await p.waitForTimeout(2000);
+    await p.evaluate(() => Timeline.setView(1.2));
+    await p.waitForTimeout(800);
+    if (shots) await p.screenshot({ path: `${shots}/v${version}-scrub-${w}x${h}.png` });
+    await p.click('[aria-label="Mute V1"]');
+    const muted = await p.evaluate(() => [Store.track('V1').mute, Engine.pools.video.find(x => x.clipId)?.gain.gain.value]);
+    if (!muted[0] || muted[1] !== 0) fail(`${w}x${h} mute V1 ${muted}`);
+    await p.click('[aria-label="Mute V1"]');
+    if (errors.length) fail(`${w}x${h} errors: ` + errors.join(' | '));
+    console.log(`scrub ${w}x${h}: t=${r.t.toFixed(3)} (exp ${exp.toFixed(3)}) video=${r.vt.toFixed(3)} thumbs=${r.thumbs} inertia ${tUp.toFixed(2)}->${tAfter.toFixed(2)} (${fAfter - fUp} preview frames) zoom ${pxps.toFixed(0)}->${px2.toFixed(0)}`);
+    await ctx.close();
+  }
+}
+
 // Error screen when a feature is missing.
 {
   const ctx = await browser.newContext();
