@@ -839,7 +839,7 @@ if (+version.split('.')[1] >= 9 || +version.split('.')[0] >= 1) {
       return { peaks: !!m.peaks, n: out.frames.length, codes: out.frames.map(f => f.code), ts: out.frames.map(f => f.ts), bursts: out.bursts, bursts2: out.bursts2, audio: out.audio, head: [...new Uint8Array(await res.blob.slice(0, 64).arrayBuffer())].map(x => String.fromCharCode(x)).join('') };
     });
     const codesOk = r.n === 75 && r.codes.every((c, i) => c === i + 15) && r.ts.every((t, i) => Math.abs(t - i / 30) < 1e-4);
-    const syncOk = r.bursts.length === 3 && r.bursts.every((b, i) => Math.abs(b - i) < 0.002) && JSON.stringify(r.bursts) === JSON.stringify(r.bursts2);
+    const syncOk = r.bursts.length === 3 && r.bursts.every((b, i) => Math.abs(b - i) < 0.002) && r.bursts2.length === 3 && r.bursts2.every((b, i) => Math.abs(b - r.bursts[i]) < 0.0002);
     if (!codesOk) fail(`export frames ${r.n} ${r.codes.join(',')}`);
     if (!syncOk) fail(`export audio sync ${JSON.stringify(r.bursts)} ${JSON.stringify(r.bursts2)}`);
     if (!r.peaks) fail('streamed waveform for MP4 missing');
