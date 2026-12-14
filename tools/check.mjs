@@ -36,7 +36,8 @@ async function page(url, viewport) {
 }
 
 // Layout in both modes, both builds; and resize switching.
-const sizes = [[1920, 1080], [844, 390], [390, 844], [1024, 1366]];
+const sizes = [[1920, 1080], [844, 390], [390, 844], [1024, 1366], [1600, 300], [300, 320]];
+const odd = ([w, h]) => (w > h ? h < 0.3164 * w + 120 || 0.4375 * w < 260 : h - 0.5625 * w < 200);
 for (const url of [full, min]) {
   for (const [w, h] of sizes) {
     const { p, ctx, errors } = await page(url, { width: w, height: h });
@@ -49,7 +50,8 @@ for (const url of [full, min]) {
     const expMode = w > h ? 'horizontal' : 'vertical';
     if (r.mode !== expMode) fail(`${w}x${h} mode ${r.mode}`);
     const pw = expMode === 'horizontal' ? 0.5625 * w : w;
-    if (Math.abs(r.preview[2] - pw) > 1) fail(`${w}x${h} preview w ${r.preview[2]}`);
+    for (const n of ['preview', 'drawer', 'timeline']) if (r[n][2] < 40 || r[n][3] < 40) fail(`${w}x${h} ${n} collapsed`);
+    if (!odd([w, h]) && Math.abs(r.preview[2] - pw) > 1) fail(`${w}x${h} preview w ${r.preview[2]}`);
     if (Math.abs(r.canvas[2] / r.canvas[3] - 16 / 9) > 0.01) fail(`${w}x${h} canvas aspect`);
     if (r.tpRows > 2) fail(`${w}x${h} transport has ${r.tpRows} rows`);
     if (url === min && r.hasTests) fail('min build has Tests');

@@ -323,23 +323,40 @@ const Store = (() => {
 const Layout = (() => {
   const EPS = 0.5;
 
+  // Minimum panel sizes (CSS px). At common aspect ratios (4:3 … 21:9) none of them applies and the
+  // geometry is exactly §2.2. At odd sizes they keep every panel on screen. At very small viewports
+  // a minimum gives way (the min() terms below) so the panels still fit.
+  const MIN = {
+    hTimelineH: 120,   // horizontal: timeline height
+    hDrawerW: 260,     // horizontal: drawer width
+    hPreviewW: 160,    // horizontal: preview width
+    vLowerH: 200,      // vertical: drawer and timeline height
+    vPreviewH: 90      // vertical: preview height
+  };
+
   // Pure geometry (§2.2). W, H in CSS px. Returns rects {l, t, w, h}.
+  // The preview panel can be less than 16:9 only at extreme sizes; the canvas then shows bars (fitAspect).
   function compute(W, H) {
     const mode = W > H ? 'horizontal' : 'vertical';
     let preview, drawer, timeline;
     if (mode === 'horizontal') {
-      const pw = 0.5625 * W;
-      const ph = pw * 9 / 16;
+      let pw = 0.5625 * W;
+      pw = Math.min(pw, W - MIN.hDrawerW);                 // keep the drawer wide enough
+      pw = Math.min(pw, (H - MIN.hTimelineH) * 16 / 9);    // keep the timeline tall enough
+      pw = Math.max(pw, Math.min(MIN.hPreviewW, 0.5625 * W));
+      let ph = pw * 9 / 16;
+      ph = Math.min(ph, H - Math.min(MIN.hTimelineH, 0.4 * H));
       preview = { l: 0, t: 0, w: pw, h: ph };
       drawer = { l: pw, t: 0, w: W - pw, h: H };
-      // Very wide windows (W/H > ~3.16) leave no room for the timeline. Clamp, do not change the layout.
-      timeline = { l: 0, t: ph, w: pw, h: Math.max(0, H - ph) };
+      timeline = { l: 0, t: ph, w: pw, h: H - ph };
     } else {
-      const ph = 0.5625 * W;
+      let ph = 0.5625 * W;
+      ph = Math.min(ph, H - MIN.vLowerH);                  // keep drawer and timeline tall enough
+      ph = Math.max(ph, Math.min(MIN.vPreviewH, 0.4 * H));
       const dw = 0.5 * W;
       preview = { l: 0, t: 0, w: W, h: ph };
-      drawer = { l: 0, t: ph, w: dw, h: Math.max(0, H - ph) };
-      timeline = { l: dw, t: ph, w: W - dw, h: Math.max(0, H - ph) };
+      drawer = { l: 0, t: ph, w: dw, h: H - ph };
+      timeline = { l: dw, t: ph, w: W - dw, h: H - ph };
     }
     return { mode, W, H, preview, drawer, timeline };
   }
@@ -406,7 +423,7 @@ const Layout = (() => {
   }
 
   return {
-    compute, snap, edges, fitAspect, init, apply,
+    compute, snap, edges, fitAspect, init, apply, MIN,
     on(fn) { listeners.add(fn); return () => listeners.delete(fn); },
     get current() { return current; }
   };
@@ -681,16 +698,47 @@ const Tests = (() => {
       }
     });
     test('Layout: panels tile the viewport (no gaps, no overlap)', () => {
-      for (const [W, H] of [[1920, 1080], [844, 390], [390, 844], [1366, 1024], [1023, 767]]) {
+      for (const [W, H] of [[1920, 1080], [844, 390], [390, 844], [1366, 1024], [1023, 767], [4000, 1000], [500, 300], [300, 300]]) {
         const g = Layout.compute(W, H);
         const rs = ['preview', 'drawer', 'timeline'].map(n => Layout.snap(g[n]));
         const area = rs.reduce((a, r) => a + r.w * r.h, 0);
         eq(area, W * H, `area ${W}×${H}`);
       }
     });
-    test('Layout: very wide viewport clamps timeline height to 0', () => {
-      const g = Layout.compute(4000, 1000);
-      eq(g.timeline.h, 0);
+    test('Layout: common aspect ratios use the exact §2.2 geometry', () => {
+      for (const [W, H] of [[1920, 1080], [1280, 720], [2560, 1080], [1024, 768], [844, 390], [932, 430]]) {
+        const g = Layout.compute(W, H);
+        near(g.preview.w, 0.5625 * W, 1e-9, `${W}×${H} preview w`);
+        near(g.preview.h, 0.5625 * W * 9 / 16, 1e-9, `${W}×${H} preview h`);
+      }
+      for (const [W, H] of [[1080, 1920], [390, 844], [768, 1024], [800, 800]]) {
+        const g = Layout.compute(W, H);
+        near(g.preview.h, 0.5625 * W, 1e-9, `${W}×${H} preview h`);
+        near(g.drawer.w, 0.5 * W, 1e-9, `${W}×${H} drawer w`);
+      }
+    });
+    test('Layout: minimum sizes at odd viewports', () => {
+      const M = Layout.MIN;
+      for (const [W, H] of [[4000, 1000], [1600, 300], [1000, 250], [600, 400], [500, 300]]) {
+        const g = Layout.compute(W, H);
+        ok(g.timeline.h >= Math.min(M.hTimelineH, 0.4 * H) - 1e-9, `${W}×${H} timeline h ${g.timeline.h}`);
+        ok(g.drawer.w >= Math.min(M.hDrawerW, 0.4375 * W) - 1e-9, `${W}×${H} drawer w ${g.drawer.w}`);
+        ok(g.preview.w >= Math.min(M.hPreviewW, 0.5625 * W) - 1e-9, `${W}×${H} preview w ${g.preview.w}`);
+      }
+      for (const [W, H] of [[300, 300], [500, 520], [320, 340], [200, 220]]) {
+        const g = Layout.compute(W, H);
+        ok(g.drawer.h >= Math.min(M.vLowerH, 0.6 * H) - 1e-9, `${W}×${H} drawer h ${g.drawer.h}`);
+        ok(g.preview.h >= Math.min(M.vPreviewH, 0.4 * H) - 1e-9, `${W}×${H} preview h ${g.preview.h}`);
+      }
+    });
+    test('Layout: no panel collapses at any size', () => {
+      for (let W = 120; W <= 4000; W += 97) for (let H = 120; H <= 3000; H += 89) {
+        const g = Layout.compute(W, H);
+        for (const n of ['preview', 'drawer', 'timeline']) {
+          const r = Layout.snap(g[n]);
+          ok(r.w >= 40 && r.h >= 40, `${W}×${H} ${n} ${r.w}×${r.h}`);
+        }
+      }
     });
     test('Layout: edges', () => {
       const g = Layout.compute(390, 844);

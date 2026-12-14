@@ -157,7 +157,10 @@ Rules:
 | Timeline (2) | 0.5·W | 0.5625·W | 0.5·W | H − 0.5625·W |
 
 - Apply safe-area insets (`env(safe-area-inset-*)`) as padding inside panels, not as panel offsets.
-- If the timeline height in horizontal mode is less than 96 px, still use the layout. Do not change it (user decision).
+- Minimum panel sizes (user decision, replaces the v1.1.0 rule "do not change the layout below 96 px"). At common aspect ratios (4:3 to 21:9) no minimum applies and the geometry above is exact. At odd sizes:
+  - Horizontal: timeline height ≥ 120 px and drawer width ≥ 260 px (the preview gets smaller, it stays 16:9). Preview width ≥ 160 px.
+  - Vertical: drawer and timeline height ≥ 200 px (the preview panel gets shorter; the canvas shows bars). Preview height ≥ 90 px.
+  - At very small viewports a minimum gives way so that all three panels still show. Constants: `Layout.MIN`.
 
 ### 2.3 Preview panel
 
