@@ -195,6 +195,7 @@ if (+version.split('.')[1] >= 3) {
     await p.waitForTimeout(800);
     if (shots) await p.screenshot({ path: `${shots}/v${version}-scrub-${w}x${h}.png` });
     await p.click('[aria-label="Mute V1"]');
+    await p.waitForTimeout(100);
     const muted = await p.evaluate(() => [Store.track('V1').mute, Engine.pools.video.find(x => x.clipId)?.gain.gain.value]);
     if (!muted[0] || muted[1] !== 0) fail(`${w}x${h} mute V1 ${muted}`);
     await p.click('[aria-label="Mute V1"]');
