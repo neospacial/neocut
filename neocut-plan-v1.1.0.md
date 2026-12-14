@@ -834,14 +834,15 @@ Measured in headless Chromium with a software GPU (SwiftShader); a check on a mi
 
 ## 16. Open questions
 
-Effects (§17), asked in v1.3; the plan uses the proposed answer until the user answers:
+None. The effects questions of v1.3 (§17) are closed:
 
-| Question | Proposed |
+| Question | Answer |
 |---|---|
-| Where does an effect work: on the clip's own picture before Transform, or on the clip as placed in the frame? | The clip's own picture (§17.3) |
-| Mosh size: keep a Mosh size setting (the size of the blocks), or always mosh at the project size? | Keep it, default 480 (§17.5) |
-| One time effect per clip, or stack several? | One (§17.1) |
-| Slit Scan line: sliders, or an on-preview handle for this effect? | Sliders (§17.7) |
+| Where does an effect work? | On the clip's own picture, before Transform (§17.3) |
+| Mosh size | Keep a Mosh size setting, default 480 (§17.5) |
+| Effects per clip | One effect module of any kind, also for effects added later (§17.1) |
+| Slit Scan line | Sliders; a Show line overlay switch, off by default (§17.7) |
+| Datamosh and transitions | Datamosh removes the transition at the clip's start; a transition at its end is allowed unless the next clip has Datamosh (§17.3) |
 
 All questions from v1.0.0 are closed:
 
@@ -859,7 +860,7 @@ All questions from v1.0.0 are closed:
 
 ## 17. Effects: Time Map, Slit Scan, Datamosh (planned, v1.4.0 – v1.7.0)
 
-Planned with the user (v1.3). Not built yet. Ported from neofx (Time Map, Slit Scan, their Mosh) and neomosh (the H.264 datamosh codec). Items marked **(open)** wait for an answer in §16.
+Planned with the user (v1.3). Not built yet. Ported from neofx (Time Map, Slit Scan, their Mosh) and neomosh (the H.264 datamosh codec). The questions of §16 are answered (user decisions).
 
 ### 17.1 The three effects (user decisions)
 
@@ -872,12 +873,12 @@ Planned with the user (v1.3). Not built yet. Ported from neofx (Time Map, Slit S
 - Each is an effect module in the Effects panel (§4.2), applied to the selected clip.
 - In neofx, Mosh is only a part of Time Map and Slit Scan. neocut keeps that, and adds Datamosh as a third, standalone effect with the neomosh behaviour.
 - The full scope of neofx is the target: every built-in map, image and video maps, map adjust and animation, the Slit Scan rate types, trail shape, composite, age decay and tint, and the presets.
-- **One time effect per clip (proposed, open):** a clip has at most one of the three. Effects added later that do not change time (for example colour or glitch filters) can stack after it.
+- **One effect per clip (user decision):** a clip has at most one effect module, of any kind, also when more effects are added later. Adding a different effect replaces the current one (one undo step).
 
 ### 17.2 Data model
 
 ```js
-Clip.effects = [ Effect ]      // [] by default; at most one of the three time effects (§17.1)
+Clip.effect = null | Effect   // at most one effect module per clip (§17.1)
 
 Effect = { id, kind: 'timemap' | 'slitscan' | 'datamosh', on: true,
            params: { ... },            // the effect's settings (§17.6–§17.8); numbers can have keys
@@ -886,16 +887,16 @@ Effect = { id, kind: 'timemap' | 'slitscan' | 'datamosh', on: true,
 
 - Effect settings are plain JSON in the project, like every other setting. Nothing is rendered when a setting changes: the preview computes the effect live and the export renders it (the user's goal). The only stored data that is made by a job is the mosh proxy (§17.4) and the Slit Scan history (§17.7), and both are caches that can be made again from the JSON.
 - Keyframes (proposed): the numbers that the shaders or the mosh decoder use each frame can have keys (for example Max delay, map phase, Slit rate, Twist, Refresh, Opacity). The settings that define the mosh proxy (§17.4) and the map or line source cannot: a change to them needs a new proxy or a new history.
-- Old projects load with `effects: []`.
+- Old projects load with `effect: null`.
 
 ### 17.3 Where an effect runs in the pipeline
 
-- **Effect input: the clip's own picture, before Transform** (proposed, open). That is the frame of the clip as its speed and reverse settings give it (the reversed copy for a reversed clip), or the image, text or generator picture. The effect works in the clip's source shape, at the effect size (§17.5).
+- **Effect input: the clip's own picture, before Transform** (user decision). That is the frame of the clip as its speed and reverse settings give it (the reversed copy for a reversed clip), or the image, text or generator picture. The effect works in the clip's source shape, at the effect size (§17.5).
 - After the effect: Transform, crop, Color and Compositing apply as for any clip (§6). So a transform change never needs a new proxy or history, and an effected clip moves, scales and fades like any other.
 - **The clip before** (Fill from previous clip §17.6, the Datamosh reference §17.8): the clip on the same track that ends exactly where this clip starts (within one frame). On V1 this is the clip to the left unless this is the first clip; on V2 a gap means there is no clip before. Its picture is mapped into this clip's source shape through both clips' transforms at the cut, so what lines up on the screen lines up in the effect. Parts of this clip that the clip before does not cover are black.
 - Time is in project frames of the clip as it plays (after speed). Frame k of the effect = the clip's frame at `start + k / fps`.
 - Effects apply to video, image, text and generator clips. Audio is not changed.
-- A V1 transition at the start of a clip with Datamosh is removed when Datamosh is turned on (one undo step), and cannot be added while it is on: the mosh is the transition (proposed).
+- **Datamosh and transitions (user decision):** Datamosh is an effect on the whole clip, not a transition; it can change every frame of the clip. Turning it on removes the V1 transition at the clip's start (in the same undo step), and no transition can be added there while it is on, because the mosh replaces that cut. A transition at the clip's end is allowed, unless the next clip has Datamosh (then that clip's rule removes it). The Transition panel hides **Add at start** for such a clip, and **Add at end** when the next clip has Datamosh.
 
 ### 17.4 Shared modules (one engine, three effects)
 
@@ -916,7 +917,7 @@ Effect = { id, kind: 'timemap' | 'slitscan' | 'datamosh', on: true,
 - Clips with no effect keep the current `<video>` path (§5.2). Nothing changes for them.
 - A clip with an effect uses the decode path of the export (`Codec.DecoderStream`): frames in order, exact frame numbers. The frames go to the GPU frame store at the effect size.
 - **Effect size.** Preview: the short side is the smallest of the preview canvas, the project, and 540 px. Export: the project size. So the preview is real time at a lower quality, as the rest of the preview (§5.4).
-- **Mosh size** (proposed, open): the mosh picture has its own size, as in neofx and neomosh (360, 480, 720, 1080 on the short side; never above the project; default 480). The look of the mosh (the 16 px blocks) depends on it, so preview and export use the same mosh size, and the export scales the mosh picture up. The frame rate and the shape come from the project (user decision).
+- **Mosh size** (user decision: keep the setting): the mosh picture has its own size, as in neofx and neomosh (360, 480, 720, 1080 on the short side; never above the project; default 480). The look of the mosh (the 16 px blocks) depends on it, so preview and export use the same mosh size, and the export scales the mosh picture up. The frame rate and the shape come from the project (user decision).
 - Time Map: GPU, real time once the store holds the frames of the delay (after a seek, the store is filled from up to Max delay frames back).
 - Slit Scan: real time once the analysis pass (§17.7) has run; before that, the trail uses the rows that are ready.
 - Mosh: about 4 ms a frame at 480p on the CPU (neofx, desktop), in a worker. The mosh shows the plain effect until the proxy frames it needs are encoded.
@@ -932,7 +933,8 @@ Effect = { id, kind: 'timemap' | 'slitscan' | 'datamosh', on: true,
 ### 17.7 Slit Scan (from neofx §8)
 
 - Settings as neofx: line x, y, angle, flip; slit width; Time on/off; rate type (Constant, Accelerate, Decelerate, Exponential, Curve), rate, rate at Max age, Max age; sampling; trail shape (twist, drift, spread, wave).
-- **The line** (open): sliders for x, y and angle in the Slit Scan panel, in the clip's picture (0–1), as the plan has no on-preview handles (§16); or an on-preview handle for this effect only, as neofx.
+- **The line** (user decision): sliders for x, y and angle in the Slit Scan panel, in the clip's picture (0–1). No on-preview handle (§16).
+- **Show line** (user decision): a switch in the Slit Scan panel, **off by default**. On: the preview draws the line (and an arrow for the scan direction) over the clip, through the clip's transform, so it shows where the split is. Preview only: it is never exported. It is a view setting of the effect, not an undo step.
 - The **analysis pass** makes the history (one row for each frame, up to 4096) from the clip's frames, plus the frames of the clip before for Fill from previous clip. It runs as a job in the background; the history is a cache (made again when the project is opened).
 - Fill from previous clip: as Time Map (§17.6), for the old part of the trail.
 
@@ -942,7 +944,7 @@ Effect = { id, kind: 'timemap' | 'slitscan' | 'datamosh', on: true,
 - **Frames:** frame 0 of the clip shows the reference (the I-frame of the proxy is not used); frames 1, 2, … apply the clip's P-frames 1, 2, … in order. So the clip's length does not change (neomosh drops that frame instead) (proposed).
 - With the clip's own first frame as the reference, the result is the clean clip at the mosh quality: the mosh shows only when the reference differs from the clip.
 - **Chains:** when the clip before also has Datamosh (or a Time Map or Slit Scan with Mosh), its last frame is itself a moshed picture, and the mosh flows on into this clip, as across several clips in neomosh. The state of a chain is made in order from the first clip of the chain (§17.10).
-- **Settings:** the neomosh settings that are not given by the project: Quality (QP 16–44, default 30), Search range (±8 … ±64, ±32), Motion (Full, Half, Quarter; Quarter), Skip bias (0–100, 50), Heal (Off, Low, High; Low), Denoise (Off, Low, High; Low), Mosh size (§17.5, open), and **Default look**. Size, frame rate and shape come from the project; Mosh preview, Mirror and Theme do not apply.
+- **Settings:** the neomosh settings that are not given by the project: Quality (QP 16–44, default 30), Search range (±8 … ±64, ±32), Motion (Full, Half, Quarter; Quarter), Skip bias (0–100, 50), Heal (Off, Low, High; Low), Denoise (Off, Low, High; Low), Mosh size (§17.5), and **Default look**. Size, frame rate and shape come from the project; Mosh preview, Mirror and Theme do not apply.
 - The output picture is at the mosh size and is scaled up to the effect size (blocky, as neomosh).
 
 ### 17.9 Mosh in Time Map and Slit Scan (from neofx)
@@ -962,7 +964,7 @@ Effect = { id, kind: 'timemap' | 'slitscan' | 'datamosh', on: true,
 
 ### 17.11 Panel and presets
 
-- **Effects panel:** **Add effect** (Time Map, Slit Scan, Datamosh); the effect's settings in groups that open and close (as neofx: Map, Time, Mix, Look, Mosh); a switch to turn it off without losing the settings; Remove. Settings that do not apply are hidden (as neofx).
+- **Effects panel:** **Add effect** (Time Map, Slit Scan, Datamosh; with an effect on the clip, the menu replaces it, §17.1); the effect's settings in groups that open and close (as neofx: Map, Time, Mix, Look, Mosh); a switch to turn it off without losing the settings; Remove. Settings that do not apply are hidden (as neofx).
 - Proxy and analysis jobs show their progress in the panel, with Cancel.
 - **Presets:** the 50 neofx presets (28 Time Map, 14 Slit Scan, 8 Mosh) as JSON, plus Datamosh looks. A preset never changes the encoder look (it never starts a new encode), as neofx.
 - Composite (Replace or Blend over the clip's own picture, the 19 neofx blend modes, opacity, age decay, linear blend, age tint and brightness) is inside the effect. The clip's Compositing panel (§4.2) is still the layer blend.
