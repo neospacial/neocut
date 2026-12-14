@@ -6,6 +6,7 @@
 <meta name="color-scheme" content="dark">
 <meta name="theme-color" content="#0e0e10">
 <title>neocut</title>
+<style id="nc-fonts">/*@FONTS@*/</style>
 <style>
 /* ===== Tokens ===== */
 :root {
@@ -166,6 +167,7 @@ svg { display: block; }
 .tl-plus::after { content: ""; position: absolute; inset: -4px; }  /* 48 px hit area */
 .tl-plus svg { width: 22px; height: 22px; }
 .tl-plus:active { filter: brightness(.9); }
+.tl-plus.tl-text { background: var(--c-panel-3); color: var(--c-text); font: 700 17px/1 var(--font); }
 
 /* Drawer controls */
 .dp-info { display: flex; justify-content: space-between; gap: 8px; margin-bottom: 8px; color: var(--c-text); }
@@ -217,6 +219,14 @@ svg { display: block; }
 .dp-seg { display: flex; gap: 6px; padding: 6px 0; }
 .dp-seg .dp-btn { flex: 1 1 0; min-width: 0; }
 .dp-btn[aria-pressed="true"] { background: var(--c-accent-dim); color: var(--c-accent); }
+.dp-textarea {
+  display: block; width: 100%; min-height: 56px; resize: vertical; margin: 6px 0 2px; padding: 8px;
+  font: var(--fs-m)/1.35 var(--font); color: var(--c-text); background: var(--c-panel-2);
+  border: 1px solid var(--c-line); border-radius: var(--radius-btn); user-select: text; -webkit-user-select: text;
+}
+.dp-textarea:focus { outline: 2px solid var(--c-accent); outline-offset: -1px; }
+.dp-color { width: 44px; height: 32px; padding: 0 2px; border: 1px solid var(--c-line); border-radius: var(--radius-btn); background: var(--c-panel-2); cursor: pointer; }
+.dp-btn:disabled { opacity: .4; cursor: default; }
 .dp-field { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 0; color: var(--c-text); }
 .dp-select {
   min-height: 36px; padding: 0 8px; border-radius: var(--radius-btn); border: 1px solid var(--c-line);
@@ -320,12 +330,14 @@ svg { display: block; }
   </section>
   <section id="timeline" class="panel" aria-label="Timeline">
     <div class="card">
-      <div class="tl-empty">Tap + to add video, images or audio</div>
+      <div class="tl-empty">Tap + to add video, images or audio, T to add text</div>
       <canvas id="tl-canvas"></canvas>
       <div class="tl-heads" id="tl-heads"></div>
       <div class="tl-playhead"></div>
       <button type="button" class="tl-plus" id="tl-plus" aria-label="Add media" title="Add media"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg></button>
+      <button type="button" class="tl-plus tl-text" id="tl-text" aria-label="Add text" title="Add text">T</button>
       <input type="file" id="file-input" accept="video/*,image/*,audio/*" multiple hidden>
+      <input type="file" id="font-input" accept=".ttf,.otf,.woff,.woff2,font/ttf,font/otf,font/woff,font/woff2" hidden>
     </div>
   </section>
   <section id="drawer" class="panel" aria-label="Drawer">
@@ -340,7 +352,7 @@ svg { display: block; }
 
 <script>
 'use strict';
-const APP_VERSION = '0.7.0';
+const APP_VERSION = '0.8.0';
 const MAX_VIDEO_TRACKS = 2;   // §1.1
 const MAX_AUDIO_TRACKS = 4;   // §1.1: start with 2
 
@@ -446,9 +458,15 @@ const Store = (() => {
       ],
       clips: [],
       transitions: [],
+      fonts: [],            // fonts loaded from files: [{ mediaId, family, label }] (§6.6)
       selection: null
     };
   }
+  // Text style of a new text clip (§1.2, §6.6). Sizes are project px.
+  const DEFAULT_TEXT = {
+    content: 'Title', font: 'Montserrat', size: 120, weight: 700, color: '#ffffff', align: 'center',
+    outline: 0, outlineColor: '#000000', shadow: false, box: false, boxColor: '#000000', boxOpacity: 60
+  };
 
   // §4.4 defaults.
   const DEFAULT_PARAMS = {
@@ -471,18 +489,20 @@ const Store = (() => {
   function restore(snap) {
     const sel = api.project.selection;
     api.project = { ...structuredClone(snap), selection: null };
-    if (sel && api.project.clips.some(c => c.id === sel.id)) api.project.selection = sel;
+    const list = sel && (sel.kind === 'transition' ? api.project.transitions : api.project.clips);
+    if (list && list.some(x => x.id === sel.id)) api.project.selection = sel;
   }
 
   const api = {
     project: defaultProject(),
     defaultProject,
     DEFAULT_PARAMS,
+    DEFAULT_TEXT,
     on(fn) { listeners.add(fn); return () => listeners.delete(fn); },
     emit(kind) { for (const fn of listeners) fn(kind); },
 
     nextId(prefix, p = api.project) {
-      const used = new Set(p.clips.map(c => c.id));
+      const used = new Set(p.clips.map(c => c.id).concat((p.transitions || []).map(t => t.id)));
       let id;
       do { id = prefix + (++seq); } while (used.has(id));
       return id;
@@ -510,7 +530,7 @@ const Store = (() => {
     },
 
     makeClip({ type, trackId, mediaId = null, start = 0, inPoint = 0, outPoint = 5 }) {
-      return {
+      const c = {
         id: api.nextId('c'), trackId, type, mediaId,
         start: api.snapTime(start), inPoint, outPoint,
         speed: 1, keepPitch: true, reversed: false, audioDetached: false,
@@ -520,6 +540,8 @@ const Store = (() => {
         keys: {},
         text: null
       };
+      if (type === 'text') { c.text = { ...DEFAULT_TEXT }; c.fit = 'native'; }
+      return c;
     },
     addClip(clip) { api.project.clips.push(clip); api.emit('clips'); return clip; },
 
@@ -559,17 +581,42 @@ const Store = (() => {
     get canUndo() { return past.length > 0; },
     get canRedo() { return future.length > 0; },
 
-    // Selection is not in the undo history.
-    select(id) {
-      const next = id ? { kind: 'clip', id } : null;
+    // Selection is not in the undo history. kind: 'clip' or 'transition'.
+    select(id, kind = 'clip') {
+      const next = id ? { kind, id } : null;
       const cur = api.project.selection;
-      if ((cur && cur.id) === (next && next.id)) return;
+      if ((cur && cur.id) === (next && next.id) && (cur && cur.kind) === (next && next.kind)) return;
       api.project.selection = next;
       api.emit('selection');
     },
     selectedClip() {
       const s = api.project.selection;
       return (s && s.kind === 'clip' && api.project.clips.find(c => c.id === s.id)) || null;
+    },
+    selectedTransition() {
+      const s = api.project.selection;
+      return (s && s.kind === 'transition' && api.project.transitions.find(t => t.id === s.id)) || null;
+    },
+    // Time window of a transition (§6.5): centered on the cut. null if its clips are gone or not adjacent.
+    transitionWindow(tr) {
+      const cs = api.project.clips;
+      const l = cs.find(c => c.id === tr.leftClipId), r = cs.find(c => c.id === tr.rightClipId);
+      if (!l || !r || l.trackId !== 'V1' || r.trackId !== 'V1') return null;
+      const cut = api.clipEnd(l);
+      if (Math.abs(r.start - cut) > 0.5 / api.fps()) return null;
+      return { tr, left: l, right: r, cut, a: cut - tr.duration / 2, b: cut + tr.duration / 2 };
+    },
+    // Active transition at timeline time t: { tr, left, right, p } with progress p in [0, 1).
+    transitionAt(t) {
+      for (const tr of api.project.transitions) {
+        const w = api.transitionWindow(tr);
+        if (w && t >= w.a && t < w.b) return { ...w, p: (t - w.a) / tr.duration };
+      }
+      return null;
+    },
+    // Transition on V1 between clip a (left) and the next clip (right), or null.
+    transitionBetween(leftId, rightId) {
+      return api.project.transitions.find(t => (leftId == null || t.leftClipId === leftId) && (rightId == null || t.rightClipId === rightId)) || null;
     },
 
     // fn(project) runs before every commit (Timeline: remove empty audio tracks).
@@ -778,6 +825,29 @@ const Media = (() => {
     return m;
   }
 
+  // A font file (§6.6, user decision): registered as a FontFace under a unique family name, kept as
+  // media so that it is saved with the project. label: the file name without the extension.
+  async function addFont(file) {
+    const label = (file.name || 'Font').replace(/\.(ttf|otf|woff2?)$/i, '') || 'Font';
+    let id = 'm' + (++seq);
+    while (items.has(id)) id = 'm' + (++seq);
+    const family = 'nc-font-' + id;
+    let face;
+    try {
+      face = new FontFace(family, await file.arrayBuffer());
+      await face.load();
+    } catch (e) { throw new Error(`Cannot open ${file.name}: not a font file`); }
+    document.fonts.add(face);
+    const m = {
+      id, name: file.name || label, type: file.type || 'font/' + ((/\.(\w+)$/.exec(file.name || '') || [])[1] || 'ttf').toLowerCase(),
+      size: file.size, blob: file, url: null, kind: 'font', family, label, face,
+      duration: null, width: 0, height: 0, hasAudio: false, fps: null, codec: null, peaks: null, bitmap: null, decoding: null, derived: {}
+    };
+    items.set(id, m);
+    emit('add', m);
+    return m;
+  }
+
   // Min/max peaks per block, max over channels, as Int8 pairs (§7.1).
   function computePeaks(buf) {
     const chans = [];
@@ -829,8 +899,9 @@ const Media = (() => {
   function remove(id) {
     const m = items.get(id);
     if (!m) return;
-    URL.revokeObjectURL(m.url);
+    if (m.url) URL.revokeObjectURL(m.url);
     if (m.bitmap) m.bitmap.close();
+    if (m.face) document.fonts.delete(m.face);
     items.delete(id);
     emit('remove', m);
   }
@@ -838,7 +909,7 @@ const Media = (() => {
   function emit(kind, m) { for (const fn of listeners) fn(kind, m); }
 
   return {
-    add, remove, clear, kindOf, computePeaks, PEAK_SPP, bitmap, releaseBitmap, IMAGE_MAX,
+    add, addFont, remove, clear, kindOf, computePeaks, PEAK_SPP, bitmap, releaseBitmap, IMAGE_MAX,
     get: id => items.get(id) || null,
     all: () => [...items.values()],
     whenPeaksDone: () => peaksQueue,
@@ -1042,6 +1113,41 @@ void main() {
   vec3 co = s.a * (1.0 - d.a) * cs + s.a * d.a * blendFn(cb, cs) + (1.0 - s.a) * d.a * cb;
   o = vec4(co, s.a + d.a * (1.0 - s.a));
 }`;
+  // Transitions (§6.5): A (outgoing) and B (incoming) are drawn in full into two targets, then mixed.
+  // f is the position in the project frame (0..1, y up). Outside the frame a source is transparent.
+  const TRANSITIONS = [
+    ['crossfade', 'Crossfade'], ['dipBlack', 'Dip to black'], ['dipWhite', 'Dip to white'],
+    ['wipeL', 'Wipe left'], ['wipeR', 'Wipe right'], ['wipeU', 'Wipe up'], ['wipeD', 'Wipe down'],
+    ['pushL', 'Push left'], ['pushR', 'Push right']
+  ];
+  const FS_TRANS = `#version 300 es
+precision highp float;
+uniform sampler2D u_a, u_b;
+uniform int u_type;
+uniform float u_p;
+uniform vec4 u_frame;     // project frame in canvas px: x, y (GL, from the bottom), w, h
+uniform vec2 u_size;
+out vec4 o;
+vec4 at(sampler2D t, vec2 f) {
+  if (f.x < 0.0 || f.x > 1.0 || f.y < 0.0 || f.y > 1.0) return vec4(0.0);
+  return texture(t, (u_frame.xy + f * u_frame.zw) / u_size);
+}
+void main() {
+  vec2 f = (gl_FragCoord.xy - u_frame.xy) / u_frame.zw;
+  float p = u_p;
+  vec4 A = at(u_a, f), B = at(u_b, f);
+  if (u_type == 1 || u_type == 2) {                          // dip to black / white
+    vec4 C = u_type == 1 ? vec4(0.0, 0.0, 0.0, 1.0) : vec4(1.0);
+    o = p < 0.5 ? mix(A, C, p * 2.0) : mix(C, B, p * 2.0 - 1.0);
+  }
+  else if (u_type == 3) o = f.x >= 1.0 - p ? B : A;          // wipe left: the edge moves right to left
+  else if (u_type == 4) o = f.x < p ? B : A;                 // wipe right
+  else if (u_type == 5) o = f.y < p ? B : A;                 // wipe up: the edge moves bottom to top
+  else if (u_type == 6) o = f.y >= 1.0 - p ? B : A;          // wipe down
+  else if (u_type == 7) o = f.x < 1.0 - p ? at(u_a, f + vec2(p, 0.0)) : at(u_b, f - vec2(1.0 - p, 0.0));   // push left
+  else if (u_type == 8) o = f.x >= p ? at(u_a, f - vec2(p, 0.0)) : at(u_b, f + vec2(1.0 - p, 0.0));       // push right
+  else o = mix(A, B, p);                                     // crossfade
+}`;
   const FS_COPY = `#version 300 es
 precision highp float;
 uniform sampler2D u_t;
@@ -1092,6 +1198,92 @@ void main() { o = texture(u_t, gl_FragCoord.xy / u_size); }`;
     return [u0, v0, Math.max(u0 + 0.001, 1 - p.cropR / 100), Math.max(v0 + 0.001, 1 - p.cropB / 100)];
   }
 
+  // ---------- text (§6.6) ----------
+  // Built-in fonts are embedded in the file (@font-face, see the build script). Device fonts: the generic
+  // families. Fonts loaded from files are in project.fonts (Media kind 'font').
+  const BUILTIN_FONTS = ['Montserrat', 'Playfair Display', 'Oswald', 'Nunito', 'Dancing Script', 'Permanent Marker', 'Roboto Mono'];
+  const DEVICE_FONTS = [['system-ui', 'System'], ['sans-serif', 'Sans-serif'], ['serif', 'Serif'], ['monospace', 'Monospace']];
+  const GENERIC = new Set(DEVICE_FONTS.map(f => f[0]));
+  function fontList(project) {
+    return [
+      ...BUILTIN_FONTS.map(f => ({ family: f, label: f, group: 'Built-in' })),
+      ...((project && project.fonts) || []).map(f => ({ family: f.family, label: f.label, group: 'Loaded' })),
+      ...DEVICE_FONTS.map(([family, label]) => ({ family, label, group: 'Device' }))
+    ];
+  }
+  const cssFamily = f => GENERIC.has(f) ? f : '"' + String(f).replace(/["\\]/g, '') + '"';
+  function fontString(t) { return `${Math.round(t.weight)} ${t.size}px ${cssFamily(t.font)}, sans-serif`; }
+
+  // The text of a clip is drawn to a 2D canvas at project px scale, sized to the text block (plus box,
+  // outline and shadow), and kept until the text style changes: { canvas, w, h } (w, h in project px).
+  // The canvas object is the texture source, so a changed style (a new canvas) uploads again.
+  const TEXT_MAX = 8192, TEXT_CACHE = 32;
+  const textCache = new Map();
+  let measureCtx = null;
+  function textLayout(t) {
+    if (!measureCtx) measureCtx = new OffscreenCanvas(1, 1).getContext('2d');
+    measureCtx.font = fontString(t);
+    const lines = String(t.content == null ? '' : t.content).split('\n');
+    const widths = lines.map(l => measureCtx.measureText(l).width);
+    const lh = t.size * 1.2, tw = Math.max(1, ...widths), th = lines.length * lh;
+    const boxPad = t.box ? t.size * 0.25 : 0;
+    const shadow = t.shadow ? t.size * 0.06 : 0;              // blur radius; offset is half of it
+    const pad = Math.ceil(boxPad + Math.max(t.outline || 0, shadow * 2.5) + 2);
+    return { lines, widths, lh, tw, th, boxPad, shadow, pad, w: Math.ceil(tw + 2 * pad), h: Math.ceil(th + 2 * pad) };
+  }
+  function textCanvas(t) {
+    const key = JSON.stringify(t);
+    let e = textCache.get(key);
+    if (e) { textCache.delete(key); textCache.set(key, e); return e; }   // most recent last
+    const font = fontString(t), sample = String(t.content || ' ');
+    // A font that is not loaded yet: draw with the fallback now, again when it is ready.
+    if (document.fonts && !document.fonts.check(font, sample)) {
+      document.fonts.load(font, sample).then(() => {
+        if (textCache.get(key) === e) textCache.delete(key);
+        if (typeof Engine !== 'undefined') Engine.invalidate();
+      }, () => {});
+    }
+    const L = textLayout(t);
+    const k = Math.min(1, TEXT_MAX / Math.max(L.w, L.h));
+    const cv = new OffscreenCanvas(Math.max(1, Math.round(L.w * k)), Math.max(1, Math.round(L.h * k)));
+    const g = cv.getContext('2d');
+    g.scale(k, k);
+    if (t.box) {
+      g.globalAlpha = Math.max(0, Math.min(1, t.boxOpacity / 100));
+      g.fillStyle = t.boxColor;
+      g.beginPath();
+      g.roundRect(L.pad - L.boxPad, L.pad - L.boxPad, L.tw + 2 * L.boxPad, L.th + 2 * L.boxPad, t.size * 0.12);
+      g.fill();
+      g.globalAlpha = 1;
+    }
+    g.font = font;
+    g.textBaseline = 'middle';
+    g.textAlign = t.align === 'left' ? 'left' : t.align === 'right' ? 'right' : 'center';
+    const x = t.align === 'left' ? L.pad : t.align === 'right' ? L.pad + L.tw : L.pad + L.tw / 2;
+    const shadowOn = () => {
+      if (!L.shadow) return;
+      g.shadowColor = 'rgba(0,0,0,0.6)';
+      g.shadowBlur = L.shadow * k;                 // shadow sizes are not scaled by the transform
+      g.shadowOffsetX = 0; g.shadowOffsetY = L.shadow * 0.5 * k;
+    };
+    const shadowOff = () => { g.shadowColor = 'transparent'; g.shadowBlur = 0; g.shadowOffsetY = 0; };
+    const ys = L.lines.map((_, i) => L.pad + (i + 0.5) * L.lh);
+    if (t.outline > 0) {
+      shadowOn();
+      g.lineJoin = 'round'; g.miterLimit = 2;
+      g.lineWidth = t.outline * 2;                 // the stroke is centered on the outline: half is under the fill
+      g.strokeStyle = t.outlineColor;
+      L.lines.forEach((l, i) => g.strokeText(l, x, ys[i]));
+      shadowOff();
+    } else shadowOn();
+    g.fillStyle = t.color;
+    L.lines.forEach((l, i) => g.fillText(l, x, ys[i]));
+    e = { canvas: cv, w: L.w, h: L.h };
+    textCache.set(key, e);
+    while (textCache.size > TEXT_CACHE) textCache.delete(textCache.keys().next().value);
+    return e;
+  }
+
   // ---------- renderer ----------
   function create(canvas, opts = {}) {
     const gl = canvas.getContext('webgl2', {
@@ -1099,7 +1291,7 @@ void main() { o = texture(u_t, gl_FragCoord.xy / u_size); }`;
       preserveDrawingBuffer: !!opts.preserveDrawingBuffer
     });
     if (!gl) return null;
-    let P = null, quad = null, targets = null, texSlots = [];
+    let P = null, quad = null, targets = null, texSlots = new Map();
     let barRGB = opts.bar ? hexToRgb(opts.bar) : null;
 
     function shader(type, src) {
@@ -1132,7 +1324,8 @@ void main() { o = texture(u_t, gl_FragCoord.xy / u_size); }`;
       P = {
         layer: program(VS_LAYER, FS_LAYER, ['u_m', 'u_crop', 'u_flip', 'u_t', 'u_ev', 'u_bri', 'u_con', 'u_sat', 'u_temp', 'u_tint', 'u_hue', 'u_op']),
         blend: program(VS_FULL, FS_BLEND, ['u_dst', 'u_src', 'u_mode', 'u_size']),
-        copy: program(VS_FULL, FS_COPY, ['u_t', 'u_size'])
+        copy: program(VS_FULL, FS_COPY, ['u_t', 'u_size']),
+        trans: program(VS_FULL, FS_TRANS, ['u_a', 'u_b', 'u_type', 'u_p', 'u_frame', 'u_size'])
       };
       quad = gl.createVertexArray();
       gl.bindVertexArray(quad);
@@ -1141,7 +1334,7 @@ void main() { o = texture(u_t, gl_FragCoord.xy / u_size); }`;
       gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([0, 0, 1, 0, 0, 1, 1, 1]), gl.STATIC_DRAW);
       gl.enableVertexAttribArray(0);
       gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
-      targets = null; texSlots = [];
+      targets = null; texSlots = new Map();
     }
     // Accumulators (2) and the temp layer target, at canvas size.
     function ensureTargets(W, H) {
@@ -1155,8 +1348,8 @@ void main() { o = texture(u_t, gl_FragCoord.xy / u_size); }`;
         gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
         return { tex, fb };
       };
-      const list = [make(), make(), make()];
-      targets = { W, H, list, acc: [list[0], list[1]], tmp: list[2] };
+      const list = [make(), make(), make(), make()];
+      targets = { W, H, list, acc: [list[0], list[1]], tmp: list[2], tmp2: list[3] };
     }
     function scissor(r, W, H) {
       const x0 = Math.max(0, Math.floor(r.x)), y0 = Math.max(0, Math.floor(r.y));
@@ -1164,13 +1357,15 @@ void main() { o = texture(u_t, gl_FragCoord.xy / u_size); }`;
       gl.enable(gl.SCISSOR_TEST);
       gl.scissor(x0, H - y1, Math.max(0, x1 - x0), Math.max(0, y1 - y0));
     }
-    function upload(i, L) {
-      if (!texSlots[i]) texSlots[i] = { tex: texture(), src: null };
-      const slot = texSlots[i];
+    // Texture slot per layer key. A still source (image, text canvas) uploads only when it changes.
+    function upload(key, L) {
+      if (!texSlots.has(key)) texSlots.set(key, { tex: texture(), src: null });
+      const slot = texSlots.get(key);
       gl.activeTexture(gl.TEXTURE0);
       gl.bindTexture(gl.TEXTURE_2D, slot.tex);
       if (L.video || slot.src !== L.source) {
-        gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+        // Canvas sources (text) are premultiplied on upload; bitmaps are already, video is opaque.
+        gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, !!L.premul);
         gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, L.source);
         slot.src = L.video ? null : L.source;
       }
@@ -1192,25 +1387,18 @@ void main() { o = texture(u_t, gl_FragCoord.xy / u_size); }`;
       gl.disable(gl.SCISSOR_TEST);
       gl.clearColor(bg[0], bg[1], bg[2], 1);
       gl.clear(gl.COLOR_BUFFER_BIT);
-      layers.forEach((L, i) => {
+      const clearTo = t => {
+        gl.bindFramebuffer(gl.FRAMEBUFFER, t.fb);
+        gl.disable(gl.SCISSOR_TEST);
+        gl.clearColor(0, 0, 0, 0);
+        gl.clear(gl.COLOR_BUFFER_BIT);
+      };
+      // One layer with its transform and color shader into the bound framebuffer.
+      const drawLayer = (L, key) => {
         const p = L.params;
-        // Normal blend: draw straight onto the opaque accumulator with premultiplied source-over
-        // (same result as the blend shader's normal mode, one pass instead of three).
-        // Other modes: layer into the temp target, then blend.
-        const fast = !L.blend || L.blend === 'normal';
-        if (fast) {
-          gl.bindFramebuffer(gl.FRAMEBUFFER, targets.acc[cur].fb);
-          gl.enable(gl.BLEND);
-          gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
-        } else {
-          gl.bindFramebuffer(gl.FRAMEBUFFER, targets.tmp.fb);
-          gl.disable(gl.SCISSOR_TEST);
-          gl.clearColor(0, 0, 0, 0);
-          gl.clear(gl.COLOR_BUFFER_BIT);
-        }
         scissor(frame, W, H);
         gl.useProgram(P.layer.pr);
-        upload(i, L);
+        upload(key, L);
         const u = P.layer.u;
         gl.uniform1i(u.u_t, 0);
         gl.uniformMatrix3fv(u.u_m, false, layerMatrix(L, PW, PH, frame, W, H));
@@ -1225,6 +1413,39 @@ void main() { o = texture(u_t, gl_FragCoord.xy / u_size); }`;
         gl.uniform1f(u.u_hue, p.hue * Math.PI / 180);
         gl.uniform1f(u.u_op, Math.max(0, Math.min(1, p.opacity / 100)));
         gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+      };
+      layers.forEach((L, i) => {
+        // Transition (§6.5): both clips into the two temp targets, mixed onto the accumulator (normal blend).
+        if (L.trans) {
+          clearTo(targets.tmp); drawLayer(L, i);
+          clearTo(targets.tmp2); drawLayer(L.trans.b, i + 'b');
+          gl.bindFramebuffer(gl.FRAMEBUFFER, targets.acc[cur].fb);
+          gl.enable(gl.BLEND);
+          gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+          scissor(frame, W, H);
+          gl.useProgram(P.trans.pr);
+          gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, targets.tmp.tex);
+          gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, targets.tmp2.tex);
+          const u = P.trans.u;
+          gl.uniform1i(u.u_a, 1); gl.uniform1i(u.u_b, 2);
+          gl.uniform1i(u.u_type, Math.max(0, TRANSITIONS.findIndex(x => x[0] === L.trans.type)));
+          gl.uniform1f(u.u_p, Math.max(0, Math.min(1, L.trans.p)));
+          gl.uniform4f(u.u_frame, frame.x, H - frame.y - frame.h, frame.w, frame.h);
+          gl.uniform2f(u.u_size, W, H);
+          gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+          gl.disable(gl.BLEND);
+          return;
+        }
+        // Normal blend: draw straight onto the opaque accumulator with premultiplied source-over
+        // (same result as the blend shader's normal mode, one pass instead of three).
+        // Other modes: layer into the temp target, then blend.
+        const fast = !L.blend || L.blend === 'normal';
+        if (fast) {
+          gl.bindFramebuffer(gl.FRAMEBUFFER, targets.acc[cur].fb);
+          gl.enable(gl.BLEND);
+          gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+        } else clearTo(targets.tmp);
+        drawLayer(L, i);
         if (fast) { gl.disable(gl.BLEND); return; }
         // Blend temp over the accumulator into the other accumulator.
         gl.bindFramebuffer(gl.FRAMEBUFFER, targets.acc[1 - cur].fb);
@@ -1260,7 +1481,8 @@ void main() { o = texture(u_t, gl_FragCoord.xy / u_size); }`;
 
   let preview = null;
   return {
-    BLEND_MODES, create, hexToRgb, fitScale, layerAffine, applyAffine, layerMatrix, cropRect,
+    BLEND_MODES, TRANSITIONS, BUILTIN_FONTS, DEVICE_FONTS, fontList, fontString, textLayout, textCanvas,
+    create, hexToRgb, fitScale, layerAffine, applyAffine, layerMatrix, cropRect,
     init(c) { preview = create(c, { onRestore: () => Engine.invalidate() }); return !!preview; },
     drawFrame(layers, frame) { if (preview) preview.render(layers, frame, Store.project.settings); },
     get gl() { return preview && preview.gl; }
@@ -1512,15 +1734,27 @@ const Engine = (() => {
   }
 
   // Assign pool elements to active (and pre-roll) clips and keep them in sync.
+  // Video clips play past their cut into a transition (§6.5): [start - half before, end + half after].
+  function playRanges() {
+    const r = new Map();
+    for (const tr of Store.project.transitions) {
+      const w = Store.transitionWindow(tr);
+      if (!w) continue;
+      r.set(w.left.id + '>', w.b - w.cut);
+      r.set(w.right.id + '<', w.cut - w.a);
+    }
+    return r;
+  }
   function sync() {
-    const t = time, needed = new Set();
+    const t = time, needed = new Set(), ext = playRanges();
     for (const c of Store.project.clips) {
       if (c.type !== 'video' && c.type !== 'audio') continue;
       const m = Media.get(c.mediaId);
       if (!m) continue;
-      const end = Store.clipEnd(c);
-      const active = t >= c.start && t < end;
-      const soon = playing && !active && c.start > t && c.start - t <= PREROLL;
+      const s0 = c.start - (ext.get(c.id + '<') || 0);
+      const end = Store.clipEnd(c) + (ext.get(c.id + '>') || 0);
+      const active = t >= s0 && t < end;
+      const soon = playing && !active && s0 > t && s0 - t <= PREROLL;
       if (!active && !soon) continue;
       const e = acquire(c.type === 'audio' ? 'audio' : 'video', c, m);
       needed.add(e);
@@ -1540,7 +1774,7 @@ const Engine = (() => {
         }
       } else {
         if (!el.paused) el.pause();
-        seekTo(e, sourceTime(c, c.start, m));
+        seekTo(e, sourceTime(c, s0, m));
       }
     }
     for (const pool of [pools.video, pools.audio]) for (const e of pool) if (e.clipId && !needed.has(e)) release(e);
@@ -1558,6 +1792,7 @@ const Engine = (() => {
   function gainAt(c, t) {
     const track = Store.track(c.trackId);
     if ((track && track.mute) || c.mute || (c.type === 'video' && c.audioDetached)) return 0;
+    if (t < c.start || t >= Store.clipEnd(c)) return 0;          // media past the cut (transitions) is silent
     return Keys.value(c, 'volume', t) / 100 * fadeGain(c, t);
   }
   // While playing, glide to the new value (no zipper noise from per-frame steps). Paused: set it.
@@ -1575,27 +1810,46 @@ const Engine = (() => {
 
   // Visible layers from bottom (V1) to top (V2) at the current time (§6.1).
   // Returns an array of layers, or 'wait' if a video frame is not ready (keep the last frame).
+  // One layer for clip c at time t: a layer, null (nothing to draw) or 'wait'.
+  function layerFor(c, t) {
+    const L = { clip: c, fit: c.fit, blend: c.blend, flipH: c.flipH, flipV: c.flipV, params: params(c, t) };
+    if (c.type === 'text') {
+      if (!c.text) return null;
+      const tx = Gfx.textCanvas(c.text);
+      return Object.assign(L, { source: tx.canvas, sw: tx.w, sh: tx.h, video: false, premul: true });
+    }
+    const m = Media.get(c.mediaId);
+    if (!m) return null;
+    if (c.type === 'image') {
+      const bmp = Media.bitmap(m);
+      if (!bmp) return 'wait';
+      return Object.assign(L, { source: bmp, sw: m.width, sh: m.height, video: false });
+    }
+    if (c.type === 'video') {
+      const e = entryFor(c.id);
+      if (!e || e.el.readyState < 2 || !e.el.videoWidth) return 'wait';
+      return Object.assign(L, { source: e.el, sw: e.el.videoWidth, sh: e.el.videoHeight, video: true });
+    }
+    return null;
+  }
   function layers() {
     const out = [];
     for (const id of ['V1', 'V2']) {
       const track = Store.track(id);
       if (!track || track.hidden) continue;
+      // A transition on V1 (§6.5): the outgoing clip is the layer, the incoming one is mixed in.
+      const tw = id === 'V1' ? Store.transitionAt(time) : null;
+      if (tw) {
+        const A = layerFor(tw.left, time), B = layerFor(tw.right, time);
+        if (A === 'wait' || B === 'wait') return 'wait';
+        if (A && B) { A.trans = { type: tw.tr.type, p: tw.p, b: B }; out.push(A); continue; }
+        if (A || B) { out.push(A || B); continue; }
+      }
       const c = Store.clipAt(id, time);
       if (!c) continue;
-      const m = Media.get(c.mediaId);
-      if (!m) continue;
-      const L = { clip: c, fit: c.fit, blend: c.blend, flipH: c.flipH, flipV: c.flipV, params: params(c, time) };
-      if (c.type === 'image') {
-        const bmp = Media.bitmap(m);
-        if (!bmp) return 'wait';
-        Object.assign(L, { source: bmp, sw: m.width, sh: m.height, video: false });
-      }
-      else if (c.type === 'video') {
-        const e = entryFor(c.id);
-        if (!e || e.el.readyState < 2 || !e.el.videoWidth) return 'wait';
-        Object.assign(L, { source: e.el, sw: e.el.videoWidth, sh: e.el.videoHeight, video: true });
-      } else continue;
-      out.push(L);
+      const L = layerFor(c, time);
+      if (L === 'wait') return 'wait';
+      if (L) out.push(L);
     }
     return out;
   }
@@ -1677,7 +1931,7 @@ const Engine = (() => {
   }
 
   return {
-    init, play, pause, toggle, setTime, step, invalidate, unlock, sourceTime, lastFrameTime, stats, layers, params, gainAt, fadeGain,
+    init, play, pause, toggle, setTime, step, invalidate, unlock, sourceTime, lastFrameTime, stats, layers, params, gainAt, fadeGain, playRanges,
     get audio() { return ctx && { ctx, master }; },
     on(fn) { listeners.add(fn); return () => listeners.delete(fn); },
     get time() { return time; },
@@ -1706,7 +1960,7 @@ const Timeline = (() => {
   const AUTO_EDGE = 48;                // px from the panel edge that starts auto-scroll
   const AUTO_SPEED = 0.6;              // px per ms at the edge
 
-  let card, canvas, g, heads, plus, input, empty;
+  let card, canvas, g, heads, plus, textBtn, input, empty;
   let pxps = 40;                       // px per second
   let viewTime = 0;                    // continuous scroll time; Engine.time is the frame-snapped time
   let interacting = false;
@@ -1881,6 +2135,7 @@ const Timeline = (() => {
       r.start = t;
       shiftKeys(r, t - c.start);
       p.clips.push(r);
+      for (const tr of p.transitions || []) if (tr.leftClipId === c.id) tr.leftClipId = r.id;   // end transition stays at the end
       if (c.trackId === 'V1') packV1(p);
       return r.id;
     }
@@ -1895,6 +2150,7 @@ const Timeline = (() => {
         const list = onTrack(p, 'V1');
         p.clips.push(d);
         list.splice(list.indexOf(c) + 1, 0, d);
+        for (const tr of p.transitions || []) if (tr.leftClipId === c.id) tr.leftClipId = d.id;   // the copy now meets the next clip
         let t = 0;
         for (const x of list) { x.start = t; t = end(x, fps); }
       } else {
@@ -1970,8 +2226,85 @@ const Timeline = (() => {
       return a.id;
     }
 
+    // ----- transitions (§6.5) -----
+    const TR_MAX = 3, TR_DEFAULT = 0.5;
+    // Media beyond the cut, in timeline seconds: after the out-point of the left clip ('after'), before the
+    // in-point of the right clip ('before'). Images and text: unlimited.
+    function handle(c, side) {
+      if (c.type !== 'video') return Infinity;
+      const m = Media.get(c.mediaId);
+      if (!m) return 0;
+      const after = m.duration - c.outPoint, before = c.inPoint;
+      const src = side === 'after' ? (c.reversed ? before : after) : (c.reversed ? after : before);
+      return Math.max(0, src) / c.speed;
+    }
+    // Longest transition at the cut between l and r: 2x the smaller handle, at most each clip length and 3 s,
+    // on a 2-frame grid (half of it is a whole number of frames).
+    function maxTransition(p, l, r) {
+      const fps = fpsOf(p);
+      const lim = Math.min(TR_MAX, 2 * handle(l, 'after'), 2 * handle(r, 'before'), end(l, fps) - l.start, end(r, fps) - r.start);
+      return Math.floor(lim * fps / 2 + EPS) * 2 / fps;
+    }
+    const minTransition = p => 2 / fpsOf(p);
+    const snapDur = (p, d) => Math.round(d * fpsOf(p) / 2) * 2 / fpsOf(p);
+    // Neighbours of a V1 clip: { prev, next }.
+    function neighbours(p, id) {
+      const list = onTrack(p, 'V1'), i = list.findIndex(c => c.id === id);
+      return { prev: i > 0 ? list[i - 1] : null, next: i >= 0 && i < list.length - 1 ? list[i + 1] : null };
+    }
+    // Add a transition at the start or end of a V1 clip. Returns { id, duration, limited } or { error }.
+    function addTransition(p, id, side, type = 'crossfade') {
+      const c = find(p, id);
+      if (!c || c.trackId !== 'V1') return { error: 'Transitions are on V1 only.' };
+      const n = neighbours(p, id);
+      const [l, r] = side === 'start' ? [n.prev, c] : [c, n.next];
+      if (!l || !r) return { error: side === 'start' ? 'There is no clip before this one.' : 'There is no clip after this one.' };
+      if (p.transitions.some(t => t.leftClipId === l.id && t.rightClipId === r.id)) return { error: 'This cut has a transition.' };
+      const max = maxTransition(p, l, r);
+      if (max < minTransition(p) - EPS) return { error: 'Not enough media beyond the cut for a transition.' };
+      const duration = Math.min(TR_DEFAULT, max);
+      const tr = { id: Store.nextId('t', p), trackId: 'V1', leftClipId: l.id, rightClipId: r.id, type, duration };
+      p.transitions.push(tr);
+      return { id: tr.id, duration, limited: duration < TR_DEFAULT - EPS };
+    }
+    // Set a duration, limited to the handles. Returns the applied duration.
+    function setTransitionDuration(p, trId, d) {
+      const tr = p.transitions.find(t => t.id === trId);
+      const l = tr && find(p, tr.leftClipId), r = tr && find(p, tr.rightClipId);
+      if (!l || !r) return null;
+      tr.duration = Math.max(minTransition(p), Math.min(maxTransition(p, l, r), snapDur(p, d)));
+      return tr.duration;
+    }
+    // Before each commit: drop transitions whose clips are gone or no longer meet at a cut on V1,
+    // one per cut, and limit the duration to the handles (a trim can shorten them).
+    function fixTransitions(p) {
+      if (!p.transitions) { p.transitions = []; return; }
+      const fps = fpsOf(p), seen = new Set();
+      p.transitions = p.transitions.filter(tr => {
+        const l = find(p, tr.leftClipId), r = find(p, tr.rightClipId);
+        if (!l || !r || l.trackId !== 'V1' || r.trackId !== 'V1') return false;
+        if (Math.abs(r.start - end(l, fps)) > 0.5 / fps) return false;
+        const k = l.id + '>' + r.id;
+        if (seen.has(k)) return false;
+        seen.add(k);
+        const max = maxTransition(p, l, r);
+        if (max < minTransition(p) - EPS) return false;
+        tr.duration = Math.max(minTransition(p), Math.min(max, tr.duration));
+        return true;
+      });
+      if (p.selection && p.selection.kind === 'transition' && !p.transitions.some(t => t.id === p.selection.id)) p.selection = null;
+    }
+    function removeTransition(p, trId) {
+      const i = p.transitions.findIndex(t => t.id === trId);
+      if (i < 0) return false;
+      p.transitions.splice(i, 1);
+      if (p.selection && p.selection.id === trId) p.selection = null;
+      return true;
+    }
+
     return { dur, end, onTrack, packV1, resolveFree, insertIndex, insertTime, move, trim, split, duplicate, remove, findSnap,
-      addAudioTrack, audioTrackFor, pruneAudioTracks, detachAudio };
+      addAudioTrack, audioTrackFor, pruneAudioTracks, detachAudio,
+      handle, maxTransition, minTransition, neighbours, addTransition, setTransitionDuration, fixTransitions, removeTransition };
   })();
 
   // ---------- geometry ----------
@@ -1984,9 +2317,22 @@ const Timeline = (() => {
 
   function trackAt(c) { return tracks.find(t => c >= t.pos - GAP / 2 && c < t.pos + t.size + GAP / 2) || null; }
   // What is under (m, c): { clip, handle: 'start' | 'end' | null }. Handles only on the selected clip.
+  // Transition bow-tie (§3.9): on V1 at the cut, near the lane edge. Returns { x (main), y (cross), r }.
+  function bowTie(w, v1) {
+    const r = Math.max(5, Math.min(9, v1.size / 3));
+    return { x: mainOf(w.cut), y: v1.pos + Math.min(r + 3, v1.size / 2), r };
+  }
   function hitTest(m, c) {
-    const out = { clip: null, handle: null };
+    const out = { clip: null, handle: null, transition: null };
     if (m < head() || c < ruler()) return out;
+    // Bow-ties first: their small target sits over the trim handles at the cut.
+    const v1 = tracks.find(t => t.id === 'V1');
+    if (v1) for (const tr of Store.project.transitions) {
+      const w = Store.transitionWindow(tr);
+      if (!w) continue;
+      const b = bowTie(w, v1);
+      if (Math.abs(m - b.x) <= Math.max(16, b.r + 6) && Math.abs(c - b.y) <= Math.max(14, b.r + 5)) { out.transition = tr; return out; }
+    }
     const sel = Store.selectedClip();
     if (sel) {
       const tr = tracks.find(t => t.id === sel.trackId);
@@ -2040,7 +2386,7 @@ const Timeline = (() => {
     colors = {
       video: v('--c-clip-video'), image: v('--c-clip-image'), audio: v('--c-clip-audio'), text: v('--c-clip-text'),
       lane: v('--c-lane'), out: v('--c-lane-out'), ruler: v('--c-panel-2'), tick: v('--c-text-dim'),
-      line: v('--c-line'), wave: v('--c-wave'), accent: v('--c-accent'), danger: v('--c-danger')
+      line: v('--c-line'), wave: v('--c-wave'), accent: v('--c-accent'), accentDim: v('--c-accent-dim'), danger: v('--c-danger')
     };
   }
 
@@ -2277,6 +2623,33 @@ const Timeline = (() => {
     g.stroke();
   }
 
+  // Transitions (§3.9): the transition range as a light band on V1, a bow-tie over the cut.
+  function drawTransitions(v1) {
+    const selTr = Store.selectedTransition();
+    for (const tr of Store.project.transitions) {
+      const w = Store.transitionWindow(tr);
+      if (!w) continue;
+      const a = mainOf(w.a), b = mainOf(w.b);
+      if (b < 0 || a > dims.main) continue;
+      const on = selTr && selTr.id === tr.id;
+      g.fillStyle = on ? colors.accentDim : 'rgba(255,255,255,.16)';
+      g.fillRect(...R(a, v1.pos + 1, Math.max(1, b - a), v1.size - 2));
+      if (on) {
+        g.strokeStyle = colors.accent; g.lineWidth = 2;
+        roundRect(...R(a + 1, v1.pos + 1, Math.max(1, b - a - 2), v1.size - 2), 4); g.stroke();
+      }
+      const t = bowTie(w, v1), r = t.r;
+      const [x, y] = dims.horiz ? [t.x, t.y] : [t.y, t.x];
+      g.beginPath();                               // two triangles meeting at the cut
+      if (dims.horiz) { g.moveTo(x - r, y - r * 0.7); g.lineTo(x, y); g.lineTo(x - r, y + r * 0.7); g.closePath();
+        g.moveTo(x + r, y - r * 0.7); g.lineTo(x, y); g.lineTo(x + r, y + r * 0.7); g.closePath(); }
+      else { g.moveTo(x - r * 0.7, y - r); g.lineTo(x, y); g.lineTo(x + r * 0.7, y - r); g.closePath();
+        g.moveTo(x - r * 0.7, y + r); g.lineTo(x, y); g.lineTo(x + r * 0.7, y + r); g.closePath(); }
+      g.fillStyle = on ? colors.accent : '#fff'; g.fill();
+      g.lineWidth = 1; g.strokeStyle = 'rgba(0,0,0,.6)'; g.stroke();
+    }
+  }
+
   // Selected clip: 2 px accent outline and trim handles (§3.7).
   function drawSelection(c, tr) {
     const a = mainOf(c.start), b = mainOf(Store.clipEnd(c));
@@ -2377,6 +2750,7 @@ const Timeline = (() => {
       if (mv && c.id === mv.clipId) { g.globalAlpha = 0.35; drawClip(c, byId[c.trackId]); g.globalAlpha = 1; continue; }
       drawClip(c, byId[c.trackId]);
     }
+    if (byId.V1) drawTransitions(byId.V1);
     const sel = Store.selectedClip();
     if (sel && byId[sel.trackId] && !mv) drawSelection(sel, byId[sel.trackId]);
     if (mv && mv.target) drawGhost(mv, byId);
@@ -2433,19 +2807,20 @@ const Timeline = (() => {
     heads.replaceChildren(frag);
   }
 
-  // + button directly after the last clip on V1 (§3.5).
+  // + button directly after the last clip on V1 (§3.5), the T (add text) button after it.
   function placePlus() {
     const v1 = tracks.find(t => t.id === 'V1');
-    if (!v1) { plus.hidden = true; return; }
-    const size = Math.min(40, v1.size), m = mainOf(Store.trackEnd('V1')) + GAP + 2;
-    const visible = m >= head() && m + size <= dims.main;
-    plus.hidden = !visible;
-    if (!visible) return;
-    const [x, y, w, h] = R(m, v1.pos + (v1.size - size) / 2, size, size);
-    // It moves every frame while playing: position with a transform (no layout), size only when it changes.
-    const sz = w + 'px';
-    if (plus.style.width !== sz) Object.assign(plus.style, { left: '0px', top: '0px', width: sz, height: h + 'px' });
-    plus.style.transform = `translate(${x}px, ${y}px)`;
+    const size = v1 ? Math.min(40, v1.size) : 0, m0 = v1 ? mainOf(Store.trackEnd('V1')) + GAP + 2 : 0;
+    [[plus, m0], [textBtn, m0 + size + 8]].forEach(([el, m]) => {
+      const visible = !!v1 && m >= head() && m + size <= dims.main;
+      el.hidden = !visible;
+      if (!visible) return;
+      const [x, y, w, h] = R(m, v1.pos + (v1.size - size) / 2, size, size);
+      // It moves every frame while playing: position with a transform (no layout), size only when it changes.
+      const sz = w + 'px';
+      if (el.style.width !== sz) Object.assign(el.style, { left: '0px', top: '0px', width: sz, height: h + 'px' });
+      el.style.transform = `translate(${x}px, ${y}px)`;
+    });
   }
 
   // ---------- scroll, inertia, zoom (§3.3, §3.4) ----------
@@ -2588,7 +2963,10 @@ const Timeline = (() => {
     card.addEventListener('pointercancel', up);
 
     // Tap: select the clip, or clear the selection (§3.7).
-    function tap(hit) { Store.select(hit && hit.clip ? hit.clip.id : null); }
+    function tap(hit) {
+      if (hit && hit.transition) Store.select(hit.transition.id, 'transition');
+      else Store.select(hit && hit.clip ? hit.clip.id : null);
+    }
 
     // ----- move -----
     function beginMove(clip, m0, m, c) {
@@ -2740,17 +3118,35 @@ const Timeline = (() => {
     invalidate();
   }
 
+  // Add a text clip (§1.2): 5 s at the playhead on V2 (the nearest free place), selected, Text panel open.
+  function addText() {
+    if (Engine.playing) Engine.pause();
+    const fps = Store.fps(), p = Store.project;
+    const r = Ops.resolveFree(Ops.onTrack(p, 'V2'), Engine.time, 5, fps, Infinity);
+    const clip = Store.makeClip({ type: 'text', trackId: 'V2', start: r.start, inPoint: 0, outPoint: 5 });
+    p.clips.push(clip);
+    p.selection = { kind: 'clip', id: clip.id };
+    Store.commit('Add text');
+    if (Math.abs(r.start - Engine.time) > 1e-6) Engine.setTime(r.start);
+    Drawer.setOpen('text', true);
+    invalidate();
+    return clip.id;
+  }
+
   function init() {
     card = document.querySelector('#timeline .card');
     canvas = document.getElementById('tl-canvas');
     g = canvas.getContext('2d');
     heads = document.getElementById('tl-heads');
     plus = document.getElementById('tl-plus');
+    textBtn = document.getElementById('tl-text');
+    textBtn.addEventListener('click', () => addText());
     input = document.getElementById('file-input');
     empty = card.querySelector('.tl-empty');
     plus.addEventListener('click', () => { Engine.unlock(); input.value = ''; input.click(); });
     input.addEventListener('change', () => { const f = [...input.files]; if (f.length) importFiles(f); });
-    Store.setNormalize(Ops.pruneAudioTracks);     // empty audio tracks go away at each commit
+    // At each commit: empty audio tracks go away, transitions follow their cuts.
+    Store.setNormalize(p => { Ops.pruneAudioTracks(p); Ops.fixTransitions(p); });
     Store.on(invalidate);
     Media.on((kind, m) => { if (kind === 'remove') Thumbs.drop(m.id); invalidate(); });
     Engine.on(({ time }) => { if (!interacting) viewTime = time; invalidate(); });
@@ -2771,11 +3167,29 @@ const Timeline = (() => {
     Store.commit(label);
     return true;
   }
+  // Delete with a transition selected removes the transition.
+  function removeSelected(ripple) {
+    const tr = Store.selectedTransition();
+    if (tr) { Ops.removeTransition(Store.project, tr.id); Store.commit('Delete transition'); return true; }
+    return act(ripple ? 'Ripple delete' : 'Delete', (p, c) => Ops.remove(p, c.id, ripple));
+  }
+  // Transitions from the Transition panel (§6.5). side: 'start' | 'end' of the selected V1 clip.
+  function addTransition(side) {
+    const c = Store.selectedClip();
+    if (!c) return { error: 'Select a clip.' };
+    if (Engine.playing) Engine.pause();
+    const r = Ops.addTransition(Store.project, c.id, side);
+    if (r.error) return r;
+    Store.project.selection = { kind: 'transition', id: r.id };
+    Store.commit('Add transition');
+    return r;
+  }
   const actions = {
+    addText, addTransition,
     split: () => act('Split', (p, c) => Ops.split(p, c.id, Engine.time)),
     duplicate: () => act('Duplicate', (p, c) => { const id = Ops.duplicate(p, c.id); if (id) p.selection = { kind: 'clip', id }; return id; }),
-    remove: () => act('Delete', (p, c) => Ops.remove(p, c.id, false)),
-    rippleRemove: () => act('Ripple delete', (p, c) => Ops.remove(p, c.id, true)),
+    remove: () => removeSelected(false),
+    rippleRemove: () => removeSelected(true),
     detachAudio: () => act('Detach audio', (p, c) => {
       const id = Ops.detachAudio(p, c.id);
       if (id) p.selection = { kind: 'clip', id };
@@ -2837,18 +3251,19 @@ const Drawer = (() => {
     { id: 'compositing', title: 'Compositing', needsClip: true, appliesTo: ['video', 'image', 'text'] },
     { id: 'color', title: 'Color', needsClip: true, appliesTo: ['video', 'image'] },
     { id: 'audio', title: 'Audio', needsClip: true, appliesTo: ['video', 'audio'] },
-    { id: 'transition', title: 'Transition', needsClip: false, appliesTo: ['transition'] },
+    { id: 'transition', title: 'Transition', needsClip: false, appliesTo: ['transition'] },   // and V1 clips (§6.5)
     { id: 'project', title: 'Project', needsClip: false, appliesTo: 'always' },
     { id: 'file', title: 'File', needsClip: false, appliesTo: 'always' }
   ];
 
   // Which panels are visible for a selection kind (null = nothing selected).
   // With no selection, the Clip panel stays visible with "Select a clip"; other clip-only panels hide.
-  function visiblePanels(kind, detached = false) {
+  function visiblePanels(kind, detached = false, onV1 = false) {
     return PANELS.filter(p => {
       if (p.appliesTo === 'always') return true;
       if (kind == null) return p.id === 'clip';
       if (p.id === 'audio' && kind === 'video' && detached) return false;   // §4.2: video unless detached
+      if (p.id === 'transition' && onV1 && kind !== 'audio') return true;    // add at start / end (§6.5)
       return p.appliesTo.includes(kind);
     }).map(p => p.id);
   }
@@ -2962,13 +3377,13 @@ const Drawer = (() => {
     e.body.inert = !open;
   }
 
-  function setSelection(kind, detached = false) {
+  function setSelection(kind, detached = false, onV1 = false) {
     selectionKind = kind;
-    const vis = new Set(visiblePanels(kind, detached));
+    const vis = new Set(visiblePanels(kind, detached, onV1));
     for (const p of PANELS) {
       const e = els[p.id];
       e.sec.hidden = !vis.has(p.id);
-      if (kind != null && (p.id === 'clip' || p.id in builders)) continue;    // built by renderClipPanel / renderParamPanels
+      if (kind != null && (p.id === 'clip' || p.id === 'transition' || p.id in builders)) continue;    // built by the render functions
       e.inner.textContent = (p.needsClip && kind == null) ? 'Select a clip' : 'No controls yet.';
     }
   }
@@ -2981,12 +3396,13 @@ const Drawer = (() => {
   let clipPanelFor = null;
   function renderClipPanel(c) {
     const inner = els.clip.inner;
-    const key = c.id + '|' + c.start + '|' + c.inPoint + '|' + c.outPoint + '|' + c.trackId + '|' + c.audioDetached;
+    const key = c.id + '|' + c.start + '|' + c.inPoint + '|' + c.outPoint + '|' + c.trackId + '|' + c.audioDetached + '|' + (c.text ? c.text.content : '');
     if (clipPanelFor === key) return;
     clipPanelFor = key;
     const m = Media.get(c.mediaId), fps = Store.fps();
     const info = document.createElement('div'); info.className = 'dp-info';
-    const name = document.createElement('span'); name.textContent = m ? m.name : c.type;
+    const name = document.createElement('span');
+    name.textContent = m ? m.name : c.type === 'text' && c.text ? (c.text.content.split('\n')[0] || 'Text') : c.type;
     const meta = document.createElement('span');
     meta.textContent = `${c.trackId} · ${formatTimecode(Store.clipEnd(c) - c.start, fps)}`;
     info.append(name, meta);
@@ -3034,10 +3450,30 @@ const Drawer = (() => {
     fadeIn: { label: 'Fade in', field: true, min: 0, max: (s, c) => clipLen(c), unit: ' s', dec: 2, clamp: (c, v) => Math.min(v, clipLen(c) - c.fadeOut) },
     fadeOut: { label: 'Fade out', field: true, min: 0, max: (s, c) => clipLen(c), unit: ' s', dec: 2, clamp: (c, v) => Math.min(v, clipLen(c) - c.fadeIn) }
   };
+  // Text style (§4.2 Text panel): clip.text fields, not keyframeable.
+  const textDef = (label, key, o) => ({ label, field: true, get: c => c.text[key], put: (c, v) => { c.text[key] = v; }, reset: () => Store.DEFAULT_TEXT[key], ...o });
+  Object.assign(PARAM_DEFS, {
+    textSize: textDef('Size', 'size', { min: 8, max: 1000, unit: ' px', dec: 0, curve: 'log' }),
+    textWeight: textDef('Weight', 'weight', { min: 100, max: 900, unit: '', dec: 0, put: (c, v) => { c.text.weight = Math.round(v / 100) * 100; } }),
+    textOutline: textDef('Outline', 'outline', { min: 0, max: 40, unit: ' px', dec: 0 }),
+    textBoxOpacity: textDef('Box opacity', 'boxOpacity', { min: 0, max: 100, unit: '%', dec: 0 }),
+    // Transition duration (§6.5): 2 frames to 3 s, limited to the media beyond the cut.
+    trDuration: {
+      label: 'Duration', field: true, target: 'transition', unit: ' s', dec: 2, noClamp: true,
+      min: () => 2 / Store.fps(),
+      max: (s, t) => { const p = Store.project, l = t && p.clips.find(c => c.id === t.leftClipId), r = t && p.clips.find(c => c.id === t.rightClipId); return l && r ? Timeline.ops.maxTransition(p, l, r) : 3; },
+      get: t => t.duration, reset: () => 0.5,
+      put: (t, v) => {
+        const d = Timeline.ops.setTransitionDuration(Store.project, t.id, v);
+        if (d != null && v > d + 1e-6 && d < 3 - 1e-6) Env.notice(`Transition limited to ${d.toFixed(2)} s: not enough media beyond the cut.`);
+      }
+    }
+  });
   const clipLen = c => c ? Math.max(0, Store.clipEnd(c) - c.start) : 1;
   const SLIDER_STEPS = 1000;
+  const targetOf = def => def.target === 'transition' ? Store.selectedTransition() : Store.selectedClip();
   function range(def) {
-    const s = Store.project.settings, c = Store.selectedClip(), f = v => typeof v === 'function' ? v(s, c) : v;
+    const s = Store.project.settings, c = targetOf(def), f = v => typeof v === 'function' ? v(s, c) : v;
     const lo = f(def.min), hi = f(def.max);
     return [lo, Math.max(hi, lo + 1e-9)];
   }
@@ -3057,8 +3493,8 @@ const Drawer = (() => {
   function fmt(def, v) { return v.toFixed(def.dec) + def.unit; }
 
   // Change the selected clip. commit = one undo step.
-  function edit(fn, label, commit = true) {
-    const c = Store.selectedClip();
+  function edit(fn, label, commit = true, target = 'clip') {
+    const c = target === 'transition' ? Store.selectedTransition() : Store.selectedClip();
     if (!c) return;
     fn(c);
     Store.emit('param');
@@ -3102,19 +3538,22 @@ const Drawer = (() => {
     const lt = c => Keys.localAt(c, Engine.time, fps());
     const field = !!def.field;
     if (field) keys.hidden = true;      // not keyframeable
+    const resetValue = () => def.reset ? def.reset() : field ? 0 : Store.DEFAULT_PARAMS[param];
     const current = () => {
-      const c = Store.selectedClip();
-      if (!c) return field ? 0 : Store.DEFAULT_PARAMS[param];
+      const c = targetOf(def);
+      if (!c) return resetValue();
+      if (def.get) return def.get(c);
       if (field) return c[param];
       return Keys.has(c, param) ? Keys.value(c, param, c.start + lt(c)) : c.params[param];
     };
     const show = v => { const t = fmt(def, v); if (val.textContent !== t) val.textContent = t; };
     const set = (v, commit) => edit(c => {
-      v = clampDef(def, v);
+      if (!def.noClamp) v = clampDef(def, v);
+      if (def.put) { def.put(c, roundTo(v, def.dec)); return; }
       if (field) { c[param] = roundTo(Math.max(0, def.clamp ? def.clamp(c, v) : v), def.dec); return; }
       if (Keys.has(c, param)) Keys.set(c, param, lt(c), v, fps());   // auto-key (§4.3)
       else c.params[param] = v;
-    }, def.label, commit);
+    }, def.label, commit, def.target);
 
     input.addEventListener('input', () => { const v = fromPos(def, +input.value); set(v, false); show(v); });
     input.addEventListener('change', () => Store.commit(def.label));     // one undo step per drag (§1.3)
@@ -3161,7 +3600,7 @@ const Drawer = (() => {
     let lastTap = 0;
     label.addEventListener('pointerup', () => {
       const now = performance.now();
-      if (now - lastTap < 350) { set(field ? 0 : Store.DEFAULT_PARAMS[param], true); update(); lastTap = 0; }
+      if (now - lastTap < 350) { set(resetValue(), true); update(); lastTap = 0; }
       else lastTap = now;
     });
 
@@ -3172,8 +3611,8 @@ const Drawer = (() => {
       if (document.activeElement !== input && input.value !== pos) input.value = pos;
       if (val.isConnected) show(v);
       // Keyframe buttons. Written only when their state changes (this runs every frame while playing).
-      const c = Store.selectedClip();
       if (field) return;
+      const c = Store.selectedClip();
       const animated = !!c && Keys.has(c, param);
       const on = animated && Keys.indexAt(c, param, lt(c), fps()) >= 0;
       const hasPrev = animated && !!Keys.prev(c, param, lt(c), fps());
@@ -3208,7 +3647,82 @@ const Drawer = (() => {
   // Panel bodies for a selected clip. Each returns { els, update }.
   const TRANSFORM_PARAMS = ['scale', 'x', 'y', 'rotation', 'cropL', 'cropR', 'cropT', 'cropB'];
   const COLOR_PARAMS = ['exposure', 'brightness', 'contrast', 'saturation', 'temperature', 'tint', 'hue'];
+  // A color input on a clip.text field: live while it changes, one undo step when it is set.
+  function colorField(label, key) {
+    const wrap = document.createElement('label'); wrap.className = 'dp-field';
+    const t = document.createElement('span'); t.textContent = label;
+    const inp = document.createElement('input'); inp.type = 'color'; inp.className = 'dp-color';
+    inp.setAttribute('aria-label', label);
+    inp.addEventListener('input', () => edit(c => { c.text[key] = inp.value; }, label, false));
+    inp.addEventListener('change', () => Store.commit(label));
+    wrap.append(t, inp);
+    return { el: wrap, update: c => { if (c && document.activeElement !== inp && inp.value !== c.text[key]) inp.value = c.text[key]; } };
+  }
+  // Load a font file for the selected text clip (§6.6). It is saved with the project.
+  async function loadFont(file) {
+    let m;
+    try { m = await Media.addFont(file); } catch (e) { Env.notice(e.message); return; }
+    const p = Store.project, c = Store.selectedClip();
+    p.fonts.push({ mediaId: m.id, family: m.family, label: m.label });
+    if (c && c.type === 'text') c.text.font = m.family;
+    Store.commit('Load font');
+  }
   const builders = {
+    text() {
+      const ta = document.createElement('textarea'); ta.className = 'dp-textarea'; ta.rows = 2;
+      ta.setAttribute('aria-label', 'Text'); ta.spellcheck = false;
+      ta.addEventListener('input', () => edit(c => { c.text.content = ta.value; }, 'Text', false));
+      ta.addEventListener('change', () => Store.commit('Edit text'));
+      const fontRow = document.createElement('div'); fontRow.className = 'dp-field';
+      const ft = document.createElement('span'); ft.textContent = 'Font';
+      const sel = document.createElement('select'); sel.className = 'dp-select'; sel.setAttribute('aria-label', 'Font');
+      sel.onchange = () => edit(c => { c.text.font = sel.value; }, 'Font');
+      fontRow.append(ft, sel);
+      const load = buttonRow([['Load font…', () => { const i = document.getElementById('font-input'); i.value = ''; i.click(); }]]);
+      let fontsKey = '';
+      const fillFonts = c => {
+        const list = Gfx.fontList(Store.project);
+        if (!list.some(f => f.family === c.text.font)) list.push({ family: c.text.font, label: c.text.font, group: 'Device' });
+        const key = JSON.stringify(list);
+        if (key === fontsKey) return;
+        fontsKey = key;
+        const groups = new Map();
+        for (const f of list) {
+          if (!groups.has(f.group)) { const g = document.createElement('optgroup'); g.label = f.group; groups.set(f.group, g); }
+          const o = document.createElement('option'); o.value = f.family; o.textContent = f.label;
+          if (f.group !== 'Device') o.style.fontFamily = `"${f.family}"`;
+          groups.get(f.group).appendChild(o);
+        }
+        sel.replaceChildren(...groups.values());
+      };
+      const sl = ['textSize', 'textWeight'].map(slider);
+      const color = colorField('Color', 'color');
+      const align = buttonRow([
+        ['Left', () => edit(c => { c.text.align = 'left'; }, 'Align left'), 'text.align:left'],
+        ['Center', () => edit(c => { c.text.align = 'center'; }, 'Align center'), 'text.align:center'],
+        ['Right', () => edit(c => { c.text.align = 'right'; }, 'Align right'), 'text.align:right']
+      ]);
+      const outline = slider('textOutline'), outlineColor = colorField('Outline color', 'outlineColor');
+      const toggles = buttonRow([
+        ['Shadow', () => edit(c => { c.text.shadow = !c.text.shadow; }, 'Shadow'), 'text.shadow'],
+        ['Background box', () => edit(c => { c.text.box = !c.text.box; }, 'Background box'), 'text.box']
+      ]);
+      const boxColor = colorField('Box color', 'boxColor'), boxOp = slider('textBoxOpacity');
+      const els = [ta, fontRow, load, ...sl.map(s => s.el), color.el, align, outline.el, outlineColor.el, toggles, boxColor.el, boxOp.el];
+      return {
+        els,
+        update: () => {
+          const c = Store.selectedClip();
+          if (!c || !c.text) return;
+          if (document.activeElement !== ta && ta.value !== c.text.content) ta.value = c.text.content;
+          fillFonts(c);
+          if (sel.value !== c.text.font) sel.value = c.text.font;
+          sl.forEach(s => s.update()); outline.update(); boxOp.update();
+          [color, outlineColor, boxColor].forEach(x => x.update(c));
+          pressState([align, toggles]);
+        }
+      };
+    },
     transform() {
       const fit = buttonRow([
         ['Fit', () => edit(c => { c.fit = 'fit'; }, 'Fit'), 'fit:fit'],
@@ -3260,12 +3774,13 @@ const Drawer = (() => {
     if (!c) return;
     for (const r of rows) for (const b of r.querySelectorAll('[data-pressed]')) {
       const [f, v] = b.dataset.pressed.split(':');
-      b.setAttribute('aria-pressed', String(v === undefined ? !!c[f] : c[f] === v));
+      const x = f.split('.').reduce((o, k) => o == null ? o : o[k], c);
+      b.setAttribute('aria-pressed', String(v === undefined ? !!x : x === v));
     }
   }
   const built = {};     // panel id -> { clipId, update }
   // Slider values and keyframe buttons follow the playhead (each new frame).
-  function updateParamsAt() { for (const b of Object.values(built)) b.update(); }
+  function updateParamsAt() { for (const b of Object.values(built)) b.update(); if (trPanel) trPanel.update(); }
   function renderParamPanels(c) {
     for (const id of Object.keys(builders)) {
       const e = els[id];
@@ -3279,11 +3794,48 @@ const Drawer = (() => {
     }
   }
 
+  // Transition panel (§4.2, §6.5). A selected transition: type, duration, delete.
+  // A selected V1 clip: add a transition at its start or end (or select the one that is there).
+  let trPanel = null;          // { key, update }
+  function renderTransitionPanel(c, tr) {
+    const inner = els.transition.inner, p = Store.project;
+    const nb = c ? Timeline.ops.neighbours(p, c.id) : null;
+    const key = tr ? 't:' + tr.id : c ? `c:${c.id}:${nb.prev && nb.prev.id}:${nb.next && nb.next.id}:` +
+      p.transitions.filter(t => t.leftClipId === c.id || t.rightClipId === c.id).map(t => t.id + t.leftClipId).join(',') : '';
+    if (trPanel && trPanel.key === key) { trPanel.update(); return; }
+    if (tr) {
+      const wrap = document.createElement('label'); wrap.className = 'dp-field';
+      const t = document.createElement('span'); t.textContent = 'Type';
+      const sel = document.createElement('select'); sel.className = 'dp-select'; sel.setAttribute('aria-label', 'Transition type');
+      for (const [id, label] of Gfx.TRANSITIONS) { const o = document.createElement('option'); o.value = id; o.textContent = label; sel.appendChild(o); }
+      sel.onchange = () => edit(x => { x.type = sel.value; }, 'Transition type', true, 'transition');
+      wrap.append(t, sel);
+      const dur = slider('trDuration');
+      const del = buttonRow([['Delete transition', () => Timeline.actions.remove()]]);
+      inner.replaceChildren(wrap, dur.el, del);
+      trPanel = { key, update: () => { const x = Store.selectedTransition(); if (x) sel.value = x.type; dur.update(); } };
+    } else if (c) {
+      const row = side => {
+        const at = p.transitions.find(t => side === 'start' ? t.rightClipId === c.id : t.leftClipId === c.id);
+        const has = side === 'start' ? nb.prev : nb.next;
+        const word = side === 'start' ? 'start' : 'end';
+        if (at) return [`Edit ${word} transition`, () => Store.select(at.id, 'transition')];
+        return [`Add at ${word}`, () => { const r = Timeline.actions.addTransition(side); if (r.error) Env.notice(r.error);
+          else if (r.limited) Env.notice(`Transition limited to ${r.duration.toFixed(2)} s: not enough media beyond the cut.`); }, null, !has];
+      };
+      const items = [row('start'), row('end')], r = buttonRow(items);
+      [...r.children].forEach((b, i) => { if (items[i][3]) { b.disabled = true; b.title = i ? 'No clip after this one' : 'No clip before this one'; } });
+      inner.replaceChildren(r);
+      trPanel = { key, update: () => {} };
+    }
+  }
+
   function refresh() {
-    const c = Store.selectedClip();
-    setSelection(c ? c.type : null, !!(c && c.audioDetached));
+    const c = Store.selectedClip(), tr = Store.selectedTransition();
+    setSelection(tr ? 'transition' : c ? c.type : null, !!(c && c.audioDetached), !!(c && c.trackId === 'V1'));
     if (c) { renderClipPanel(c); renderParamPanels(c); }
     else { clipPanelFor = null; for (const k of Object.keys(built)) delete built[k]; }
+    if (!els.transition.sec.hidden && (c || tr)) renderTransitionPanel(c, tr); else trPanel = null;
     for (const [b, on] of [[els.undo, Store.canUndo], [els.redo, Store.canRedo]]) {
       b.disabled = !on;
       b.setAttribute('aria-disabled', String(!on));
@@ -3293,6 +3845,8 @@ const Drawer = (() => {
   function init() {
     buildTransport();
     buildPanels();
+    const fi = document.getElementById('font-input');
+    fi.addEventListener('change', () => { if (fi.files[0]) loadFont(fi.files[0]); });
     Store.on(refresh);
     refresh();
   }
@@ -3892,8 +4446,167 @@ const Tests = (() => {
         near(x0, 32 + 10 + 16, 1e-9, 'top-left goes to the right'); near(y0, 18 - 32, 1e-9);
         near(x1, 32 + 10 - 16, 1e-9); near(y1, 18 + 32, 1e-9);
       });
+      // ---- v0.8.0: transitions and text in the compositor ----
+      const green = await solid('#00ff00');
+      const blue = await solid('#0000ff');
+      test('Gfx: transitions (§6.5)', () => {
+        const at = (type, p, x, a = red, b = blue) => { const A = L(a); A.trans = { type, p, b: L(b) }; return rgb([A], x, 18); };
+        close(at('crossfade', 0.5, 32), [128, 0, 128], 2, 'crossfade half');
+        close(at('crossfade', 0, 32), [255, 0, 0], 1, 'crossfade start');
+        close(at('dipBlack', 0.5, 32), [0, 0, 0], 1, 'dip to black middle');
+        close(at('dipWhite', 0.25, 32), [255, 128, 128], 2, 'dip to white, half way to white');
+        close(at('dipBlack', 0.75, 32), [0, 0, 128], 2, 'dip to black, half way to blue');
+        close(at('wipeR', 0.25, 8), [0, 0, 255], 1, 'wipe right: left part is B'); close(at('wipeR', 0.25, 56), [255, 0, 0], 1, 'wipe right: A');
+        close(at('wipeL', 0.25, 56), [0, 0, 255], 1, 'wipe left: right part is B'); close(at('wipeL', 0.25, 8), [255, 0, 0], 1, 'wipe left: A');
+        { const A = L(red); A.trans = { type: 'wipeU', p: 0.25, b: L(blue) }; close(rgb([A], 32, 33), [0, 0, 255], 1, 'wipe up: bottom is B'); close(rgb([A], 32, 3), [255, 0, 0], 1, 'wipe up: top is A'); }
+        { const A = L(red); A.trans = { type: 'wipeD', p: 0.25, b: L(blue) }; close(rgb([A], 32, 3), [0, 0, 255], 1, 'wipe down: top is B'); }
+        // Push: A (left red, right blue) moves out, B (green) comes in.
+        close(at('pushL', 0.5, 8, lr, green), [0, 0, 255], 1, 'push left: right half of A on the left');
+        close(at('pushL', 0.5, 56, lr, green), [0, 255, 0], 1, 'push left: B on the right');
+        close(at('pushR', 0.5, 56, lr, green), [255, 0, 0], 1, 'push right: left half of A on the right');
+        close(at('pushR', 0.5, 8, lr, green), [0, 255, 0], 1, 'push right: B on the left');
+      });
+      test('Gfx: transition over V2 layer order', () => {
+        const A = L(red); A.trans = { type: 'crossfade', p: 0.5, b: L(blue) };
+        close(rgb([A, L(green, { params: { opacity: 50 } })], 32, 18), [64, 128, 64], 2, 'V2 over the mix');
+      });
+      test('Gfx: text canvas is cached per style and premultiplied on upload', () => {
+        const st = { ...Store.DEFAULT_TEXT, content: '', size: 20, box: true, boxColor: '#00ff00', boxOpacity: 100 };
+        const t1 = Gfx.textCanvas(st);
+        ok(Gfx.textCanvas({ ...st }) === t1, 'same style: same canvas');
+        const st2 = { ...st, boxOpacity: 50 };
+        const t2 = Gfx.textCanvas(st2);
+        ok(t2 !== t1, 'new style: new canvas');
+        const txt = tx => ({ source: tx.canvas, sw: tx.w, sh: tx.h, video: false, premul: true, fit: 'native', blend: 'normal', flipH: false, flipV: false, params: { ...Store.DEFAULT_PARAMS } });
+        close(rgb([txt(t1)]), [0, 255, 0], 1, 'opaque box');
+        close(rgb([txt(t2)]), [0, 128, 0], 2, 'half box over black (premultiplied)');
+        close(rgb([L(red), txt(t2)]), [128, 128, 0], 2, 'half box over red');
+      });
+      test('Gfx: text layout (lines, box, outline)', () => {
+        const a = Gfx.textLayout({ ...Store.DEFAULT_TEXT, content: 'A', size: 100 });
+        const b = Gfx.textLayout({ ...Store.DEFAULT_TEXT, content: 'A\nA', size: 100 });
+        eq(b.lines.length, 2); near(b.h - a.h, 120, 1, 'one more line: 1.2 x size');
+        const c = Gfx.textLayout({ ...Store.DEFAULT_TEXT, content: 'A', size: 100, box: true, outline: 10 });
+        ok(c.w > a.w && c.pad >= 25 + 10, 'box and outline add padding');
+      });
       R.gl.getExtension('WEBGL_lose_context')?.loseContext();
     }
+
+    // ---- v0.8.0: transitions in the timeline model ----
+    test('Drawer: Transition panel for V1 clips and transitions', () => {
+      ok(Drawer.visiblePanels('video', false, true).includes('transition'), 'V1 video');
+      ok(Drawer.visiblePanels('text', false, true).includes('transition'), 'V1 text');
+      ok(!Drawer.visiblePanels('video', false, false).includes('transition'), 'V2 video');
+      ok(!Drawer.visiblePanels('audio', false, false).includes('transition'), 'audio');
+    });
+    test('Transitions: handles limit the duration (§6.5)', () => {
+      const get0 = Media.get;
+      const media = { mA: { id: 'mA', duration: 4.2 }, mB: { id: 'mB', duration: 5 } };
+      Media.get = id => media[id] || get0(id);
+      try {
+        const p = mk([['a', 'V1', 0, 4, 'video', 0], ['b', 'V1', 4, 2.9, 'video', 0.1], ['c', 'V1', 6.9, 2]]);
+        p.clips[0].mediaId = 'mA'; p.clips[1].mediaId = 'mB';
+        near(O.handle(p.clips[0], 'after'), 0.2, 1e-9, 'after the out-point');
+        near(O.handle(p.clips[1], 'before'), 0.1, 1e-9, 'before the in-point');
+        eq(O.handle(p.clips[2], 'before'), Infinity, 'image');
+        near(O.maxTransition(p, p.clips[0], p.clips[1]), 0.2, 1e-9, '2 x the smaller handle');
+        const r = O.addTransition(p, 'b', 'start');
+        near(r.duration, 0.2, 1e-9); eq(r.limited, true, 'limited to the handle');
+        eq(O.addTransition(p, 'a', 'end').error, 'This cut has a transition.');
+        const r2 = O.addTransition(p, 'b', 'end');
+        eq(r2.duration, 0.5, 'default 0.5 s'); eq(r2.limited, false);
+        eq(O.setTransitionDuration(p, r2.id, 9), 2, 'at most the clip length');
+        eq(O.setTransitionDuration(p, r2.id, 0.0001), 2 / 30, 'at least 2 frames');
+        eq(O.setTransitionDuration(p, r2.id, 0.51), 0.5333333333333333, 'on a 2-frame grid');
+        p.clips[1].inPoint = 0;
+        eq(O.addTransition(mk([['a', 'V1', 0, 4, 'video', 0], ['b', 'V1', 4, 2]]), 'a', 'end').error, 'Not enough media beyond the cut for a transition.');
+        eq(O.addTransition(p, 'a', 'start').error, 'There is no clip before this one.');
+      } finally { Media.get = get0; }
+    });
+    test('Transitions: follow their cut (move, trim, split, duplicate, delete)', () => {
+      let p = mk([['a', 'V1', 0, 3], ['b', 'V1', 3, 3], ['c', 'V1', 6, 3]]);
+      const t = O.addTransition(p, 'a', 'end').id;
+      O.split(p, 'a', 1);
+      const right = O.onTrack(p, 'V1')[1].id;
+      eq(p.transitions[0].leftClipId, right, 'split: the end transition moves to the right part');
+      O.fixTransitions(p); eq(p.transitions.length, 1);
+      O.move(p, 'c', { trackId: 'V1', index: 2 });           // c now between the right part and b
+      O.fixTransitions(p); eq(p.transitions.length, 0, 'cut gone: transition removed');
+      p = mk([['a', 'V1', 0, 3], ['b', 'V1', 3, 3]]);
+      O.addTransition(p, 'a', 'end');
+      const d = O.duplicate(p, 'a');
+      eq(p.transitions[0].leftClipId, d, 'duplicate: the copy meets the next clip');
+      O.fixTransitions(p); eq(p.transitions.length, 1);
+      O.remove(p, 'b'); O.fixTransitions(p); eq(p.transitions.length, 0, 'delete: removed');
+      p = mk([['a', 'V1', 0, 3], ['b', 'V1', 3, 3]]);
+      const tr = O.addTransition(p, 'a', 'end'); O.setTransitionDuration(p, tr.id, 2);
+      O.trim(p, 'b', 'end', 4); O.fixTransitions(p);
+      eq(p.transitions[0].duration, 1, 'shorter clip: shorter transition');
+    });
+    test('Transitions: window, progress, layers and silent handles', () => {
+      const p = mk([['a', 'V1', 0, 3], ['b', 'V1', 3, 3]]);
+      Store.commit('clips');
+      O.addTransition(p, 'a', 'end'); Store.commit('tr');
+      eq(Store.transitionAt(2.7), null, 'before the window');
+      const w = Store.transitionAt(3);
+      ok(w && w.left.id === 'a' && w.right.id === 'b', 'clips'); near(w.p, 0.5, 1e-9, 'progress at the cut');
+      near(Store.transitionAt(2.75).p, 0, 1e-9, 'start');
+      eq(Store.transitionAt(3.25), null, 'end is exclusive');
+      const c = p.clips[0];
+      eq(Engine.gainAt(c, 3.1), 0, 'left clip silent after the cut');
+      ok(Engine.gainAt(c, 2.9) > 0, 'audible before the cut');
+      const ranges = Engine.playRanges();
+      near(ranges.get('a>'), 0.25, 1e-9); near(ranges.get('b<'), 0.25, 1e-9);
+      Store.undo(); eq(Store.project.transitions.length, 0, 'undo removes it');
+      Store.redo(); eq(Store.project.transitions.length, 1, 'redo');
+      Store.select(Store.project.transitions[0].id, 'transition');
+      ok(Store.selectedTransition(), 'select a transition');
+      Timeline.actions.remove(); eq(Store.project.transitions.length, 0, 'Delete removes the selected transition');
+      eq(Store.project.clips.length, 2, 'clips stay');
+      Store.reset();
+    });
+    test('Text: add a text clip at the playhead on V2', () => {
+      Store.reset(); Media.clear(); Engine.setTime(0);
+      const p = mk([['a', 'V1', 0, 10], ['x', 'V2', 1, 2]]);
+      Store.commit('clips');
+      Engine.setTime(2);
+      const id = Timeline.actions.addText();
+      const c = Store.project.clips.find(x => x.id === id);
+      eq(c.type, 'text'); eq(c.trackId, 'V2'); eq(c.start, 3, 'nearest free place on V2');
+      eq(c.text.font, 'Montserrat'); eq(c.fit, 'native'); eq(Store.selectedClip().id, id, 'selected');
+      Engine.setTime(4);
+      const L = Engine.layers().find(x => x.clip.id === id);
+      ok(L && L.premul && L.source.width > 0, 'text layer');
+      Store.reset(); Engine.setTime(0);
+    });
+    await testAsync('Fonts: built-in fonts are embedded and load (§6.6)', async () => {
+      const fams = new Set([...document.fonts].map(f => f.family.replace(/"/g, '')));
+      for (const f of Gfx.BUILTIN_FONTS) ok(fams.has(f), 'embedded: ' + f);
+      for (const f of Gfx.BUILTIN_FONTS) {
+        const faces = await document.fonts.load(`400 20px "${f}"`, 'Ag');
+        ok(faces.length > 0, 'loads: ' + f);
+      }
+      const ctx = new OffscreenCanvas(1, 1).getContext('2d');
+      ctx.font = '400 40px "Roboto Mono"'; const w1 = ctx.measureText('iiii').width;
+      ctx.font = '400 40px "Roboto Mono"'; const w2 = ctx.measureText('MMMM').width;
+      near(w1, w2, 0.01, 'Roboto Mono is monospaced (the real font is used)');
+    });
+    await testAsync('Fonts: load a font file, keep it as media (§6.6)', async () => {
+      const rule = [...document.styleSheets[0].cssRules].find(r => r instanceof CSSFontFaceRule && /Nunito/.test(r.style.fontFamily));
+      const url = /url\("?([^")]+)"?\)/.exec(rule.style.getPropertyValue('src'))[1];
+      const blob = await (await fetch(url)).blob();
+      const m = await Media.addFont(new File([blob], 'My Font.woff2', { type: 'font/woff2' }));
+      eq(m.kind, 'font'); eq(m.label, 'My Font'); ok(/^nc-font-/.test(m.family), 'unique family');
+      ok(document.fonts.check(`400 20px "${m.family}"`), 'registered');
+      let err = null;
+      try { await Media.addFont(new File(['not a font'], 'bad.ttf')); } catch (e) { err = e.message; }
+      eq(err, 'Cannot open bad.ttf: not a font file');
+      Store.project.fonts.push({ mediaId: m.id, family: m.family, label: m.label });
+      ok(Gfx.fontList(Store.project).some(f => f.family === m.family && f.group === 'Loaded'), 'in the font list');
+      Store.reset(); Media.clear();
+      ok(![...document.fonts].some(f => f.family.replace(/"/g, '') === m.family), 'removed with the media');
+    });
+    Store.reset(); Media.clear(); Engine.setTime(0);
 
     show();
     return results;
