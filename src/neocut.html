@@ -166,6 +166,19 @@ svg { display: block; }
 .tl-plus svg { width: 22px; height: 22px; }
 .tl-plus:active { filter: brightness(.9); }
 
+/* Drawer controls */
+.dp-info { display: flex; justify-content: space-between; gap: 8px; margin-bottom: 8px; color: var(--c-text); }
+.dp-info span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+.dp-info span:last-child { flex: none; color: var(--c-text-dim); font-variant-numeric: tabular-nums; }
+.dp-actions { display: grid; grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); gap: 6px; }
+.dp-btn {
+  min-height: var(--hit); padding: 0 10px; border-radius: var(--radius-btn);
+  background: var(--c-panel-3); color: var(--c-text); font-size: var(--fs-s); font-weight: 600;
+}
+.dp-btn:hover { background: var(--c-line); }
+.dp-btn:active { filter: brightness(1.2); }
+.tp-btn:disabled { opacity: .35; cursor: default; background: none; }
+
 /* Notice */
 #notice {
   position: fixed; left: 50%; bottom: calc(16px + var(--sa-b)); transform: translateX(-50%); z-index: 50;
@@ -283,7 +296,7 @@ svg { display: block; }
 
 <script>
 'use strict';
-const APP_VERSION = '0.3.0';
+const APP_VERSION = '0.4.0';
 
 /* ===== MODULE: Env ===== */
 const Env = (() => {
@@ -401,6 +414,19 @@ const Store = (() => {
 
   const listeners = new Set();
   let seq = 0;
+  const MAX_UNDO = 100;
+  let past = [], future = [], current = null;   // history entries: { label, snap }
+
+  // Deep copy of the project without the selection (§1.3).
+  function snapshot() {
+    const { selection, ...rest } = api.project;
+    return structuredClone(rest);
+  }
+  function restore(snap) {
+    const sel = api.project.selection;
+    api.project = { ...structuredClone(snap), selection: null };
+    if (sel && api.project.clips.some(c => c.id === sel.id)) api.project.selection = sel;
+  }
 
   const api = {
     project: defaultProject(),
@@ -409,8 +435,8 @@ const Store = (() => {
     on(fn) { listeners.add(fn); return () => listeners.delete(fn); },
     emit(kind) { for (const fn of listeners) fn(kind); },
 
-    nextId(prefix) {
-      const used = new Set(api.project.clips.map(c => c.id));
+    nextId(prefix, p = api.project) {
+      const used = new Set(p.clips.map(c => c.id));
       let id;
       do { id = prefix + (++seq); } while (used.has(id));
       return id;
@@ -451,11 +477,57 @@ const Store = (() => {
     },
     addClip(clip) { api.project.clips.push(clip); api.emit('clips'); return clip; },
 
-    // History (undo/redo) arrives in v0.4.0. Commit only signals a change for now.
-    commit(label) { api.emit('commit:' + label); },
+    // Every user action calls commit(label) after it changes the project: one undo step.
+    commit(label) {
+      past.push({ label, snap: current });
+      if (past.length > MAX_UNDO) past.shift();
+      current = snapshot();
+      future = [];
+      api.emit('commit:' + label);
+    },
+    undo() {
+      if (!past.length) return null;
+      const e = past.pop();
+      future.push({ label: e.label, snap: current });
+      current = e.snap;
+      restore(current);
+      api.emit('undo');
+      return e.label;
+    },
+    redo() {
+      if (!future.length) return null;
+      const e = future.pop();
+      past.push({ label: e.label, snap: current });
+      current = e.snap;
+      restore(current);
+      api.emit('redo');
+      return e.label;
+    },
+    // Throw away changes made since the last commit (a cancelled gesture).
+    revert() { restore(current); api.emit('revert'); },
+    get canUndo() { return past.length > 0; },
+    get canRedo() { return future.length > 0; },
 
-    reset() { api.project = defaultProject(); seq = 0; api.emit('reset'); }
+    // Selection is not in the undo history.
+    select(id) {
+      const next = id ? { kind: 'clip', id } : null;
+      const cur = api.project.selection;
+      if ((cur && cur.id) === (next && next.id)) return;
+      api.project.selection = next;
+      api.emit('selection');
+    },
+    selectedClip() {
+      const s = api.project.selection;
+      return (s && s.kind === 'clip' && api.project.clips.find(c => c.id === s.id)) || null;
+    },
+
+    reset() {
+      api.project = defaultProject(); seq = 0;
+      past = []; future = []; current = snapshot();
+      api.emit('reset');
+    }
   };
+  current = snapshot();
   return api;
 })();
 /* ===== END MODULE: Store ===== */
@@ -1194,7 +1266,7 @@ const Engine = (() => {
   function emit() { for (const fn of listeners) fn({ time, playing }); }
 
   function init() {
-    Store.on(() => invalidate());
+    Store.on(() => { if (time > Store.projectEnd()) setTime(Store.projectEnd()); invalidate(); });
     // Start audio on the first user gesture anywhere (autoplay policy).
     const first = () => { unlock(); window.removeEventListener('pointerdown', first, true); window.removeEventListener('keydown', first, true); };
     window.addEventListener('pointerdown', first, true);
@@ -1225,6 +1297,11 @@ const Timeline = (() => {
   const MAX_LEVELS = 3;                // thumbnail zoom buckets kept per media (§3.9)
   const FRICTION = 0.995;              // inertia velocity factor per ms
   const MOVE_SLOP = 4;                 // px before a drag scrolls
+  const LONG_PRESS = 400;              // ms (§3.7)
+  const HANDLE_W = 10, HANDLE_OUT = 34; // trim handle: visible width, extra hit area outside the clip (44 px)
+  const SNAP_PX = 12;                  // §3.8
+  const AUTO_EDGE = 48;                // px from the panel edge that starts auto-scroll
+  const AUTO_SPEED = 0.6;              // px per ms at the edge
 
   let card, canvas, g, heads, plus, input, empty;
   let pxps = 40;                       // px per second
@@ -1235,6 +1312,9 @@ const Timeline = (() => {
   let colors = null;
   let tracks = [];                     // [{ id, kind, pos, size }] with ruler offset
   let headsKey = '';
+  let gest = null;                     // current pointer gesture
+  let snapOn = true;
+  let snapLine = null;                 // time of the active snap target, or null
 
   // ---------- pure helpers (tested) ----------
 
@@ -1281,12 +1361,215 @@ const Timeline = (() => {
   // Thumbnail bucket: source seconds between thumbnails, rounded up to a power of 2.
   function thumbLevel(interval) { return Math.ceil(Math.log2(Math.max(interval, 1 / 256))); }
 
+  // ---------- edit operations (pure: they change the project object p; the caller commits) ----------
+  const Ops = (() => {
+    const EPS = 1e-6;
+    const fpsOf = p => p.settings.fps;
+    const snapT = (t, fps) => Math.round(t * fps) / fps;
+    const dur = c => (c.outPoint - c.inPoint) / c.speed;
+    const end = (c, fps) => snapT(c.start + dur(c), fps);
+    const find = (p, id) => p.clips.find(c => c.id === id) || null;
+    const limited = c => c.type === 'video' || c.type === 'audio';   // has a source length
+    function onTrack(p, trackId, exclude) {
+      return p.clips.filter(c => c.trackId === trackId && c.id !== exclude).sort((a, b) => a.start - b.start);
+    }
+    // V1 is magnetic: no gaps, clips one after the other (§3.6).
+    function packV1(p) {
+      const fps = fpsOf(p);
+      let t = 0;
+      for (const c of onTrack(p, 'V1')) { c.start = t; t = end(c, fps); }
+    }
+    function shiftKeys(c, dt) {
+      for (const k of Object.keys(c.keys || {})) for (const key of c.keys[k]) key.t = key.t - dt;
+    }
+
+    // Free tracks: nearest position for [s, s + d) that does not overlap. ok = false if it is more than maxShift away.
+    function resolveFree(others, s, d, fps, maxShift = 1) {
+      s = Math.max(0, s);
+      const overlaps = x => others.some(c => x < end(c, fps) - EPS && x + d > c.start + EPS);
+      if (!overlaps(s)) return { start: s, ok: true };
+      let best = null, prev = 0;
+      const gaps = [];
+      for (const c of others) { gaps.push([prev, c.start]); prev = Math.max(prev, end(c, fps)); }
+      gaps.push([prev, Infinity]);
+      for (const [g0, g1] of gaps) {
+        if (g1 - g0 < d - EPS) continue;
+        const cand = Math.min(Math.max(s, g0), g1 - d);
+        if (!best || Math.abs(cand - s) < Math.abs(best - s)) best = cand;
+      }
+      const start = snapT(best, fps);
+      return { start, ok: Math.abs(start - s) <= maxShift + EPS };
+    }
+
+    // Insert index on V1 for a pointer at time t (clip midpoints decide).
+    function insertIndex(p, t, exclude) {
+      const fps = fpsOf(p);
+      return onTrack(p, 'V1', exclude).filter(c => (c.start + end(c, fps)) / 2 < t).length;
+    }
+    // Start time of insert index i on V1 when clip `exclude` is taken out.
+    function insertTime(p, i, exclude) {
+      const fps = fpsOf(p);
+      let t = 0;
+      onTrack(p, 'V1', exclude).slice(0, i).forEach(c => { t = snapT(t + dur(c), fps); });
+      return t;
+    }
+
+    // Move a clip. V1: to = { trackId: 'V1', index }. Free track: to = { trackId, start } (already resolved).
+    function move(p, id, to) {
+      const c = find(p, id);
+      if (!c) return false;
+      if (to.trackId === 'V1') {
+        const list = onTrack(p, 'V1', id);
+        list.splice(Math.min(Math.max(0, to.index), list.length), 0, c);
+        c.trackId = 'V1';
+        const fps = fpsOf(p);
+        let t = 0;
+        for (const x of list) { x.start = t; t = end(x, fps); }
+      } else {
+        c.trackId = to.trackId;
+        c.start = snapT(Math.max(0, to.start), fpsOf(p));
+        packV1(p);
+      }
+      return true;
+    }
+
+    // Trim one edge to time t, within the limits (§3.7). Returns the applied edge time.
+    function trim(p, id, edge, t) {
+      const c = find(p, id), fps = fpsOf(p), minLen = 1 / fps;
+      const m = Media.get(c.mediaId);
+      const free = c.trackId !== 'V1';
+      const others = onTrack(p, c.trackId, c.id);
+      const floorT = x => Math.floor(x * fps + EPS) / fps, ceilT = x => Math.ceil(x * fps - EPS) / fps;
+      if (edge === 'end') {
+        let lo = snapT(c.start + minLen, fps), hi = Infinity;
+        if (limited(c) && m) hi = floorT(c.start + (m.duration - c.inPoint) / c.speed);
+        if (free) { const next = others.find(o => o.start >= c.start - EPS); if (next) hi = Math.min(hi, next.start); }
+        t = Math.max(lo, Math.min(hi, snapT(t, fps)));
+        c.outPoint = c.inPoint + (t - c.start) * c.speed;
+      } else {
+        let lo = -Infinity;
+        const hi = snapT(end(c, fps) - minLen, fps);
+        if (limited(c)) lo = ceilT(c.start - c.inPoint / c.speed);
+        if (free) {
+          lo = Math.max(lo, 0);
+          const prev = others.filter(o => o.start < c.start - EPS).pop();
+          if (prev) lo = Math.max(lo, end(prev, fps));
+        }
+        t = Math.max(lo, Math.min(hi, snapT(t, fps)));
+        const d = t - c.start;
+        if (limited(c)) c.inPoint += d * c.speed; else c.outPoint -= d * c.speed;
+        c.start = t;
+        shiftKeys(c, d);      // keys stay on the same source frames (§4.5)
+      }
+      if (!free) packV1(p);
+      return t;
+    }
+
+    // Split at timeline time t. Returns the id of the right part, or null.
+    function split(p, id, t) {
+      const c = find(p, id), fps = fpsOf(p);
+      t = snapT(t, fps);
+      if (!c || t <= c.start + EPS || t >= end(c, fps) - EPS) return null;
+      const r = structuredClone(c);
+      r.id = Store.nextId('c', p);
+      const cut = c.inPoint + (t - c.start) * c.speed;
+      c.outPoint = cut;
+      r.inPoint = cut;
+      r.start = t;
+      shiftKeys(r, t - c.start);
+      p.clips.push(r);
+      if (c.trackId === 'V1') packV1(p);
+      return r.id;
+    }
+
+    // Duplicate directly after the clip. Returns the new id.
+    function duplicate(p, id) {
+      const c = find(p, id), fps = fpsOf(p);
+      if (!c) return null;
+      const d = structuredClone(c);
+      d.id = Store.nextId('c', p);
+      if (c.trackId === 'V1') {
+        const list = onTrack(p, 'V1');
+        p.clips.push(d);
+        list.splice(list.indexOf(c) + 1, 0, d);
+        let t = 0;
+        for (const x of list) { x.start = t; t = end(x, fps); }
+      } else {
+        const others = onTrack(p, c.trackId);
+        const r = resolveFree(others, end(c, fps), dur(c), fps, Infinity);
+        d.start = r.start;
+        p.clips.push(d);
+      }
+      return d.id;
+    }
+
+    // Delete. ripple: later clips on the same track move left by the clip length. V1 always ripples.
+    function remove(p, id, ripple = false) {
+      const c = find(p, id), fps = fpsOf(p);
+      if (!c) return false;
+      p.clips.splice(p.clips.indexOf(c), 1);
+      if (c.trackId === 'V1') packV1(p);
+      else if (ripple) {
+        const d = end(c, fps) - c.start;
+        for (const o of onTrack(p, c.trackId)) if (o.start >= c.start - EPS) o.start = snapT(o.start - d, fps);
+      }
+      if (p.selection && p.selection.id === id) p.selection = null;
+      return true;
+    }
+
+    // Snapping (§3.8): the closest pair (edge, target) within tol. Returns { delta, at } or null.
+    function findSnap(edges, targets, tol) {
+      let best = null;
+      for (const e of edges) for (const t of targets) {
+        const d = t - e;
+        if (Math.abs(d) <= tol && (!best || Math.abs(d) < Math.abs(best.delta))) best = { delta: d, at: t };
+      }
+      return best;
+    }
+
+    return { dur, end, onTrack, packV1, resolveFree, insertIndex, insertTime, move, trim, split, duplicate, remove, findSnap };
+  })();
+
   // ---------- geometry ----------
   function ruler() { return dims.horiz ? RULER.h : RULER.v; }
   function head() { return dims.horiz ? HEAD.h : HEAD.v; }
   function R(m, c, ml, cl) { return dims.horiz ? [m, c, ml, cl] : [c, m, cl, ml]; }
   function center() { return dims.main / 2; }
   function mainOf(t) { return center() + (t - viewTime) * pxps; }
+  function timeAt(m) { return viewTime + (m - center()) / pxps; }
+
+  function trackAt(c) { return tracks.find(t => c >= t.pos - GAP / 2 && c < t.pos + t.size + GAP / 2) || null; }
+  // What is under (m, c): { clip, handle: 'start' | 'end' | null }. Handles only on the selected clip.
+  function hitTest(m, c) {
+    const out = { clip: null, handle: null };
+    if (m < head() || c < ruler()) return out;
+    const sel = Store.selectedClip();
+    if (sel) {
+      const tr = tracks.find(t => t.id === sel.trackId);
+      if (tr && c >= tr.pos - 6 && c <= tr.pos + tr.size + 6) {
+        const a = mainOf(sel.start), b = mainOf(Store.clipEnd(sel));
+        const inS = m >= a - HANDLE_OUT && m <= a + HANDLE_W, inE = m >= b - HANDLE_W && m <= b + HANDLE_OUT;
+        if (inS || inE) {
+          out.clip = sel;
+          out.handle = inS && inE ? (Math.abs(m - a) < Math.abs(m - b) ? 'start' : 'end') : inS ? 'start' : 'end';
+          return out;
+        }
+      }
+    }
+    const tr = trackAt(c);
+    if (!tr) return out;
+    const t = timeAt(m);
+    out.clip = Store.project.clips.find(x => x.trackId === tr.id && t >= x.start && t < Store.clipEnd(x)) || null;
+    return out;
+  }
+  // Snap targets (§3.8): playhead, time 0, clip edges, keyframes of the selected clip.
+  function snapTargets(exclude) {
+    const t = [0, Engine.time];
+    for (const c of Store.project.clips) if (c.id !== exclude) t.push(c.start, Store.clipEnd(c));
+    const sel = Store.selectedClip();
+    if (sel) for (const list of Object.values(sel.keys || {})) for (const k of list) t.push(sel.start + k.t);
+    return t;
+  }
 
   function measure() {
     const w = card.clientWidth, h = card.clientHeight;
@@ -1304,7 +1587,7 @@ const Timeline = (() => {
     colors = {
       video: v('--c-clip-video'), image: v('--c-clip-image'), audio: v('--c-clip-audio'), text: v('--c-clip-text'),
       lane: v('--c-lane'), out: v('--c-lane-out'), ruler: v('--c-panel-2'), tick: v('--c-text-dim'),
-      line: v('--c-line'), wave: v('--c-wave')
+      line: v('--c-line'), wave: v('--c-wave'), accent: v('--c-accent'), danger: v('--c-danger')
     };
   }
 
@@ -1459,8 +1742,8 @@ const Timeline = (() => {
     }
   }
 
-  function drawClip(c, tr) {
-    const a = mainOf(c.start), b = mainOf(Store.clipEnd(c));
+  function drawClip(c, tr, start = c.start) {
+    const a = mainOf(start), b = a + (Store.clipEnd(c) - c.start) * pxps;
     if (b < 0 || a > dims.main) return;
     const m = Media.get(c.mediaId);
     const pos = tr.pos + 1, size = Math.max(1, tr.size - 2), len = Math.max(1, b - a);
@@ -1499,6 +1782,45 @@ const Timeline = (() => {
     g.stroke();
   }
 
+  // Selected clip: 2 px accent outline and trim handles (§3.7).
+  function drawSelection(c, tr) {
+    const a = mainOf(c.start), b = mainOf(Store.clipEnd(c));
+    const pos = tr.pos + 1, size = Math.max(1, tr.size - 2), len = Math.max(1, b - a);
+    g.strokeStyle = colors.accent; g.lineWidth = 2;
+    roundRect(...R(a + 1, pos + 1, len - 2, size - 2), 6);
+    g.stroke();
+    const hw = Math.min(HANDLE_W, len / 2);
+    g.fillStyle = colors.accent;
+    for (const m of [a, b - hw]) {
+      roundRect(...R(m, pos, hw, size), 3); g.fill();
+      g.fillStyle = 'rgba(0,0,0,.45)';
+      g.fillRect(...R(m + hw / 2 - 1, pos + size * 0.3, 2, size * 0.4));
+      g.fillStyle = colors.accent;
+    }
+  }
+
+  // Move: ghost at the drop target, insert marker on V1, red when the drop is not possible (§3.6, §3.7).
+  function drawGhost(mv, byId) {
+    const c = Store.project.clips.find(x => x.id === mv.clipId), tr = byId[mv.target.trackId];
+    if (!c || !tr) return;
+    // On V1 the ghost follows the pointer and the insert marker shows the drop point.
+    const gs = mv.target.ghost != null ? mv.target.ghost : mv.target.start;
+    g.globalAlpha = mv.target.ghost != null ? 0.6 : 0.85;
+    drawClip(c, tr, gs);
+    g.globalAlpha = 1;
+    const a = mainOf(gs), len = (Store.clipEnd(c) - c.start) * pxps;
+    g.strokeStyle = mv.target.ok ? colors.accent : colors.danger; g.lineWidth = 2;
+    roundRect(...R(a + 1, tr.pos + 2, Math.max(1, len - 2), Math.max(1, tr.size - 4)), 6);
+    g.stroke();
+    if (!mv.target.ok) { g.fillStyle = 'rgba(255,90,90,.25)'; g.fillRect(...R(a, tr.pos + 1, len, tr.size - 2)); }
+    if (mv.target.trackId === 'V1') {
+      const im = mainOf(mv.target.marker);
+      g.fillStyle = colors.accent;
+      g.fillRect(...R(im - 1.5, tr.pos - 4, 3, tr.size + 8));
+      g.beginPath(); g.arc(...R(im, tr.pos - 4, 0, 0).slice(0, 2), 4, 0, Math.PI * 2); g.fill();
+    }
+  }
+
   function drawRuler(end) {
     const fps = Store.fps(), rs = ruler();
     g.fillStyle = colors.ruler;
@@ -1525,10 +1847,8 @@ const Timeline = (() => {
     if (!colors) readColors();
     measure();
     const end = Store.projectEnd();
-    if (end > 0) {                      // an empty project has no zoom range; keep the last zoom
-      const [zmin, zmax] = zoomLimits(dims.main, end, Store.fps());
-      pxps = Math.min(zmax, Math.max(zmin, pxps));
-    }
+    // Zoom limits apply when the user zooms (setZoom), not here: an edit that changes the project
+    // length must not change the zoom under the finger.
     g.setTransform(dims.dpr, 0, 0, dims.dpr, 0, 0);
     g.clearRect(0, 0, dims.w, dims.h);
     // Lanes, darker outside [0, end].
@@ -1541,8 +1861,20 @@ const Timeline = (() => {
     }
     Thumbs.beginFrame();
     const byId = Object.fromEntries(tracks.map(t => [t.id, t]));
-    for (const c of Store.project.clips) if (byId[c.trackId]) drawClip(c, byId[c.trackId]);
+    const mv = gest && gest.mode === 'move' ? gest : null;
+    for (const c of Store.project.clips) {
+      if (!byId[c.trackId]) continue;
+      if (mv && c.id === mv.clipId) { g.globalAlpha = 0.35; drawClip(c, byId[c.trackId]); g.globalAlpha = 1; continue; }
+      drawClip(c, byId[c.trackId]);
+    }
+    const sel = Store.selectedClip();
+    if (sel && byId[sel.trackId] && !mv) drawSelection(sel, byId[sel.trackId]);
+    if (mv && mv.target) drawGhost(mv, byId);
     Thumbs.endFrame();
+    if (snapLine !== null) {
+      g.fillStyle = colors.accent;
+      g.fillRect(...R(Math.round(mainOf(snapLine)) - 0.5, ruler(), 1, dims.cross - ruler()));
+    }
     drawRuler(end);
     placeHeads();
     placePlus();
@@ -1575,13 +1907,13 @@ const Timeline = (() => {
       const mute = document.createElement('button');
       mute.type = 'button'; mute.className = 'tl-hbtn'; mute.innerHTML = ICON_MUTE;
       mute.setAttribute('aria-pressed', String(t.mute)); mute.setAttribute('aria-label', `Mute ${tr.id}`); mute.title = `Mute ${tr.id}`;
-      mute.onclick = () => { t.mute = !t.mute; Store.commit('Mute ' + tr.id); };
+      mute.onclick = () => { const x = Store.track(tr.id); x.mute = !x.mute; Store.commit('Mute ' + tr.id); };
       btns.appendChild(mute);
       if (tr.kind === 'video') {
         const hide = document.createElement('button');
         hide.type = 'button'; hide.className = 'tl-hbtn'; hide.innerHTML = ICON_EYE;
         hide.setAttribute('aria-pressed', String(!!t.hidden)); hide.setAttribute('aria-label', `Hide ${tr.id}`); hide.title = `Hide ${tr.id}`;
-        hide.onclick = () => { t.hidden = !t.hidden; Store.commit('Hide ' + tr.id); };
+        hide.onclick = () => { const x = Store.track(tr.id); x.hidden = !x.hidden; Store.commit('Hide ' + tr.id); };
         btns.appendChild(hide);
       }
       el.append(name, btns);
@@ -1632,63 +1964,224 @@ const Timeline = (() => {
 
   function initGestures() {
     const pts = new Map();
-    let drag = null, pinch = null, wheelTimer = 0;
+    let pinch = null, wheelTimer = 0, autoRaf = 0;
     const reduced = matchMedia('(prefers-reduced-motion: reduce)');
-    const mainAt = p => { const r = card.getBoundingClientRect(); return dims.horiz ? p.x - r.left : p.y - r.top; };
+    const local = p => { const r = card.getBoundingClientRect(); const x = p.x - r.left, y = p.y - r.top; return dims.horiz ? { m: x, c: y } : { m: y, c: x }; };
     const dist = () => { const [p, q] = [...pts.values()]; return Math.hypot(p.x - q.x, p.y - q.y) || 1; };
-    const startDrag = p => { const m = mainAt(p); drag = { m0: m, last: m, moved: false, samples: [{ t: performance.now(), m }] }; };
+
+    function startScroll(p) {
+      const { m } = local(p);
+      gest = { mode: 'scroll', m0: m, last: m, moved: false, samples: [{ t: performance.now(), m }] };
+    }
+    function cancelLongPress() { if (gest && gest.lpTimer) { clearTimeout(gest.lpTimer); gest.lpTimer = 0; } }
 
     card.addEventListener('pointerdown', e => {
       if (e.target.closest('button')) return;
       if (e.pointerType === 'mouse' && e.button !== 0) return;
       stopInertia();
       card.setPointerCapture(e.pointerId);
-      pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      const p = { x: e.clientX, y: e.clientY };
+      pts.set(e.pointerId, p);
       interacting = true;
-      if (pts.size === 1) startDrag(pts.get(e.pointerId));
-      else if (pts.size === 2) { drag = null; pinch = { d: dist(), px: pxps }; }
+      if (pts.size === 2) {
+        if (gest && (gest.mode === 'move' || gest.mode === 'trim')) return;   // keep the edit, ignore the 2nd finger
+        cancelLongPress(); gest = null;
+        pinch = { d: dist(), px: pxps };
+        return;
+      }
+      if (pts.size > 2) return;
+      const { m, c } = local(p);
+      const hit = hitTest(m, c);
+      const mouse = e.pointerType === 'mouse';
+      if (hit.handle) {
+        gest = { mode: 'pending-trim', hit, m0: m, c0: c, last: m };
+      } else if (hit.clip && mouse) {
+        gest = { mode: 'pending-move', hit, m0: m, c0: c, last: m };
+      } else {
+        startScroll(p);
+        gest.hit = hit;
+        const g0 = gest;
+        if (hit.clip) gest.lpTimer = setTimeout(() => {   // long press lifts the clip (§3.7)
+          if (gest !== g0 || gest.moved) return;
+          gest.lpTimer = 0;
+          if (navigator.vibrate) navigator.vibrate(15);
+          beginMove(hit.clip, gest.m0, gest.m0, local(pts.values().next().value).c);
+        }, LONG_PRESS);
+      }
     });
+
     card.addEventListener('pointermove', e => {
       if (!pts.has(e.pointerId)) return;
-      pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      const p = { x: e.clientX, y: e.clientY };
+      pts.set(e.pointerId, p);
       if (pinch && pts.size >= 2) { setZoom(pinch.px * dist() / pinch.d); return; }
-      if (!drag) return;
-      const m = mainAt(pts.get(e.pointerId));
-      if (!drag.moved) {
-        if (Math.abs(m - drag.m0) < MOVE_SLOP) return;
-        drag.moved = true;
-        if (Engine.playing) Engine.pause();     // a user scroll during play pauses (§3.3)
+      if (!gest) return;
+      const { m, c } = local(p);
+      gest.pm = m; gest.pc = c;
+      const far = Math.abs(m - gest.m0) >= MOVE_SLOP || (gest.c0 != null && Math.abs(c - gest.c0) >= MOVE_SLOP);
+      switch (gest.mode) {
+        case 'pending-trim': if (far) beginTrim(gest.hit, gest.m0, m); break;
+        case 'pending-move': if (far) beginMove(gest.hit.clip, gest.m0, m, c); break;
+        case 'move': updateMove(m, c); autoScroll(); break;
+        case 'trim': updateTrim(m); autoScroll(); break;
+        case 'scroll': {
+          if (!gest.moved) {
+            if (Math.abs(m - gest.m0) < MOVE_SLOP) return;
+            gest.moved = true;
+            cancelLongPress();
+            if (Engine.playing) Engine.pause();     // a user scroll during play pauses (§3.3)
+          }
+          setView(viewTime - (m - gest.last) / pxps);
+          gest.last = m;
+          const now = performance.now();
+          gest.samples.push({ t: now, m });
+          while (gest.samples.length > 2 && now - gest.samples[0].t > 100) gest.samples.shift();
+        }
       }
-      setView(viewTime - (m - drag.last) / pxps);
-      drag.last = m;
-      const now = performance.now();
-      drag.samples.push({ t: now, m });
-      while (drag.samples.length > 2 && now - drag.samples[0].t > 100) drag.samples.shift();
     });
+
     const up = e => {
       if (!pts.has(e.pointerId)) return;
       pts.delete(e.pointerId);
+      const cancel = e.type === 'pointercancel';
       if (pinch) {
         if (pts.size < 2) pinch = null;
-        if (pts.size === 1) startDrag([...pts.values()][0]);
+        if (pts.size === 1) startScroll([...pts.values()][0]);
         else if (!pts.size) endInteraction();
         return;
       }
       if (pts.size) return;
-      const d = drag; drag = null;
-      if (d && d.moved && !reduced.matches && e.type === 'pointerup') {
-        const s = d.samples, a = s[0], b = s[s.length - 1], dt = performance.now() - a.t;
-        const v = dt > 0 && performance.now() - b.t < 60 ? (b.m - a.m) / dt : 0;
-        if (Math.abs(v) > 0.1) { startInertia(v); return; }
+      const g0 = gest; gest = null;
+      stopAuto();
+      if (!g0) { endInteraction(); return; }
+      if (g0.lpTimer) clearTimeout(g0.lpTimer);
+      switch (g0.mode) {
+        case 'move': finishMove(g0, cancel); break;
+        case 'trim': finishTrim(g0, cancel); break;
+        case 'pending-trim': case 'pending-move':
+          if (!cancel) tap(g0.hit); break;
+        case 'scroll':
+          if (!g0.moved) { if (!cancel) tap(g0.hit); break; }
+          if (!reduced.matches && !cancel) {
+            const s = g0.samples, a = s[0], b = s[s.length - 1], dt = performance.now() - a.t;
+            const v = dt > 0 && performance.now() - b.t < 60 ? (b.m - a.m) / dt : 0;
+            if (Math.abs(v) > 0.1) { startInertia(v); return; }
+          }
       }
       endInteraction();
     };
     card.addEventListener('pointerup', up);
     card.addEventListener('pointercancel', up);
+
+    // Tap: select the clip, or clear the selection (§3.7).
+    function tap(hit) { Store.select(hit && hit.clip ? hit.clip.id : null); }
+
+    // ----- move -----
+    function beginMove(clip, m0, m, c) {
+      if (Engine.playing) Engine.pause();
+      Store.select(clip.id);
+      gest = Object.assign(gest || {}, {
+        mode: 'move', clipId: clip.id, grab: timeAt(m0) - clip.start, target: null, pm: m, pc: c
+      });
+      updateMove(m, c);
+    }
+    function updateMove(m, c) {
+      const p = Store.project, clip = p.clips.find(x => x.id === gest.clipId);
+      if (!clip) return;
+      const d = Ops.dur(clip), fps = Store.fps();
+      // Track under the pointer, limited to the allowed kind (§3.7).
+      const kind = clip.type === 'audio' ? 'audio' : 'video';
+      const allowed = tracks.filter(t => t.kind === kind);
+      const tr = allowed.reduce((a, t) => Math.abs(c - (t.pos + t.size / 2)) < Math.abs(c - (a.pos + a.size / 2)) ? t : a);
+      let start = Store.snapTime(timeAt(m) - gest.grab);
+      snapLine = null;
+      if (tr.id === 'V1') {
+        const index = Ops.insertIndex(p, timeAt(m), clip.id);
+        // marker: the insert point in the current layout (the clip is not taken out yet).
+        const others = Ops.onTrack(p, 'V1', clip.id);
+        const marker = index < others.length ? others[index].start : (others.length ? Store.clipEnd(others[others.length - 1]) : 0);
+        gest.target = { trackId: 'V1', index, start: Ops.insertTime(p, index, clip.id), ghost: Math.max(0, start), marker, ok: true };
+      } else {
+        if (snapOn) {
+          const s = Ops.findSnap([start, start + d], snapTargets(clip.id), SNAP_PX / pxps);
+          if (s) { start = Store.snapTime(start + s.delta); snapLine = s.at; }
+        }
+        const r = Ops.resolveFree(Ops.onTrack(p, tr.id, clip.id), start, d, fps);
+        gest.target = { trackId: tr.id, start: r.ok ? r.start : Math.max(0, start), ok: r.ok };
+        if (r.ok && r.start !== start) snapLine = null;
+      }
+      invalidate();
+    }
+    function finishMove(g, cancel) {
+      snapLine = null;
+      const t = g.target;
+      if (!cancel && t && t.ok) {
+        const before = JSON.stringify(Store.project.clips);
+        Ops.move(Store.project, g.clipId, t);
+        if (JSON.stringify(Store.project.clips) !== before) Store.commit('Move');
+      }
+      invalidate();
+    }
+
+    // ----- trim -----
+    function beginTrim(hit, m0, m) {
+      if (Engine.playing) Engine.pause();
+      const c = hit.clip;
+      gest = Object.assign(gest, {
+        mode: 'trim', clipId: c.id, edge: hit.handle, t0: timeAt(m0),
+        orig: hit.handle === 'end' ? Store.clipEnd(c) : c.start,
+        before: structuredClone(Store.project.clips), pm: m
+      });
+      updateTrim(m);
+    }
+    function updateTrim(m) {
+      const p = Store.project;
+      p.clips = structuredClone(gest.before);
+      const clip = p.clips.find(x => x.id === gest.clipId);
+      let t = gest.orig + (timeAt(m) - gest.t0);
+      snapLine = null;
+      if (snapOn && !(clip.trackId === 'V1' && gest.edge === 'start')) {
+        const s = Ops.findSnap([t], snapTargets(clip.id), SNAP_PX / pxps);
+        if (s) { t = s.at; snapLine = s.at; }
+      }
+      const applied = Ops.trim(p, clip.id, gest.edge, t);
+      if (snapLine !== null && Math.abs(applied - snapLine) > 1e-6) snapLine = null;
+      Store.emit('trim');
+    }
+    function finishTrim(g, cancel) {
+      snapLine = null;
+      if (cancel) { Store.revert(); return; }
+      if (JSON.stringify(Store.project.clips) !== JSON.stringify(g.before)) Store.commit('Trim');
+      invalidate();
+    }
+
+    // Auto-scroll near the panel edges on the time axis during a move or trim (§3.7).
+    function autoScroll() {
+      if (autoRaf) return;
+      let last = performance.now();
+      const stepFn = now => {
+        autoRaf = 0;
+        if (!gest || (gest.mode !== 'move' && gest.mode !== 'trim')) return;
+        const dt = Math.min(50, now - last); last = now;
+        const m = gest.pm, lo = head(), hi = dims.main;
+        let v = 0;                                   // px per ms
+        if (m < lo + AUTO_EDGE) v = -AUTO_SPEED * Math.min(1, (lo + AUTO_EDGE - m) / AUTO_EDGE);
+        else if (m > hi - AUTO_EDGE) v = AUTO_SPEED * Math.min(1, (m - (hi - AUTO_EDGE)) / AUTO_EDGE);
+        if (!v) return;
+        viewTime = Math.min(Math.max(0, viewTime + v * dt / pxps), Math.max(Store.projectEnd(), viewTime));
+        Engine.setTime(viewTime);
+        if (gest.mode === 'move') updateMove(gest.pm, gest.pc); else updateTrim(gest.pm);
+        autoRaf = requestAnimationFrame(stepFn);
+      };
+      autoRaf = requestAnimationFrame(stepFn);
+    }
+    function stopAuto() { if (autoRaf) { cancelAnimationFrame(autoRaf); autoRaf = 0; } }
+
     card.addEventListener('wheel', e => {
       e.preventDefault();
       const k = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? dims.main : 1;
       if (e.ctrlKey) { setZoom(pxps * Math.exp(-e.deltaY * k * 0.002)); return; }
+      if (gest) return;
       const d = dims.horiz && Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
       stopInertia();
       if (Engine.playing) Engine.pause();
@@ -1743,8 +2236,40 @@ const Timeline = (() => {
     invalidate();
   }
 
+  // ---------- actions on the selected clip (Clip panel, keyboard) ----------
+  function act(label, fn) {
+    const c = Store.selectedClip();
+    if (!c) return false;
+    if (Engine.playing) Engine.pause();
+    const r = fn(Store.project, c);
+    if (r === false || r == null) return false;
+    Store.commit(label);
+    return true;
+  }
+  const actions = {
+    split: () => act('Split', (p, c) => Ops.split(p, c.id, Engine.time)),
+    duplicate: () => act('Duplicate', (p, c) => { const id = Ops.duplicate(p, c.id); if (id) p.selection = { kind: 'clip', id }; return id; }),
+    remove: () => act('Delete', (p, c) => Ops.remove(p, c.id, false)),
+    rippleRemove: () => act('Ripple delete', (p, c) => Ops.remove(p, c.id, true))
+  };
+
   return {
-    init, importFiles, invalidate, setView, setZoom,
+    init, importFiles, invalidate, setView, setZoom, ops: Ops, actions,
+    // Screen rect of a clip or a track lane (client px). Used by the dev checks.
+    clientRect(id) {
+      const c = Store.project.clips.find(x => x.id === id), tr = c && tracks.find(t => t.id === c.trackId);
+      if (!tr) return null;
+      const a = mainOf(c.start), b = mainOf(Store.clipEnd(c)), r = card.getBoundingClientRect();
+      const [x, y, w, h] = R(a, tr.pos, b - a, tr.size);
+      return { x: r.left + x, y: r.top + y, w, h };
+    },
+    laneRect(trackId) {
+      const tr = tracks.find(t => t.id === trackId), r = card.getBoundingClientRect();
+      const [x, y, w, h] = R(0, tr.pos, dims.main, tr.size);
+      return { x: r.left + x, y: r.top + y, w, h };
+    },
+    get snap() { return snapOn; },
+    set snap(v) { snapOn = !!v; invalidate(); },
     trackOrder, trackSizes, zoomLimits, rulerStep, rulerLabel, thumbLevel,
     get pxPerSec() { return pxps; },
     get viewTime() { return viewTime; },
@@ -1836,7 +2361,6 @@ const Drawer = (() => {
     snapBtn.setAttribute('aria-pressed', 'true');
     edit.append(button('', 'undo', 'Undo', 'undo'), button('', 'redo', 'Redo', 'redo'), snapBtn);
     bar.replaceChildren(nav, tc, edit);
-    // Undo and redo arrive in v0.4.0. Snap toggles its visual state only until v0.4.0.
     bar.addEventListener('click', e => {
       const b = e.target.closest('button');
       if (!b) return;
@@ -1846,10 +2370,14 @@ const Drawer = (() => {
         case 'last': Engine.setTime(Engine.lastFrameTime()); break;
         case 'back': Engine.step(-1); break;
         case 'fwd': Engine.step(1); break;
-        case 'snap': b.setAttribute('aria-pressed', String(b.getAttribute('aria-pressed') !== 'true')); break;
+        case 'undo': Engine.playing && Engine.pause(); Store.undo(); break;
+        case 'redo': Engine.playing && Engine.pause(); Store.redo(); break;
+        case 'snap': Timeline.snap = !Timeline.snap; b.setAttribute('aria-pressed', String(Timeline.snap)); break;
       }
     });
     els.timecode = tc;
+    els.undo = edit.querySelector('[data-action="undo"]');
+    els.redo = edit.querySelector('[data-action="redo"]');
     els.play = nav.querySelector('[data-action="play"]');
     let wasPlaying = null;
     Engine.on(({ time, playing }) => {
@@ -1906,15 +2434,55 @@ const Drawer = (() => {
     for (const p of PANELS) {
       const e = els[p.id];
       e.sec.hidden = !vis.has(p.id);
-      // Panel content is empty in v0.1.0.
+      if (p.id === 'clip' && kind != null) continue;    // built by renderClipPanel
       e.inner.textContent = (p.needsClip && kind == null) ? 'Select a clip' : 'No controls yet.';
+    }
+  }
+
+  // Clip panel (§4.2). Detach audio, speed and reverse arrive in v0.7.0 and v0.11.0.
+  const CLIP_ACTIONS = [
+    ['split', 'Split at playhead'], ['duplicate', 'Duplicate'],
+    ['remove', 'Delete'], ['rippleRemove', 'Ripple delete']
+  ];
+  let clipPanelFor = null;
+  function renderClipPanel(c) {
+    const inner = els.clip.inner;
+    const key = c.id + '|' + c.start + '|' + c.inPoint + '|' + c.outPoint + '|' + c.trackId;
+    if (clipPanelFor === key) return;
+    clipPanelFor = key;
+    const m = Media.get(c.mediaId), fps = Store.fps();
+    const info = document.createElement('div'); info.className = 'dp-info';
+    const name = document.createElement('span'); name.textContent = m ? m.name : c.type;
+    const meta = document.createElement('span');
+    meta.textContent = `${c.trackId} · ${formatTimecode(Store.clipEnd(c) - c.start, fps)}`;
+    info.append(name, meta);
+    const grid = document.createElement('div'); grid.className = 'dp-actions';
+    for (const [id, label] of CLIP_ACTIONS) {
+      const b = document.createElement('button');
+      b.type = 'button'; b.className = 'dp-btn'; b.textContent = label; b.dataset.act = id;
+      b.onclick = () => {
+        if (!Timeline.actions[id]() && id === 'split') Env.notice('Move the playhead inside the clip to split it.');
+      };
+      grid.appendChild(b);
+    }
+    inner.replaceChildren(info, grid);
+  }
+
+  function refresh() {
+    const c = Store.selectedClip();
+    setSelection(c ? c.type : null);
+    if (c) renderClipPanel(c); else clipPanelFor = null;
+    for (const [b, on] of [[els.undo, Store.canUndo], [els.redo, Store.canRedo]]) {
+      b.disabled = !on;
+      b.setAttribute('aria-disabled', String(!on));
     }
   }
 
   function init() {
     buildTransport();
     buildPanels();
-    setSelection(null);
+    Store.on(refresh);
+    refresh();
   }
 
   return {
@@ -2194,6 +2762,92 @@ const Tests = (() => {
 
 
 
+    // ---- v0.4.0 ----
+    const O = Timeline.ops;
+    // Clips without media (image type: no source limit) to test the pure operations.
+    function mk(spec) {
+      Store.reset(); Media.clear();
+      const p = Store.project;
+      for (const [id, trackId, start, len, type = 'image', inPoint = 0] of spec) {
+        const c = Store.makeClip({ type, trackId, start, inPoint, outPoint: inPoint + len });
+        c.id = id; p.clips.push(c);
+      }
+      return p;
+    }
+    const pos = (p, track) => O.onTrack(p, track).map(c => `${c.id}@${+c.start.toFixed(4)}+${+O.dur(c).toFixed(4)}`).join(' ');
+    test('Edit: free-track overlap resolution', () => {
+      const p = mk([['a', 'V2', 0, 2], ['b', 'V2', 4, 2]]), others = O.onTrack(p, 'V2');
+      eq(JSON.stringify(O.resolveFree(others, 2.5, 1, 30)), '{"start":2.5,"ok":true}', 'fits');
+      eq(JSON.stringify(O.resolveFree(others, 1, 1, 30)), '{"start":2,"ok":true}', 'moves into the gap');
+      eq(O.resolveFree(others, 4.5, 1, 30).ok, false, 'more than 1 s away: cancel');
+      eq(JSON.stringify(O.resolveFree(others, 5.5, 1, 30)), '{"start":6,"ok":true}', 'after the last clip');
+      eq(O.resolveFree(others, 1, 3, 30).start, 6, 'gap too small: next free place');
+    });
+    test('Edit: V1 delete ripples; free-track ripple delete', () => {
+      let p = mk([['a', 'V1', 0, 5], ['b', 'V1', 5, 5], ['c', 'V1', 10, 5]]);
+      O.remove(p, 'b'); eq(pos(p, 'V1'), 'a@0+5 c@5+5');
+      p = mk([['a', 'V2', 1, 2], ['b', 'V2', 4, 2], ['c', 'V2', 8, 1]]);
+      O.remove(p, 'a', false); eq(pos(p, 'V2'), 'b@4+2 c@8+1', 'delete leaves the gap');
+      O.remove(p, 'b', true); eq(pos(p, 'V2'), 'c@6+1', 'ripple delete closes it');
+    });
+    test('Edit: split at playhead (and keyframes stay on source frames)', () => {
+      const p = mk([['a', 'V1', 0, 5, 'video', 1], ['b', 'V1', 5, 5]]);
+      p.clips[0].keys = { opacity: [{ t: 1, v: 0 }, { t: 4, v: 100 }] };
+      const id = O.split(p, 'a', 2);
+      eq(pos(p, 'V1'), `a@0+2 ${id}@2+3 b@5+5`);
+      const r = p.clips.find(c => c.id === id);
+      eq(r.inPoint, 3, 'right in-point'); eq(p.clips[0].outPoint, 3, 'left out-point');
+      eq(r.keys.opacity.map(k => k.t).join(','), '-1,2', 'right keys shifted');
+      eq(O.split(p, 'a', 0), null, 'not at an edge');
+    });
+    test('Edit: duplicate on V1 and on a free track', () => {
+      let p = mk([['a', 'V1', 0, 2], ['b', 'V1', 2, 3]]);
+      const d = O.duplicate(p, 'a');
+      eq(pos(p, 'V1'), `a@0+2 ${d}@2+2 b@4+3`);
+      p = mk([['a', 'V2', 0, 2], ['b', 'V2', 2.5, 1]]);
+      const e = O.duplicate(p, 'a');
+      eq(pos(p, 'V2'), `a@0+2 b@2.5+1 ${e}@3.5+2`, 'next free place');
+    });
+    test('Edit: move on V1 (insert) and between tracks', () => {
+      const p = mk([['a', 'V1', 0, 1], ['b', 'V1', 1, 2], ['c', 'V1', 3, 3]]);
+      eq(O.insertIndex(p, 5.9, 'a'), 2); eq(O.insertTime(p, 2, 'a'), 5);
+      O.move(p, 'a', { trackId: 'V1', index: 2 }); eq(pos(p, 'V1'), 'b@0+2 c@2+3 a@5+1');
+      O.move(p, 'c', { trackId: 'V2', start: 4 }); eq(pos(p, 'V1'), 'b@0+2 a@2+1'); eq(pos(p, 'V2'), 'c@4+3');
+      O.move(p, 'c', { trackId: 'V1', index: 1 }); eq(pos(p, 'V1'), 'b@0+2 c@2+3 a@5+1');
+    });
+    test('Edit: trim limits', () => {
+      let p = mk([['a', 'V2', 2, 2], ['b', 'V2', 5, 2]]);
+      eq(O.trim(p, 'b', 'start', 1), 4, 'start stops at the previous clip');
+      eq(O.trim(p, 'a', 'end', 9), 4, 'end stops at the next clip');
+      eq(O.trim(p, 'a', 'end', 0), 2 + 1 / 30, 'min length 1 frame');
+      p = mk([['v', 'V2', 3, 4, 'video', 1]]);
+      eq(O.trim(p, 'v', 'start', 0), 2, 'video start stops at source in-point 0');
+      eq(p.clips[0].inPoint, 0);
+      p = mk([['a', 'V1', 0, 2], ['b', 'V1', 2, 2]]);
+      O.trim(p, 'a', 'end', 3); eq(pos(p, 'V1'), 'a@0+3 b@3+2', 'V1 trim ripples');
+      O.trim(p, 'a', 'start', 1); eq(pos(p, 'V1'), 'a@0+2 b@2+2', 'V1 start trim keeps V1 packed');
+    });
+    test('Edit: snap finder', () => {
+      eq(JSON.stringify(O.findSnap([1, 3], [0, 3.2, 5], 0.3)), '{"delta":0.20000000000000018,"at":3.2}');
+      eq(O.findSnap([1], [2], 0.3), null);
+    });
+    test('Undo/redo', () => {
+      const p = mk([['a', 'V1', 0, 2], ['b', 'V1', 2, 2]]);
+      Store.commit('setup');
+      Store.select('b');
+      O.remove(Store.project, 'a'); Store.commit('Delete');
+      eq(pos(Store.project, 'V1'), 'b@0+2');
+      eq(Store.undo(), 'Delete'); eq(pos(Store.project, 'V1'), 'a@0+2 b@2+2');
+      eq(Store.project.selection.id, 'b', 'selection kept');
+      eq(Store.redo(), 'Delete'); eq(pos(Store.project, 'V1'), 'b@0+2');
+      Store.undo(); O.split(Store.project, 'a', 1); Store.commit('Split');
+      ok(!Store.canRedo, 'new commit clears redo');
+      for (let i = 0; i < 120; i++) { Store.project.name = 'n' + i; Store.commit('n'); }
+      let n = 0; while (Store.undo()) n++;
+      eq(n, 100, 'max 100 steps');
+    });
+    Store.reset(); Media.clear(); Engine.setTime(0);
+
     show();
     return results;
   }
@@ -2226,11 +2880,22 @@ const Tests = (() => {
 
 /* ===== Keyboard ===== */
 // Space: play/pause (Space + mouse drag on the preview pans instead). Arrows: step 1 frame. Home/End: first/last frame.
+// Ctrl/Cmd+Z: undo. Ctrl/Cmd+Shift+Z or Ctrl+Y: redo. Delete/Backspace: delete (Shift: ripple delete). S: split. Esc: clear selection.
 function initKeys() {
   const typing = e => e.target.closest && e.target.closest('input, textarea, select, [contenteditable]');
   window.addEventListener('keydown', e => {
-    if (typing(e) || e.ctrlKey || e.metaKey || e.altKey) return;
+    if (typing(e)) return;
+    const mod = e.ctrlKey || e.metaKey;
+    if (mod && !e.altKey) {
+      if (e.code === 'KeyZ') { e.preventDefault(); Engine.playing && Engine.pause(); e.shiftKey ? Store.redo() : Store.undo(); }
+      else if (e.code === 'KeyY') { e.preventDefault(); Engine.playing && Engine.pause(); Store.redo(); }
+      return;
+    }
+    if (e.altKey) return;
     switch (e.code) {
+      case 'Delete': case 'Backspace': e.preventDefault(); e.shiftKey ? Timeline.actions.rippleRemove() : Timeline.actions.remove(); break;
+      case 'KeyS': Timeline.actions.split(); break;
+      case 'Escape': Store.select(null); break;
       case 'Space': e.preventDefault(); if (!e.repeat) Preview.spaceDown(); break;
       case 'ArrowLeft': e.preventDefault(); Engine.step(-1); break;
       case 'ArrowRight': e.preventDefault(); Engine.step(1); break;

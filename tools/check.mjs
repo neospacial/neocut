@@ -151,7 +151,10 @@ if (+version.split('.')[1] >= 3) {
     await p.waitForTimeout(300);
     const box = await p.locator('#timeline .card').boundingBox();
     const horiz = w > h;
-    const cx = box.x + box.width / 2, cy = box.y + box.height / 2 + (horiz ? 10 : 0);
+    // Drag on an empty track (A2): a mouse drag on a clip moves the clip (v0.4.0+).
+    const a2 = await p.evaluate(() => Timeline.tracks.find(t => t.id === 'A2'));
+    const cx = horiz ? box.x + box.width / 2 : box.x + a2.pos + a2.size / 2;
+    const cy = horiz ? box.y + a2.pos + a2.size / 2 : box.y + box.height / 2;
     const pxps = await p.evaluate(() => Timeline.pxPerSec);
     // Drag 60 px toward the start of the main axis: time moves forward by 60 / pxps.
     await p.mouse.move(cx, cy);
@@ -201,6 +204,138 @@ if (+version.split('.')[1] >= 3) {
     await p.click('[aria-label="Mute V1"]');
     if (errors.length) fail(`${w}x${h} errors: ` + errors.join(' | '));
     console.log(`scrub ${w}x${h}: t=${r.t.toFixed(3)} (exp ${exp.toFixed(3)}) video=${r.vt.toFixed(3)} thumbs=${r.thumbs} inertia ${tUp.toFixed(2)}->${tAfter.toFixed(2)} (${fAfter - fUp} preview frames) zoom ${pxps.toFixed(0)}->${px2.toFixed(0)}`);
+    await ctx.close();
+  }
+}
+
+
+// Editing with mouse and with touch, both layouts (v0.4.0+).
+if (+version.split('.')[1] >= 4) {
+  for (const input of ['mouse', 'touch']) for (const [w, h] of [[1280, 720], [390, 844]]) {
+    const ctx = await browser.newContext({ viewport: { width: w, height: h }, deviceScaleFactor: 1, hasTouch: input === 'touch' });
+    const p = await ctx.newPage();
+    const errors = [];
+    p.on('pageerror', e => errors.push(e.message));
+    await p.goto(full);
+    const cdp = await ctx.newCDPSession(p);
+    const horiz = w > h;
+    const tag = `edit ${input} ${w}x${h}`;
+    await p.evaluate(async () => {
+      const files = [];
+      for (const [n, col] of [['A', '#c33'], ['B', '#3c3'], ['C', '#33c']]) {
+        const c = new OffscreenCanvas(160, 90), g = c.getContext('2d');
+        g.fillStyle = col; g.fillRect(0, 0, 160, 90); g.fillStyle = '#fff'; g.font = '60px sans-serif'; g.fillText(n, 60, 70);
+        files.push(new File([await c.convertToBlob()], n + '.png', { type: 'image/png' }));
+      }
+      await Timeline.importFiles(files);
+    });
+    // Zoom so the 15 s project fills about 80 % of the panel, centered.
+    await p.evaluate(h => { const r = document.querySelector('#timeline .card').getBoundingClientRect(); Timeline.setZoom((h ? r.width : r.height) * 0.8 / 15); Timeline.setView(7.5); }, horiz);
+    await p.waitForTimeout(100);
+    const ids = await p.evaluate(() => Store.project.clips.map(c => c.id));
+    const [A, B, C] = ids;
+    const rect = id => p.evaluate(id => Timeline.clientRect(id), id);
+    const lane = id => p.evaluate(id => Timeline.laneRect(id), id);
+    const order = () => p.evaluate(() => Timeline.ops.onTrack(Store.project, 'V1').map(c => c.id + '@' + +c.start.toFixed(3)).join(' '));
+    const ctr = r => [r.x + r.w / 2, r.y + r.h / 2];
+    const along = (x, y, d) => horiz ? [x + d, y] : [x, y + d];   // move d px on the time axis
+    const tp = (type, x, y) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: type === 'touchEnd' ? [] : [{ x, y }] });
+    async function tap([x, y]) {
+      if (input === 'mouse') await p.mouse.click(x, y);
+      else { await tp('touchStart', x, y); await tp('touchEnd'); }
+      await p.waitForTimeout(80);
+    }
+    async function drag([x0, y0], [x1, y1], { lift = false } = {}) {
+      const steps = 12;
+      if (input === 'mouse') {
+        await p.mouse.move(x0, y0); await p.mouse.down();
+        for (let i = 1; i <= steps; i++) await p.mouse.move(x0 + (x1 - x0) * i / steps, y0 + (y1 - y0) * i / steps);
+        await p.waitForTimeout(150); await p.mouse.up();
+      } else {
+        await tp('touchStart', x0, y0);
+        if (lift) await p.waitForTimeout(500);       // long press
+        for (let i = 1; i <= steps; i++) await tp('touchMove', x0 + (x1 - x0) * i / steps, y0 + (y1 - y0) * i / steps);
+        await p.waitForTimeout(150); await tp('touchEnd');
+      }
+      await p.waitForTimeout(100);
+    }
+    const sel = () => p.evaluate(() => Store.project.selection && Store.project.selection.id);
+    const pxps = await p.evaluate(() => Timeline.pxPerSec);
+
+    // 1. Tap selects; tap on empty space clears.
+    await tap(ctr(await rect(B)));
+    if (await sel() !== B) fail(`${tag}: tap did not select B`);
+    const a2 = await lane('A2');
+    await tap(ctr(a2));
+    if (await sel() !== null) fail(`${tag}: tap on empty did not clear`);
+    // 2. Trim the end of B by +1 s (ripples C), then undo.
+    await tap(ctr(await rect(B)));
+    let r = await rect(B);
+    const endPt = horiz ? [r.x + r.w - 4, r.y + r.h / 2] : [r.x + r.w / 2, r.y + r.h - 4];
+    await drag(endPt, along(...endPt, pxps * 1));
+    let o = await order();
+    if (o !== `${A}@0 ${B}@5 ${C}@11`) fail(`${tag}: trim end ${o}`);
+    await p.click('[data-action="undo"]');
+    o = await order();
+    if (o !== `${A}@0 ${B}@5 ${C}@10`) fail(`${tag}: undo trim ${o}`);
+    // 3. Trim start of B by +1 s (V1: start stays, length shrinks).
+    r = await rect(B);
+    const startPt = horiz ? [r.x + 4, r.y + r.h / 2] : [r.x + r.w / 2, r.y + 4];
+    await drag(startPt, along(...startPt, pxps * 1));
+    o = await order();
+    const inB = await p.evaluate(id => Store.project.clips.find(c => c.id === id).inPoint, B);
+    if (o !== `${A}@0 ${B}@5 ${C}@9` || inB !== 0) fail(`${tag}: trim start ${o} in=${inB} ` + JSON.stringify(await p.evaluate(() => [Timeline.viewTime, Timeline.pxPerSec])) + ' pxps0=' + pxps);   // image: outPoint shrinks
+    await p.click('[data-action="undo"]');
+    // 4. Move A after C (touch: long press first).
+    const ca = ctr(await rect(A));
+    const cc = await rect(C);
+    const target = horiz ? [cc.x + cc.w * 0.8, ca[1]] : [ca[0], cc.y + cc.h * 0.8];
+    if (input === 'mouse') { await p.mouse.move(...ca); await p.mouse.down(); for (let i = 1; i <= 12; i++) await p.mouse.move(ca[0] + (target[0] - ca[0]) * i / 12, ca[1] + (target[1] - ca[1]) * i / 12); }
+    else { await tp('touchStart', ...ca); await p.waitForTimeout(500); for (let i = 1; i <= 12; i++) await tp('touchMove', ca[0] + (target[0] - ca[0]) * i / 12, ca[1] + (target[1] - ca[1]) * i / 12); }
+    await p.waitForTimeout(150);
+    if (shots && input === 'mouse') await p.screenshot({ path: `${shots}/v${version}-move-${w}x${h}.png` });
+    if (input === 'mouse') await p.mouse.up(); else await tp('touchEnd');
+    await p.waitForTimeout(100);
+    o = await order();
+    if (o !== `${B}@0 ${C}@5 ${A}@10`) fail(`${tag}: move on V1 ${o}`);
+    // 5. Move C to V2 (cross-track); V1 closes the gap.
+    const c5 = ctr(await rect(C)), v2 = await lane('V2');
+    const to = horiz ? [c5[0], v2.y + v2.h / 2] : [v2.x + v2.w / 2, c5[1]];
+    await drag(c5, to, { lift: true });
+    o = await order();
+    const cOn = await p.evaluate(id => { const c = Store.project.clips.find(x => x.id === id); return c.trackId + '@' + c.start; }, C);
+    if (o !== `${B}@0 ${A}@5` || cOn !== 'V2@5') fail(`${tag}: cross-track ${o} / C ${cOn}`);
+    // 6. A drop onto an occupied free-track place more than 1 s from a free place is cancelled.
+    const b6 = ctr(await rect(B)), c6 = await rect(C);
+    const to6 = horiz ? [c6.x + c6.w / 2, c6.y + c6.h / 2] : [c6.x + c6.w / 2, c6.y + c6.h / 2];
+    await drag(b6, to6, { lift: true });
+    o = await order();
+    if (o !== `${B}@0 ${A}@5`) fail(`${tag}: invalid drop not cancelled ${o}`);
+    // 7. Split B at 2 s with the Clip panel; duplicate; delete; ripple delete.
+    const rb7 = await rect(B);
+    const s7 = await sel();
+    await tap(ctr(rb7));
+    if (await sel() !== B) fail(`${tag}: tap B before split: rect ${JSON.stringify(rb7)} sel before ${s7} after ${await sel()} ` + JSON.stringify(await p.evaluate(() => [Timeline.viewTime, Timeline.tracks])));
+    await p.evaluate(() => Engine.setTime(2));
+    await p.click('[data-act="split"]');
+    let n = await p.evaluate(() => Store.project.clips.length);
+    if (n !== 4) fail(`${tag}: split (${n} clips) ` + JSON.stringify(await p.evaluate(() => ({ t: Engine.time, sel: Store.project.selection, clips: Store.project.clips.map(c => [c.id, c.trackId, c.start, c.inPoint, c.outPoint]) }))));
+    await p.click('[data-act="duplicate"]');
+    n = await p.evaluate(() => Store.project.clips.length);
+    if (n !== 5) fail(`${tag}: duplicate (${n} clips)`);
+    await p.click('[data-act="remove"]');
+    n = await p.evaluate(() => [Store.project.clips.length, Store.projectEnd()]);
+    if (n[0] !== 4 || n[1] !== 10) fail(`${tag}: delete ${n}`);
+    // 8. Undo all the way, then redo once.
+    for (let i = 0; i < 5; i++) await p.click('[data-action="undo"]');   // delete, duplicate, split, 2 moves
+    o = await order();
+    if (o !== `${A}@0 ${B}@5 ${C}@10`) fail(`${tag}: undo to start ${o}`);
+    await p.click('[data-action="undo"]');                                   // the import
+    if (await order() !== '' || !(await p.isDisabled('[data-action="undo"]'))) fail(`${tag}: undo import`);
+    await p.click('[data-action="redo"]');
+    if (await order() !== `${A}@0 ${B}@5 ${C}@10`) fail(`${tag}: redo import`);
+    if (errors.length) fail(`${tag} errors: ` + errors.join(' | '));
+    console.log(`${tag}: done`);
     await ctx.close();
   }
 }
