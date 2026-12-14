@@ -439,6 +439,101 @@ if (+version.split('.')[1] >= 5) {
   }
 }
 
+
+// Keyframes: slider row buttons, auto-key, interpolation in the preview and during playback (v0.6.0+).
+if (+version.split('.')[1] >= 6) {
+  for (const [w, h] of [[1280, 720], [390, 844]]) {
+    const { p, ctx, errors } = await page(full, { width: w, height: h });
+    const tag = `keys ${w}x${h}`;
+    await p.evaluate(async () => {
+      const oc = new OffscreenCanvas(320, 180), g = oc.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, 320, 180);
+      await Timeline.importFiles([new File([await oc.convertToBlob()], 'white.png', { type: 'image/png' })]);
+      Store.select(Store.project.clips[0].id); Engine.setTime(0);
+    });
+    if (await p.getAttribute('[data-panel="compositing"]', 'data-open') === null) await p.click('#dp-head-compositing');
+    const row = '[data-param="opacity"]';
+    await p.locator(row).scrollIntoViewIfNeeded();
+    const keysOf = () => p.evaluate(() => JSON.stringify((Store.selectedClip().keys.opacity || []).map(k => [+k.t.toFixed(3), +k.v.toFixed(1)])));
+    const st = () => p.evaluate(r => { const q = s => document.querySelector(r + ' ' + s); return [q('.sl-key').getAttribute('aria-pressed'), q('.sl-prev').hidden, q('.sl-prev').disabled, q('.sl-next').disabled, q('.sl-val').textContent].join(','); }, row);
+    if (await st() !== 'false,true,true,true,100%') fail(`${tag}: initial row ${await st()}`);
+    // + at t=0: first key.
+    await p.click(`${row} .sl-key`);
+    if (await keysOf() !== '[[0,100]]') fail(`${tag}: add key ${await keysOf()}`);
+    if (await st() !== 'true,false,true,true,100%') fail(`${tag}: on key ${await st()}`);
+    // Move to t=2 and drag the slider to the left end: auto-key.
+    await p.evaluate(() => Engine.setTime(2));
+    await p.waitForTimeout(50);
+    if (!(await st()).startsWith('false,false,false,true')) fail(`${tag}: off key ${await st()}`);
+    const sl = p.locator(`${row} .sl-range`), sb = await sl.boundingBox();
+    await p.mouse.move(sb.x + sb.width * 0.6, sb.y + sb.height / 2); await p.mouse.down();
+    for (let i = 1; i <= 6; i++) await p.mouse.move(sb.x + sb.width * (0.6 - i * 0.12), sb.y + sb.height / 2);
+    await p.mouse.up();
+    if (await keysOf() !== '[[0,100],[2,0]]') fail(`${tag}: auto-key ${await keysOf()}`);
+    await p.click('[data-action="undo"]');
+    if (await keysOf() !== '[[0,100]]') fail(`${tag}: one undo removes the auto-key ${await keysOf()}`);
+    await p.click('[data-action="redo"]');
+    // Between keys: value and preview follow the playhead.
+    await p.evaluate(() => Engine.setTime(1));
+    await p.waitForTimeout(200);
+    const v1 = (await st()).split(',')[4];
+    if (v1 !== '50%') fail(`${tag}: value at t=1 ${v1}`);
+    const box = await p.locator('#preview-canvas').boundingBox();
+    const png = await p.screenshot({ clip: { x: box.x + box.width / 2, y: box.y + box.height / 2, width: 1, height: 1 } });
+    const px = await p.evaluate(async b64 => { const u = Uint8Array.from(atob(b64), c => c.charCodeAt(0)); const bm = await createImageBitmap(new Blob([u])); const c = new OffscreenCanvas(1, 1), g = c.getContext('2d'); g.drawImage(bm, 0, 0); return g.getImageData(0, 0, 1, 1).data[0]; }, png.toString('base64'));
+    if (Math.abs(px - 128) > 12) fail(`${tag}: preview at 50% opacity ${px}`);
+    // Type a value off a key: adds a key there.
+    await p.click(`${row} .sl-val`);
+    const eo = await p.evaluate(() => { const d = document.getElementById('drawer').getBoundingClientRect(); return [...document.querySelectorAll('#drawer .sl-top *')].filter(e => e.getBoundingClientRect().right > d.right + 0.5).map(e => e.className); });
+    if (eo.length) fail(`${tag}: value box row past the edge: ${eo}`);
+    await p.fill('.sl-edit', '80'); await p.keyboard.press('Enter');
+    if (await keysOf() !== '[[0,100],[1,80],[2,0]]') fail(`${tag}: typed key ${await keysOf()}`);
+    // Double-tap the label on a key: that key goes to the default.
+    await p.click(`${row} .sl-label`); await p.click(`${row} .sl-label`);
+    if (await keysOf() !== '[[0,100],[1,100],[2,0]]') fail(`${tag}: reset key ${await keysOf()}`);
+    // ◀ ▶ jump between keys; ◆ removes.
+    await p.click(`${row} .sl-prev`);
+    if (await p.evaluate(() => Engine.time) !== 0) fail(`${tag}: prev`);
+    await p.click(`${row} .sl-next`); await p.click(`${row} .sl-next`);
+    if (await p.evaluate(() => Engine.time) !== 2) fail(`${tag}: next twice`);
+    await p.click(`${row} .sl-key`);
+    if (await keysOf() !== '[[0,100],[1,100]]') fail(`${tag}: remove key ${await keysOf()}`);
+    await p.click('[data-action="undo"]');
+    // Nothing in the drawer may be scrolled or overflow sideways (narrow drawer in vertical mode).
+    const sx = await p.evaluate(() => {
+      const o = [];
+      for (const e of document.querySelectorAll('#drawer, #drawer *')) if (e.scrollLeft) o.push(`${e.id || e.className} scrolled ${e.scrollLeft}`);
+      const d = document.getElementById('drawer').getBoundingClientRect();
+      for (const e of document.querySelectorAll('#drawer .sl-top *')) { const r = e.getBoundingClientRect(); if (r.width && r.right > d.right + 0.5) o.push(`${e.className} past the edge`); }
+      return o;
+    });
+    if (sx.length) fail(`${tag}: drawer sideways: ${sx.slice(0, 3).join('; ')}`);
+    // Keyframe dots on the selected clip are drawn on the timeline.
+    if (shots) await p.screenshot({ path: `${shots}/v${version}-keys-${w}x${h}.png` });
+    // Playback: the drawn opacity matches the curve at every frame.
+    const bad = await p.evaluate(async () => {
+      const c = Store.selectedClip(), errs = [];
+      Engine.setTime(0); Engine.unlock(); await Engine.play();
+      await new Promise(res => {
+        const t0 = performance.now();
+        (function f() {
+          const L = Engine.layers();
+          if (L !== 'wait' && L.length) {
+            const t = Engine.time, want = t <= 1 ? 100 : t >= 2 ? 0 : 100 - 100 * (t - 1);
+            if (Math.abs(L[0].params.opacity - want) > 0.01) errs.push([t, L[0].params.opacity, want]);
+          }
+          if (performance.now() - t0 < 2500) requestAnimationFrame(f); else res();
+        })();
+      });
+      Engine.pause();
+      return errs.slice(0, 3);
+    });
+    if (bad.length) fail(`${tag}: playback curve ${JSON.stringify(bad)}`);
+    if (errors.length) fail(`${tag} errors: ` + errors.join(' | '));
+    console.log(`${tag}: keys ${await keysOf()} preview@50% ${px}`);
+    await ctx.close();
+  }
+}
+
 // Error screen when a feature is missing.
 {
   const ctx = await browser.newContext();

@@ -181,18 +181,30 @@ svg { display: block; }
 
 /* Slider rows (§4.3) */
 .sl { padding: 6px 0 2px; }
-.sl-top { display: flex; align-items: center; gap: 6px; min-height: 24px; }
-.sl-label { flex: 1 1 auto; color: var(--c-text); font-size: var(--fs-s); cursor: pointer; touch-action: manipulation; }
+.sl-top { display: flex; flex-wrap: wrap; align-items: center; column-gap: 6px; min-height: 24px; }
+/* Value and keyframe buttons stay together; in a narrow drawer they move under the label, right-aligned. */
+.sl-right { display: flex; align-items: center; gap: 6px; margin-left: auto; }
+.sl-label { flex: 1 0 auto; white-space: nowrap; color: var(--c-text); font-size: var(--fs-s); cursor: pointer; touch-action: manipulation; }
 .sl-val {
   flex: none; min-width: 56px; padding: 2px 6px; border-radius: 4px; text-align: right;
   color: var(--c-text-dim); font-size: var(--fs-s); font-variant-numeric: tabular-nums;
 }
 .sl-val:hover { background: var(--c-panel-3); color: var(--c-text); }
 .sl-edit {
-  width: 80px; padding: 2px 6px; border: 1px solid var(--c-accent); border-radius: 4px;
+  width: 64px; min-width: 0; padding: 2px 4px; border: 1px solid var(--c-accent); border-radius: 4px;
   background: var(--c-panel); color: var(--c-text); font: inherit; font-size: var(--fs-s); text-align: right;
 }
 .sl-keys { flex: none; display: flex; gap: 2px; }
+.sl-kb {
+  position: relative; display: grid; place-items: center; width: 28px; height: 28px; border-radius: 6px;
+  color: var(--c-text-dim); touch-action: manipulation;
+}
+.sl-kb::after { content: ""; position: absolute; inset: -8px 0; }   /* 44 px tall hit area, no overlap */
+.sl-kb svg { width: 16px; height: 16px; }
+.sl-kb:hover:not(:disabled) { background: var(--c-panel-3); color: var(--c-text); }
+.sl-kb:disabled { opacity: .3; cursor: default; }
+.sl-kb[hidden] { display: none; }
+.sl-key[aria-pressed="true"] { color: var(--c-accent); }
 .sl-range { display: block; width: 100%; height: var(--hit); margin: 0; background: none; cursor: pointer; -webkit-appearance: none; appearance: none; }
 .sl-range::-webkit-slider-runnable-track { height: 4px; border-radius: 2px; background: var(--c-panel-3); }
 .sl-range::-webkit-slider-thumb {
@@ -250,7 +262,7 @@ svg { display: block; }
 }
 
 .drawer-scroll {
-  flex: 1 1 auto; overflow-y: auto; overscroll-behavior: contain;
+  flex: 1 1 auto; overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain;
   -webkit-overflow-scrolling: touch; padding: 4px 0 12px;
 }
 .dp { border-bottom: 1px solid var(--c-line); }
@@ -262,11 +274,11 @@ svg { display: block; }
 .dp-head .chev { width: 16px; height: 16px; color: var(--c-text-dim); transition: transform var(--dur-panel) var(--ease); }
 .dp[data-open] .dp-head .chev { transform: rotate(90deg); }
 .dp-wrap {
-  display: grid; grid-template-rows: 0fr;
+  display: grid; grid-template-rows: 0fr; grid-template-columns: minmax(0, 1fr);   /* never wider than the drawer */
   transition: grid-template-rows var(--dur-panel) var(--ease);
 }
 .dp[data-open] .dp-wrap { grid-template-rows: 1fr; }
-.dp-body { overflow: hidden; min-height: 0; }
+.dp-body { overflow: clip; min-height: 0; min-width: 0; }   /* clip, not hidden: focus must not scroll it sideways */
 .dp-inner { padding: 0 12px 12px; color: var(--c-text-dim); font-size: var(--fs-s); }
 .dp-foot { padding: 12px; color: var(--c-text-dim); font-size: var(--fs-s); opacity: .6; }
 
@@ -327,7 +339,7 @@ svg { display: block; }
 
 <script>
 'use strict';
-const APP_VERSION = '0.5.0';
+const APP_VERSION = '0.6.0';
 
 /* ===== MODULE: Env ===== */
 const Env = (() => {
@@ -566,6 +578,79 @@ const Store = (() => {
   return api;
 })();
 /* ===== END MODULE: Store ===== */
+
+/* ===== MODULE: Keys ===== */
+// Keyframes (§4.5). clip.keys[param] = [{ t, v }] sorted by t; t is seconds from the clip start, on the frame grid.
+const Keys = (() => {
+  const snap = (t, fps) => Math.round(t * fps) / fps;
+  const has = (clip, param) => !!(clip.keys && clip.keys[param] && clip.keys[param].length);
+
+  // Value at timeline time t: hold before the first and after the last key, linear between.
+  function value(clip, param, t) {
+    const list = clip.keys && clip.keys[param];
+    if (!list || !list.length) return clip.params[param];
+    const local = t - clip.start;
+    if (local <= list[0].t) return list[0].v;
+    const last = list[list.length - 1];
+    if (local >= last.t) return last.v;
+    let i = 0;
+    while (list[i + 1].t <= local) i++;
+    const a = list[i], b = list[i + 1];
+    return a.v + (b.v - a.v) * (local - a.t) / (b.t - a.t);
+  }
+  // All parameters at timeline time t. Returns clip.params itself when the clip has no keys.
+  function params(clip, t) {
+    if (!clip.keys || !Object.keys(clip.keys).length) return clip.params;
+    const out = { ...clip.params };
+    for (const k of Object.keys(clip.keys)) if (has(clip, k)) out[k] = value(clip, k, t);
+    return out;
+  }
+  // Local time of the playhead in a clip, on the grid, kept inside the clip (first to last frame).
+  function localAt(clip, t, fps) {
+    const len = Math.max(0, snap((clip.outPoint - clip.inPoint) / clip.speed, fps) - 1 / fps);
+    return Math.min(Math.max(0, snap(t - clip.start, fps)), len);
+  }
+  // Index of the key at local time lt (within half a frame), or -1.
+  function indexAt(clip, param, lt, fps) {
+    const list = has(clip, param) ? clip.keys[param] : [];
+    return list.findIndex(k => Math.abs(k.t - lt) < 0.5 / fps);
+  }
+  // Add or update the key at local time lt.
+  function set(clip, param, lt, v, fps) {
+    if (!clip.keys) clip.keys = {};
+    const list = clip.keys[param] || (clip.keys[param] = []);
+    const i = indexAt(clip, param, lt, fps);
+    if (i >= 0) { list[i].v = v; return; }
+    lt = snap(lt, fps);
+    let j = 0;
+    while (j < list.length && list[j].t < lt) j++;
+    list.splice(j, 0, { t: lt, v });
+  }
+  // Remove key i. The last key's value becomes the static value, so nothing jumps.
+  function remove(clip, param, i) {
+    const list = clip.keys[param];
+    const [k] = list.splice(i, 1);
+    if (!list.length) { delete clip.keys[param]; clip.params[param] = k.v; }
+  }
+  // Nearest key strictly before / after local time lt (null if none).
+  function prev(clip, param, lt, fps) {
+    const list = has(clip, param) ? clip.keys[param] : [];
+    for (let i = list.length - 1; i >= 0; i--) if (list[i].t < lt - 0.5 / fps) return list[i];
+    return null;
+  }
+  function next(clip, param, lt, fps) {
+    const list = has(clip, param) ? clip.keys[param] : [];
+    return list.find(k => k.t > lt + 0.5 / fps) || null;
+  }
+  // Local times of all keys of a clip, merged and sorted (keyframe dots, §3.9).
+  function times(clip) {
+    const set = new Set();
+    for (const list of Object.values(clip.keys || {})) for (const k of list) set.add(k.t);
+    return [...set].sort((a, b) => a - b);
+  }
+  return { value, params, localAt, indexAt, set, remove, prev, next, times, has };
+})();
+/* ===== END MODULE: Keys ===== */
 
 /* ===== MODULE: Media ===== */
 const Media = (() => {
@@ -1435,8 +1520,8 @@ const Engine = (() => {
       needed.add(e);
       const track = Store.track(c.trackId);
       const silent = (track && track.mute) || (c.type === 'video' && c.audioDetached);
-      e.gain.gain.value = silent ? 0 : c.params.volume / 100;
-      e.pan.pan.value = c.params.pan / 100;
+      e.gain.gain.value = silent ? 0 : Keys.value(c, 'volume', t) / 100;
+      e.pan.pan.value = Keys.value(c, 'pan', t) / 100;
       const el = e.el;
       if (active) {
         const src = sourceTime(c, t, m);
@@ -1457,8 +1542,8 @@ const Engine = (() => {
     for (const pool of [pools.video, pools.audio]) for (const e of pool) if (e.clipId && !needed.has(e)) release(e);
   }
 
-  // Parameter values of a clip at timeline time t. Keyframes arrive in v0.6.0.
-  function params(c, t) { return c.params; }
+  // Parameter values of a clip at timeline time t (keyframes, §4.5).
+  function params(c, t) { return Keys.params(c, t); }
 
   // Visible layers from bottom (V1) to top (V2) at the current time (§6.1).
   // Returns an array of layers, or 'wait' if a video frame is not ready (keep the last frame).
@@ -2132,6 +2217,17 @@ const Timeline = (() => {
       g.fillRect(...R(m + hw / 2 - 1, pos + size * 0.3, 2, size * 0.4));
       g.fillStyle = colors.accent;
     }
+    // Keyframe dots (all parameters merged, §3.9): diamonds near the bottom (right edge in vertical mode).
+    const r = Math.max(2.5, Math.min(4.5, size / 8)), cc = pos + size - r - 3;
+    for (const t of Keys.times(c)) {
+      const m = mainOf(c.start + t);
+      if (m < a - 0.5 || m > b + 0.5) continue;      // keys outside the clip range are not drawn
+      const [x, y] = dims.horiz ? [m, cc] : [cc, m];
+      g.beginPath();
+      g.moveTo(x, y - r); g.lineTo(x + r, y); g.lineTo(x, y + r); g.lineTo(x - r, y); g.closePath();
+      g.fillStyle = colors.accent; g.fill();
+      g.lineWidth = 1; g.strokeStyle = 'rgba(0,0,0,.6)'; g.stroke();
+    }
   }
 
   // Move: ghost at the drop target, insert marker on V1, red when the drop is not possible (§3.6, §3.7).
@@ -2723,7 +2819,7 @@ const Drawer = (() => {
     let wasPlaying = null, lastTc = '';
     Engine.on(({ time, playing }) => {
       const s = formatTimecode(time, Store.fps());
-      if (s !== lastTc) { lastTc = s; tc.textContent = s; }
+      if (s !== lastTc) { lastTc = s; tc.textContent = s; updateParamsAt(); }
       if (playing !== wasPlaying) {
         wasPlaying = playing;
         els.play.innerHTML = ICON[playing ? 'pause' : 'play'];
@@ -2861,7 +2957,15 @@ const Drawer = (() => {
     if (commit) Store.commit(label);
   }
 
-  // One slider row: label, value, keyframe buttons (v0.6.0), full-width slider.
+  // One slider row (§4.3): label, value, keyframe buttons ◀ ◆/+ ▶, full-width slider.
+  // With keyframes, the row shows the value at the playhead (inside the clip), and every change
+  // sets the key at the playhead, adding one if the playhead is not on a key (auto-key rule).
+  const KEY_ICONS = {
+    prev: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 6l-7 6 7 6z" fill="currentColor"/></svg>',
+    next: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6l7 6-7 6z" fill="currentColor"/></svg>',
+    add: '<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 7v10M7 12h10"/></svg>',
+    on: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4l8 8-8 8-8-8z" fill="currentColor"/></svg>'
+  };
   function slider(param) {
     const def = PARAM_DEFS[param];
     const row = document.createElement('div'); row.className = 'sl'; row.dataset.param = param;
@@ -2871,18 +2975,53 @@ const Drawer = (() => {
     const val = document.createElement('button'); val.type = 'button'; val.className = 'sl-val';
     val.setAttribute('aria-label', def.label + ' value');
     const keys = document.createElement('span'); keys.className = 'sl-keys';
-    top.append(label, val, keys);
+    const kbtn = (cls, label) => {
+      const b = document.createElement('button'); b.type = 'button'; b.className = 'sl-kb ' + cls;
+      b.setAttribute('aria-label', label); b.title = label; keys.appendChild(b); return b;
+    };
+    const prevB = kbtn('sl-prev', def.label + ': previous keyframe'); prevB.innerHTML = KEY_ICONS.prev;
+    const keyB = kbtn('sl-key', def.label + ': keyframe');
+    const nextB = kbtn('sl-next', def.label + ': next keyframe'); nextB.innerHTML = KEY_ICONS.next;
+    const right = document.createElement('span'); right.className = 'sl-right';
+    right.append(val, keys);
+    top.append(label, right);
     const input = document.createElement('input');
     input.type = 'range'; input.className = 'sl-range'; input.min = '0'; input.max = String(SLIDER_STEPS); input.step = '1';
     input.setAttribute('aria-label', def.label);
     row.append(top, input);
 
-    const current = () => { const c = Store.selectedClip(); return c ? c.params[param] : Store.DEFAULT_PARAMS[param]; };
-    const show = v => { val.textContent = fmt(def, v); };
-    const set = (v, commit) => edit(c => { c.params[param] = clampDef(def, v); }, def.label, commit);
+    const fps = () => Store.fps();
+    const lt = c => Keys.localAt(c, Engine.time, fps());
+    const current = () => {
+      const c = Store.selectedClip();
+      if (!c) return Store.DEFAULT_PARAMS[param];
+      return Keys.has(c, param) ? Keys.value(c, param, c.start + lt(c)) : c.params[param];
+    };
+    const show = v => { const t = fmt(def, v); if (val.textContent !== t) val.textContent = t; };
+    const set = (v, commit) => edit(c => {
+      v = clampDef(def, v);
+      if (Keys.has(c, param)) Keys.set(c, param, lt(c), v, fps());   // auto-key (§4.3)
+      else c.params[param] = v;
+    }, def.label, commit);
 
     input.addEventListener('input', () => { const v = fromPos(def, +input.value); set(v, false); show(v); });
     input.addEventListener('change', () => Store.commit(def.label));     // one undo step per drag (§1.3)
+
+    keyB.addEventListener('click', () => {
+      const c = Store.selectedClip();
+      if (!c) return;
+      const t = lt(c), i = Keys.indexAt(c, param, t, fps());
+      if (i >= 0) edit(x => Keys.remove(x, param, i), 'Remove keyframe');
+      else { const v = current(); edit(x => Keys.set(x, param, t, v, fps()), 'Add keyframe'); }
+    });
+    const jump = find => {
+      const c = Store.selectedClip();
+      if (!c) return;
+      const k = find(c, param, lt(c), fps());
+      if (k) { if (Engine.playing) Engine.pause(); Engine.setTime(c.start + k.t); }
+    };
+    prevB.addEventListener('click', () => jump(Keys.prev));
+    nextB.addEventListener('click', () => jump(Keys.next));
 
     // Tap the value to type an exact number.
     val.addEventListener('click', () => {
@@ -2914,10 +3053,28 @@ const Drawer = (() => {
       else lastTap = now;
     });
 
+    let shownState = '';
     function update() {
       const v = current();
-      if (document.activeElement !== input) input.value = String(toPos(def, v));
+      const pos = String(toPos(def, v));
+      if (document.activeElement !== input && input.value !== pos) input.value = pos;
       if (val.isConnected) show(v);
+      // Keyframe buttons. Written only when their state changes (this runs every frame while playing).
+      const c = Store.selectedClip();
+      const animated = !!c && Keys.has(c, param);
+      const on = animated && Keys.indexAt(c, param, lt(c), fps()) >= 0;
+      const hasPrev = animated && !!Keys.prev(c, param, lt(c), fps());
+      const hasNext = animated && !!Keys.next(c, param, lt(c), fps());
+      const state = `${animated}${on}${hasPrev}${hasNext}`;
+      if (state === shownState) return;
+      shownState = state;
+      row.dataset.animated = String(animated);
+      prevB.hidden = nextB.hidden = !animated;
+      prevB.disabled = !hasPrev; nextB.disabled = !hasNext;
+      keyB.innerHTML = on ? KEY_ICONS.on : KEY_ICONS.add;
+      keyB.setAttribute('aria-pressed', String(on));
+      keyB.title = on ? 'Remove keyframe' : 'Add keyframe';
+      keyB.setAttribute('aria-label', `${def.label}: ${keyB.title.toLowerCase()}`);
     }
     update();
     return { el: row, update };
@@ -2989,6 +3146,8 @@ const Drawer = (() => {
     }
   }
   const built = {};     // panel id -> { clipId, update }
+  // Slider values and keyframe buttons follow the playhead (each new frame).
+  function updateParamsAt() { for (const b of Object.values(built)) b.update(); }
   function renderParamPanels(c) {
     for (const id of Object.keys(builders)) {
       const e = els[id];
@@ -3395,6 +3554,70 @@ const Tests = (() => {
       Store.redo();
       eq(Store.commit('nothing'), false, 'a commit without a change adds no step');
       ok(Store.canRedo, 'and keeps redo');
+    });
+
+    // ---- v0.6.0: keyframes ----
+    const kc = keys => { const c = Store.makeClip({ type: 'image', trackId: 'V1', start: 10, inPoint: 0, outPoint: 5 }); c.keys = keys; return c; };
+    test('Keys: evaluation (hold, linear, segments)', () => {
+      const c = kc({});
+      c.params.opacity = 40;
+      eq(Keys.value(c, 'opacity', 12), 40, 'no keys: static value');
+      c.keys.opacity = [{ t: 1, v: 20 }];
+      eq(Keys.value(c, 'opacity', 10), 20, 'one key holds before'); eq(Keys.value(c, 'opacity', 14), 20, 'and after');
+      c.keys.opacity = [{ t: 1, v: 0 }, { t: 3, v: 100 }, { t: 4, v: 50 }];
+      eq(Keys.value(c, 'opacity', 10.5), 0, 'hold before first');
+      eq(Keys.value(c, 'opacity', 11), 0, 'on first');
+      eq(Keys.value(c, 'opacity', 12), 50, 'half way');
+      eq(Keys.value(c, 'opacity', 13), 100, 'on second');
+      eq(Keys.value(c, 'opacity', 13.5), 75, 'second segment');
+      eq(Keys.value(c, 'opacity', 20), 50, 'hold after last');
+      const ps = Keys.params(c, 12);
+      eq(ps.opacity, 50); eq(ps.scale, 100, 'other params unchanged');
+      const c2 = kc({});
+      ok(Keys.params(c2, 12) === c2.params, 'no keys: same object (no allocation per frame)');
+    });
+    test('Keys: set, update, remove, prev/next, playhead inside the clip', () => {
+      const c = kc({}), fps = 30;
+      Keys.set(c, 'x', 2, 10, fps); Keys.set(c, 'x', 0.5, 5, fps); Keys.set(c, 'x', 4, 30, fps);
+      eq(c.keys.x.map(k => k.t).join(','), '0.5,2,4', 'sorted');
+      Keys.set(c, 'x', 2 + 0.4 / fps, 99, fps);
+      eq(c.keys.x.length, 3, 'within half a frame: update, not add'); eq(c.keys.x[1].v, 99);
+      eq(Keys.indexAt(c, 'x', 4, fps), 2); eq(Keys.indexAt(c, 'x', 3, fps), -1);
+      eq(Keys.prev(c, 'x', 2, fps).t, 0.5, 'prev skips the key at the playhead'); eq(Keys.next(c, 'x', 2, fps).t, 4);
+      eq(Keys.prev(c, 'x', 0.5, fps), null); eq(Keys.next(c, 'x', 4, fps), null);
+      Keys.set(c, 'y', 1, 3, fps);
+      eq(Keys.times(c).join(','), '0.5,1,2,4', 'dots: merged and sorted');
+      eq(Keys.localAt(c, 9, fps), 0, 'before the clip: first frame');
+      near(Keys.localAt(c, 30, fps), 5 - 1 / fps, 1e-9, 'after the clip: last frame');
+      eq(Keys.localAt(c, 12.51, fps), 2.5, 'snapped');
+      Keys.remove(c, 'y', 0);
+      ok(!('y' in c.keys), 'last key removed: list gone'); eq(c.params.y, 3, 'value kept, no jump');
+    });
+    test('Keys: trim start keeps keys on the same source frames', () => {
+      const p = mk([['a', 'V1', 0, 6, 'video', 0]]);
+      Media.clear();   // no media: no source limit check in this pure test
+      const c = p.clips[0];
+      c.keys = { opacity: [{ t: 2, v: 0 }, { t: 4, v: 100 }] };
+      const before = Keys.value(c, 'opacity', c.start + 3);       // source time 3
+      O.trim(p, 'a', 'start', 1);
+      eq(c.inPoint, 1, 'in-point moved'); eq(c.start, 0, 'V1 stays packed');
+      eq(c.keys.opacity.map(k => k.t).join(','), '1,3', 'keys shifted by the trim');
+      eq(Keys.value(c, 'opacity', c.start + 2), before, 'same value at the same source time');
+      O.trim(p, 'a', 'start', 2.5);
+      eq(c.keys.opacity[0].t, -1.5, 'keys outside the range stay (they still interpolate)');
+      eq(c.keys.opacity[1].t, 0.5); eq(Keys.value(c, 'opacity', c.start), 75, 'interpolates from a key before the clip start');
+    });
+    await testAsync('Keys: the compositor uses keyed values', async () => {
+      Store.reset(); Media.clear(); Engine.setTime(0);
+      await Timeline.importFiles([await pngFile('k.png', 16, 16, '#fff')]);
+      const c = Store.project.clips[0];
+      c.keys = { opacity: [{ t: 1, v: 0 }, { t: 3, v: 100 }], scale: [{ t: 0, v: 50 }] };
+      Store.commit('keys');
+      Engine.setTime(2);
+      const L = Engine.layers();
+      eq(L.length, 1); eq(L[0].params.opacity, 50, 'opacity at t=2'); eq(L[0].params.scale, 50, 'held scale');
+      Engine.setTime(0.5); eq(Engine.layers()[0].params.opacity, 0, 'hold before first key');
+      Store.reset(); Media.clear(); Engine.setTime(0);
     });
     Store.reset(); Media.clear(); Engine.setTime(0);
 
