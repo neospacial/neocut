@@ -302,7 +302,7 @@ Top layer first. Horizontal (top to bottom) and vertical (left to right) use the
 
 Detach audio: a new audio clip (same media, times, speed, volume/pan keys) goes on the first audio track that is free for the whole clip range, or on a new audio track if none is free (the same rule as audio import). The video clip stays and is silent. If 4 audio tracks are full, show a notice.
 | Transition | Type, duration, delete. For a selected V1 clip: Add at start, Add at end (or select the transition that is there) | selected transition, V1 clips |
-| Generators | Empty for now ("No generators yet."). Generators make video and are added to the timeline as clips that can be any length | always |
+| Generators | Empty for now ("No generators yet."). Generators make video and are added to the timeline as clips that can be any length. A generator is dragged from the panel onto a track (for example V2 over a selected clip), so the panel stays visible while a clip is selected (user decision, v1.2) | always |
 | Project | Resolution, frame rate, background color, project name | nothing selected |
 | File | Save project, open project, export, new project (one button per row, text on one line) | nothing selected |
 | App | Theme; Thumbnails (default on), Waveforms (default on), Haptics (default on), Autosave (default on), Reduce motion (default off); the version footer `neocut vX.Y.Z` at the end. Settings for the app on this device, not the project (kept in `localStorage`, key `neocut.prefs`) | nothing selected |
