@@ -2,7 +2,7 @@
 
 Changes from v1.0.0: in-app AAC-LC encoder as a fallback (§8.7), pitch toggle with in-app time stretch (§10), autosave to IndexedDB (§11.4), new phases (§15). No on-preview handles. No proxies. All open questions are closed.
 
-Amendments during the build (user decisions): minimum panel sizes (§2.2), `Preview` module (§1.1), + button moved to phase v0.2.0 (§15), tracks shrink to fit the timeline (§3.2), memory limits for images, thumbnails and waveforms (§7.1), streamed waveforms for large files in phase v0.9.0 (§15), clip mute field (§1.2), audio tracks only when used and audio import at the playhead (§1.1, §3.2, §3.5), detach audio placement (§4.2), built-in fonts and font files (§6.6), add menu and second + button (§3.5), transition details with audio crossfade and blend modes (§6.5), preview zoom in the transport bar (§2.3, §4.1).
+Amendments during the build (user decisions): minimum panel sizes (§2.2), `Preview` module (§1.1), + button moved to phase v0.2.0 (§15), tracks shrink to fit the timeline (§3.2), memory limits for images, thumbnails and waveforms (§7.1), streamed waveforms for large files in phase v0.9.0 (§15), clip mute field (§1.2), audio tracks only when used and audio import at the playhead (§1.1, §3.2, §3.5), detach audio placement (§4.2), built-in fonts and font files (§6.6), add menu and second + button (§3.5), transition details with audio crossfade and blend modes (§6.5), preview zoom in the transport bar (§2.3, §4.1), export details found in v0.9.0 (§8.1–§8.6), `index.html` copy (§14.1).
 
 Language: ASD-STE100 Simplified Technical English.
 Audience: an LLM coding agent (Claude Code) that builds the app phase by phase.
@@ -294,6 +294,8 @@ Detach audio: a new audio clip (same media, times, speed, volume/pan keys) goes 
 | Project | Resolution, frame rate, background color, project name | always |
 | File | Save project, open project, export, new project | always |
 
+Project and File panels (v0.9.0): resolution presets 4K UHD, 1440p, 1080p, 720p, vertical 1080×1920 and 720×1280, square 1080×1080, portrait 1080×1350; frame rates 24, 25, 30, 50, 60, 23.976, 29.97, 59.94. A frame rate change moves clip starts onto the new frame grid. New project asks first when the project has clips. Save project and Open project arrive with `ProjectIO` (§15).
+
 ### 4.3 Slider row
 
 Layout for each keyframeable slider (both modes):
@@ -454,7 +456,7 @@ Normal, multiply, screen, overlay, soft light, add, darken, lighten, difference.
 - For MP4/MOV files, also parse with `Mp4.demux` (codec, keyframe index, timescale). Check `VideoDecoder.isConfigSupported`. Mark media that export cannot decode (see §8.4 slow path).
 - Audio peaks: `decodeAudioData` on the file, compute min/max per 256 samples, then build 2 coarser levels. Keep the peaks. Release the `AudioBuffer`.
   - Decode at 12 kHz and scale the block size (64 samples = 256 at 48 kHz), so the time resolution is the same and the decoded buffer is 4x smaller.
-  - Files over 512 MB: no `decodeAudioData` (the whole file and its decoded audio would have to be in memory). Until v0.9.0 they have no waveform. From v0.9.0, their peaks are computed in pieces: demux the audio track with `Mp4.demux`, decode a few seconds at a time with `AudioDecoder`, add to the peaks and release each piece. Peak memory stays small whatever the file size. This path can also be used for every MP4/MOV file.
+  - Files over 512 MB: no `decodeAudioData` (the whole file and its decoded audio would have to be in memory). Until v0.9.0 they have no waveform. From v0.9.0, their peaks are computed in pieces: demux the audio track with `Mp4.demux`, decode a few seconds at a time with `AudioDecoder`, add to the peaks and release each piece. Peak memory stays small whatever the file size. This path is used for every MP4/MOV file whose audio codec `AudioDecoder` supports (v0.9.0); other files use `decodeAudioData` up to 512 MB.
 - Images: `createImageBitmap`. Store the original Blob.
   - The decoded bitmap is at most 4096 px on the long side (RAM, and the GPU texture limit of most phones). `width`/`height` keep the original size.
   - A bitmap that no clip uses is released and decoded again from the Blob when needed (for example after undo).
@@ -476,11 +478,16 @@ At startup and before export, check:
 - `AudioEncoder.isConfigSupported({ codec: 'mp4a.40.2', sampleRate: 48000, numberOfChannels: 2, bitrate: 192000 })`.
 - If the AAC check passes, use `AudioEncoder`. If it fails, use the in-app encoder (§8.7). Show a small notice in the export dialog: "Using built-in AAC encoder".
 - Run this check once at startup. Store the result in `Env.aacPath = 'native' | 'builtin'`.
+- Level (v0.9.0): the H.264 level comes from the project size, frame rate and bitrate (Table A-1 limits), for example `avc1.640028` at 1080p30 and `avc1.640033` at 4K30.
+- v0.9.0 only: until the in-app AAC encoder exists (v0.10.0), the `builtin` path encodes Opus in MP4 (`Opus`/`dOps`). Chrome and VLC play it; QuickTime does not.
 
 ### 8.2 Export dialog
 
 - Settings: quality preset (Low / Medium / High / Custom bitrate), range (whole project). Resolution and frame rate come from Project settings.
 - Show a progress bar, elapsed time, estimated time left, and a Cancel button.
+- Quality presets (v0.9.0): Low 4, Medium 8, High 16 Mbps at 1080p30, scaled by pixel count and by (fps / 30)^0.75; Custom 0.5–100 Mbps.
+- Where `showSaveFilePicker` exists, the file is chosen when Export is pressed (the picker needs the tap), and the finished file is written to it. Else the file downloads. "Download again" stays available until the dialog closes.
+- While the dialog is open, editing shortcuts are off.
 
 ### 8.3 Video path (frame accurate)
 
@@ -491,13 +498,16 @@ At startup and before export, check:
    - `new VideoFrame(canvas, { timestamp: n * 1e6 / fps, duration: 1e6 / fps })`.
    - `encoder.encode(frame, { keyFrame: n % (fps * 2) === 0 })`. Close the frame.
    - Backpressure: if `encoder.encodeQueueSize > 8`, wait for the `dequeue` event.
-3. Collect `EncodedVideoChunk` data and timestamps for the muxer.
+3. Collect `EncodedVideoChunk` data and timestamps for the muxer. Encoded data is copied into 4 MB Blob blocks as it arrives, so the encoded file is not kept in JS memory.
+4. Rotation (v0.9.0): phone video stores a rotation in the `tkhd` matrix. Decoded frames are not rotated, so the compositor turns them in the layer shader (`u_rot`, quarter turns). Clip geometry uses the rotated (display) size, as the preview does.
+5. Decoder streams read sample data in windows of up to 2 MB, only over runs of samples that are next to each other in the file. A stream is closed when its clip is no longer visible. If a decoder fails, that clip switches to the slow path.
 
 ### 8.4 Slow path (media without a demuxer, for example WebM)
 
 - Seek a hidden `<video>` to each needed time, wait for `seeked` + `requestVideoFrameCallback`, then use `new VideoFrame(video)`.
 - This path is slow. Show a notice that names the clip.
 - A WebM demuxer is out of scope for v1.0.0.
+- The slow path also covers MP4/MOV with a codec the browser cannot decode with `VideoDecoder`, and fragmented MP4.
 
 ### 8.5 Audio path
 

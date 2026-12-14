@@ -821,6 +821,141 @@ if (+version.split('.')[1] >= 8) {
   }
 }
 
+// Export (v0.9.0+): frame-accurate MP4 with synced audio, rotation, slow path, image/text/transition, dialog.
+if (+version.split('.')[1] >= 9 || +version.split('.')[0] >= 1) {
+  const media = readFileSync(resolve('tools/testmedia.js'), 'utf8');
+  {
+    const { p, ctx, errors } = await page(full, { width: 1280, height: 800 });
+    await p.addScriptTag({ content: media });
+    // 1. A trimmed H.264 clip: every output frame is the right source frame; audio bursts on time.
+    const r = await p.evaluate(async () => {
+      const file = await __gen({});
+      await Timeline.importFiles([file]); await Media.whenPeaksDone();
+      const c = Store.project.clips[0], m = Media.get(c.mediaId);
+      Object.assign(Store.project.settings, { width: 640, height: 360 });
+      c.inPoint = 0.5; Store.commit('trim');
+      const res = await Export.run({ cancelled: false, progress() {} }, { bitrate: 4e6 });
+      const out = await __analyze(res.blob);
+      return { peaks: !!m.peaks, n: out.frames.length, codes: out.frames.map(f => f.code), ts: out.frames.map(f => f.ts), bursts: out.bursts, bursts2: out.bursts2, audio: out.audio, head: [...new Uint8Array(await res.blob.slice(0, 64).arrayBuffer())].map(x => String.fromCharCode(x)).join('') };
+    });
+    const codesOk = r.n === 75 && r.codes.every((c, i) => c === i + 15) && r.ts.every((t, i) => Math.abs(t - i / 30) < 1e-4);
+    const syncOk = r.bursts.length === 3 && r.bursts.every((b, i) => Math.abs(b - i) < 0.002) && JSON.stringify(r.bursts) === JSON.stringify(r.bursts2);
+    if (!codesOk) fail(`export frames ${r.n} ${r.codes.join(',')}`);
+    if (!syncOk) fail(`export audio sync ${JSON.stringify(r.bursts)} ${JSON.stringify(r.bursts2)}`);
+    if (!r.peaks) fail('streamed waveform for MP4 missing');
+    if (!/ftyp[\s\S]*moov/.test(r.head)) fail('export is not fast start: ' + r.head);
+    console.log(`export: ${r.n} frames exact, audio ${r.audio && r.audio.codec} bursts ${r.bursts.map(b => b.toFixed(4)).join('/')}`);
+
+    // 2. Rotation (MP4 matrix 90°): the export shows the video upright (portrait in the 16:9 frame).
+    const rot = await p.evaluate(async () => {
+      Store.reset(); Media.clear(); Engine.setTime(0);
+      const file = await __gen({ rot: 90, audio: false, secs: 1 });
+      await Timeline.importFiles([file]);
+      Object.assign(Store.project.settings, { width: 640, height: 360 }); Store.commit('x');
+      const res = await Export.run({ cancelled: false, progress() {} }, { bitrate: 4e6 });
+      const m = Media.all()[0], d = await Mp4.demux(res.blob), v = d.video;
+      const cv = new OffscreenCanvas(640, 360), g = cv.getContext('2d');
+      let got = 0;
+      const dec = new VideoDecoder({ output: f => { if (!got++) g.drawImage(f, 0, 0); f.close(); }, error: () => {} });
+      dec.configure({ codec: v.codec, codedWidth: v.width, codedHeight: v.height, description: v.description });
+      dec.decode(new EncodedVideoChunk({ type: 'key', timestamp: 0, data: new Uint8Array(await res.blob.slice(v.offset[0], v.offset[0] + v.size[0]).arrayBuffer()) }));
+      await dec.flush();
+      const px = (x, y) => [...g.getImageData(x, y, 1, 1).data].slice(0, 3);
+      return { mw: m.width, mh: m.height, red: px(238, 36), gray: px(238, 300), bar: px(100, 180) };
+    });
+    if (!(rot.mw === 360 && rot.mh === 640 && rot.red[0] > 200 && rot.red[1] < 60 && Math.abs(rot.gray[0] - 128) < 20 && rot.bar[0] < 20)) fail('export rotation ' + JSON.stringify(rot));
+    else console.log('export: rotated video upright');
+
+    // 3. WebM (slow path), transition with audio crossfade, text and image.
+    const mix = await p.evaluate(async () => {
+      Store.reset(); Media.clear(); Engine.setTime(0);
+      const c = document.createElement('canvas'); c.width = 320; c.height = 180; const g = c.getContext('2d');
+      const ac = new AudioContext(); const osc = ac.createOscillator(); const gn = ac.createGain(); gn.gain.value = 0.5; const dst = ac.createMediaStreamDestination();
+      osc.frequency.value = 440; osc.connect(gn).connect(dst); osc.start();
+      const rec = new MediaRecorder(new MediaStream([...c.captureStream(30).getVideoTracks(), ...dst.stream.getAudioTracks()]), { mimeType: 'video/webm;codecs=vp8,opus' });
+      const parts = []; rec.ondataavailable = e => parts.push(e.data);
+      let raf; const draw = () => { g.fillStyle = '#c03030'; g.fillRect(0, 0, 320, 180); raf = requestAnimationFrame(draw); };
+      draw(); rec.start(250); await new Promise(r => setTimeout(r, 3000)); rec.stop(); await new Promise(r => rec.onstop = r); cancelAnimationFrame(raf); osc.stop(); ac.close();
+      const webm = new File(parts, 'tone.webm', { type: 'video/webm' });
+      const mp4 = await __gen({ secs: 3 });
+      const ic = new OffscreenCanvas(64, 36); const ig = ic.getContext('2d'); ig.fillStyle = '#0000ff'; ig.fillRect(0, 0, 64, 36);
+      const png = new File([await ic.convertToBlob()], 'blue.png', { type: 'image/png' });
+      await Timeline.importFiles([webm, mp4]); await Media.whenPeaksDone();
+      const P = Store.project; Object.assign(P.settings, { width: 640, height: 360 });
+      const [cw, cm] = P.clips;
+      cw.outPoint = 2; cm.start = 2; cm.inPoint = 0.5; cm.outPoint = 2.5; Store.commit('layout');
+      Timeline.ops.addTransition(P, cw.id, 'end'); Store.commit('tr');
+      const t = Store.makeClip({ type: 'text', trackId: 'V2', start: 0.5, inPoint: 0, outPoint: 1 }); t.text.color = '#00ff00'; Store.addClip(t); Store.commit('text');
+      Engine.setTime(3); await Timeline.importFiles([png], 'here');
+      const ci = Store.project.clips.find(x => x.type === 'image'); ci.outPoint = ci.inPoint + 0.5; Store.commit('img');
+      const res = await Export.run({ cancelled: false, progress() {} }, { bitrate: 4e6 });
+      const d = await Mp4.demux(res.blob), v = d.video;
+      const cv = new OffscreenCanvas(640, 360), q = cv.getContext('2d', { willReadFrequently: true });
+      const info = [];
+      const dec = new VideoDecoder({ output: f => { q.drawImage(f, 0, 0);
+        const img = q.getImageData(0, 0, 640, 360).data; let green = 0; for (let i = 0; i < img.length; i += 4) if (img[i] < 60 && img[i + 1] > 200 && img[i + 2] < 60) green++;
+        info.push({ ts: f.timestamp, px: [...q.getImageData(330, 20, 1, 1).data].slice(0, 3), green }); f.close(); }, error: () => {} });
+      dec.configure({ codec: v.codec, codedWidth: v.width, codedHeight: v.height, description: v.description });
+      for (let i = 0; i < v.n; i++) dec.decode(new EncodedVideoChunk({ type: v.key[i] ? 'key' : 'delta', timestamp: Math.round(Mp4.pts(v, i) * 1e6), data: new Uint8Array(await res.blob.slice(v.offset[i], v.offset[i] + v.size[i]).arrayBuffer()) }));
+      await dec.flush();
+      info.sort((a, b) => a.ts - b.ts);
+      const buf = await new OfflineAudioContext(2, 1, 48000).decodeAudioData(await res.blob.arrayBuffer());
+      const x = buf.getChannelData(0), rms = (a, b) => { let s = 0, n = 0; for (let i = Math.round(a * 48000); i < Math.round(b * 48000); i++) { s += x[i] * x[i]; n++; } return Math.sqrt(s / n); };
+      let burst = null; for (let i = Math.round(2.3 * 48000); i < x.length; i++) if (Math.abs(x[i]) > 0.3) { burst = i / 48000; break; }
+      return { n: v.n, notice: document.getElementById('notice').textContent, f: [15, 60, 75, 95].map(n => info[n]), rms: [rms(0.9, 1.4), rms(1.95, 2.05), rms(2.3, 2.9)], burst };
+    });
+    const [f15, f60, f75, f95] = mix.f, near = (a, b, d = 12) => a.every((x, i) => Math.abs(x - b[i]) <= d);
+    const mixOk = mix.n === 120 && /Slow export for tone\.webm/.test(mix.notice) && f15.green > 2000 && near(f15.px, [192, 48, 45], 20)
+      && near(f60.px, [223, 151, 149], 20) && f60.green === 0 && near(f75.px, [255, 255, 255]) && near(f95.px, [0, 0, 255])
+      && mix.rms[0] > 0.3 && mix.rms[1] > 0.18 && mix.rms[1] < mix.rms[0] && mix.rms[2] < 0.01 && Math.abs(mix.burst - 3) < 0.002;
+    if (!mixOk) fail('export mix ' + JSON.stringify(mix));
+    else console.log(`export: slow path, transition (${f60.px}), text, image, audio crossfade (rms ${mix.rms.map(x => x.toFixed(3)).join('/')}) ok`);
+    if (errors.length) fail('export errors: ' + errors.join(' | '));
+    await ctx.close();
+  }
+  // 4. The dialog, in both layouts: File > Export… > Export downloads the MP4; Cancel stops.
+  for (const [w, h] of [[1280, 720], [390, 844]]) {
+    const ctx = await browser.newContext({ viewport: { width: w, height: h }, deviceScaleFactor: 2, acceptDownloads: true });
+    await ctx.addInitScript(() => { delete window.showSaveFilePicker; });
+    const p = await ctx.newPage();
+    const errors = [];
+    p.on('pageerror', e => errors.push(e.message));
+    await p.goto(full); await p.waitForTimeout(300);
+    await p.addScriptTag({ content: media });
+    await p.evaluate(async () => {
+      const f = await __gen({ secs: 2 });
+      await Timeline.importFiles([f]); await Media.whenPeaksDone();
+    });
+    const tag = `export dialog ${w}x${h}`;
+    const head = p.locator('#drawer .dp-head', { hasText: 'File' });
+    await head.scrollIntoViewIfNeeded();
+    if (await head.getAttribute('aria-expanded') !== 'true') await head.click();
+    await p.locator('[data-act="export"]').click();
+    await p.selectOption('#ex-quality', 'low');
+    const dl = p.waitForEvent('download', { timeout: 120000 });
+    await p.locator('#job [data-job="export"]').click();
+    const d = await dl;
+    const path = await d.path();
+    const bytes = readFileSync(path);
+    const done = await p.locator('#job .job-body').innerText();
+    if (d.suggestedFilename() !== 'untitled.mp4' || bytes.toString('latin1', 4, 8) !== 'ftyp' || !/Done in/.test(done)) fail(`${tag}: ${d.suggestedFilename()} ${bytes.length} ${done}`);
+    await p.locator('#job [data-job="close"]').click();
+    // Cancel: a longer project at 1080p, cancelled after it starts.
+    await p.evaluate(async () => { const c = Store.project.clips[0]; for (let i = 0; i < 4; i++) { Store.select(c.id); Timeline.actions.duplicate(); } });
+    await p.locator('[data-act="export"]').click();
+    await p.locator('#job [data-job="export"]').click();
+    await p.waitForFunction(() => /frame \d+/.test(document.querySelector('#job .job-what').textContent));
+    await p.locator('#job [data-job="cancel"]').click();
+    await p.waitForFunction(() => /cancelled/.test(document.querySelector('#job .job-body').textContent), null, { timeout: 30000 });
+    await p.locator('#job [data-job="close"]').click();
+    if (await p.evaluate(() => !document.getElementById('job').hidden)) fail(`${tag}: dialog did not close`);
+    if (shots) await p.screenshot({ path: `${shots}/v${version}-export-${w}x${h}.png` });
+    if (errors.length) fail(`${tag} errors: ` + errors.join(' | '));
+    console.log(`${tag}: downloaded ${bytes.length} bytes, cancel ok`);
+    await ctx.close();
+  }
+}
+
 // Error screen when a feature is missing.
 {
   const ctx = await browser.newContext();

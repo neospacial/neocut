@@ -238,6 +238,35 @@ svg { display: block; }
   background: var(--c-panel-3); color: var(--c-text); font: inherit; font-size: var(--fs-s);
 }
 
+.dp-num, .dp-text {
+  min-height: 36px; width: 9em; padding: 0 8px; border-radius: var(--radius-btn); border: 1px solid var(--c-line);
+  background: var(--c-panel-3); color: var(--c-text); font: inherit; font-size: var(--fs-s);
+}
+.dp-text { width: 12em; min-width: 0; flex: 0 1 auto; }
+.dp-note { margin-top: 8px; color: var(--c-text-dim); font-size: var(--fs-s); }
+.dp-btn.primary { background: var(--c-accent); color: #fff; }
+
+/* Job dialog (export) */
+#job {
+  position: fixed; inset: 0; z-index: 40; display: flex; align-items: center; justify-content: center;
+  padding: calc(16px + var(--sa-t)) calc(16px + var(--sa-r)) calc(16px + var(--sa-b)) calc(16px + var(--sa-l));
+  background: rgba(0, 0, 0, .6);
+}
+#job[hidden] { display: none; }
+.job-card {
+  width: min(100%, 420px); max-height: 100%; overflow: auto; padding: 16px; border-radius: var(--radius-panel);
+  background: var(--c-panel); color: var(--c-text); box-shadow: 0 8px 32px rgba(0, 0, 0, .6);
+}
+.job-card h2 { margin: 0 0 8px; font-size: var(--fs-l); }
+.job-body { font-size: var(--fs-m); }
+.job-info, .job-note, .job-stats { color: var(--c-text-dim); font-size: var(--fs-s); margin: 8px 0; font-variant-numeric: tabular-nums; }
+.job-note:empty { display: none; }
+.job-what { margin: 8px 0; }
+.job-bar { height: 8px; border-radius: 4px; background: var(--c-panel-3); overflow: hidden; }
+.job-bar > div { height: 100%; width: 0; background: var(--c-accent); }
+.job-foot { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
+.job-foot .dp-btn { min-width: 96px; }
+
 /* Notice */
 #notice {
   position: fixed; left: 50%; bottom: calc(16px + var(--sa-b)); transform: translateX(-50%); z-index: 50;
@@ -380,11 +409,12 @@ svg { display: block; }
   </section>
 </div>
 <div id="error-screen" hidden></div>
+<div id="job" hidden></div>
 <div id="notice" role="status" hidden></div>
 
 <script>
 'use strict';
-const APP_VERSION = '0.8.0';
+const APP_VERSION = '0.9.0';
 const MAX_VIDEO_TRACKS = 2;   // §1.1
 const MAX_AUDIO_TRACKS = 4;   // §1.1: start with 2
 
@@ -825,6 +855,12 @@ const Media = (() => {
     }
     return null;
   }
+  // The bitmap once decoded (export).
+  async function bitmapReady(m) {
+    if (bitmap(m)) return m.bitmap;
+    if (m.decoding) await m.decoding;
+    return m.bitmap || null;
+  }
   function releaseBitmap(m) { if (m.bitmap) { m.bitmap.close(); m.bitmap = null; } }
 
   async function add(file) {
@@ -880,40 +916,79 @@ const Media = (() => {
     return m;
   }
 
-  // Min/max peaks per block, max over channels, as Int8 pairs (§7.1).
+  // Min/max peaks per block, max over channels, as Int8 pairs (§7.1). Built piece by piece (push), so a
+  // long file's audio never has to be in memory at once.
+  function peakBuilder(rate) {
+    const spp = Math.max(1, Math.round(PEAK_SPP[0] * rate / 48000));
+    let d0 = new Int8Array(4096), n = 0, fill = 0, lo = 0, hi = 0;
+    const put = () => {
+      if (2 * n + 2 > d0.length) { const x = new Int8Array(d0.length * 2); x.set(d0); d0 = x; }
+      d0[2 * n] = Math.max(-127, Math.round(lo * 127)); d0[2 * n + 1] = Math.min(127, Math.round(hi * 127));
+      n++; fill = 0; lo = 0; hi = 0;
+    };
+    return {
+      push(chans, len) {
+        for (let j = 0; j < len; j++) {
+          for (const ch of chans) { const v = ch[j]; if (v < lo) lo = v; if (v > hi) hi = v; }
+          if (++fill === spp) put();
+        }
+      },
+      finish() {
+        if (fill) put();
+        const levels = [{ spp, data: d0.slice(0, 2 * n) }];
+        for (let k = 1; k < PEAK_SPP.length; k++) {
+          const prev = levels[k - 1].data, f = PEAK_SPP[k] / PEAK_SPP[k - 1];   // integer ratio (8)
+          const m = Math.ceil(prev.length / 2 / f), d = new Int8Array(m * 2);
+          for (let i = 0; i < m; i++) {
+            let a = 0, b = 0;
+            for (let j = i * f; j < Math.min(prev.length / 2, (i + 1) * f); j++) { a = Math.min(a, prev[2 * j]); b = Math.max(b, prev[2 * j + 1]); }
+            d[2 * i] = a; d[2 * i + 1] = b;
+          }
+          levels.push({ spp: levels[k - 1].spp * f, data: d });
+        }
+        return { rate, levels };
+      }
+    };
+  }
   function computePeaks(buf) {
     const chans = [];
     for (let c = 0; c < buf.numberOfChannels; c++) chans.push(buf.getChannelData(c));
-    const scale = buf.sampleRate / 48000;
-    const sppAt = k => Math.max(1, Math.round(PEAK_SPP[k] * scale));
-    const len = buf.length, spp = sppAt(0);
-    const n = Math.ceil(len / spp);
-    const d0 = new Int8Array(n * 2);
-    for (let i = 0; i < n; i++) {
-      let lo = 0, hi = 0;
-      const a = i * spp, b = Math.min(len, a + spp);
-      for (const ch of chans) for (let j = a; j < b; j++) { const v = ch[j]; if (v < lo) lo = v; if (v > hi) hi = v; }
-      d0[2 * i] = Math.max(-127, Math.round(lo * 127));
-      d0[2 * i + 1] = Math.min(127, Math.round(hi * 127));
-    }
-    const levels = [{ spp, data: d0 }];
-    for (let k = 1; k < PEAK_SPP.length; k++) {
-      const prev = levels[k - 1].data, f = PEAK_SPP[k] / PEAK_SPP[k - 1];   // integer ratio (8)
-      const m = Math.ceil(prev.length / 2 / f), d = new Int8Array(m * 2);
-      for (let i = 0; i < m; i++) {
-        let lo = 0, hi = 0;
-        for (let j = i * f; j < Math.min(prev.length / 2, (i + 1) * f); j++) { lo = Math.min(lo, prev[2 * j]); hi = Math.max(hi, prev[2 * j + 1]); }
-        d[2 * i] = lo; d[2 * i + 1] = hi;
+    const b = peakBuilder(buf.sampleRate);
+    b.push(chans, buf.length);
+    return b.finish();
+  }
+  // MP4/MOV: the audio track is decoded a few seconds at a time with AudioDecoder (§7.1). false if the
+  // file has no readable MP4 audio track.
+  async function streamPeaks(m) {
+    const d = await Codec.demux(m);
+    if (!d || !d.audio) return d && !d.fragmented && !d.audio && d.video ? 'none' : false;
+    let b = null, buf = null;
+    const ok = await Codec.decodeAudio(m, 0, Infinity, a => {
+      if (!b) b = peakBuilder(a.sampleRate);
+      const chans = [];
+      for (let c = 0; c < a.numberOfChannels; c++) {
+        if (!buf || buf.length < a.numberOfFrames * a.numberOfChannels) buf = new Float32Array(a.numberOfFrames * a.numberOfChannels * 2);
+        const p = buf.subarray(c * a.numberOfFrames, (c + 1) * a.numberOfFrames);
+        a.copyTo(p, { planeIndex: c, format: 'f32-planar' });
+        chans.push(p);
       }
-      levels.push({ spp: levels[k - 1].spp * f, data: d });
-    }
-    return { rate: buf.sampleRate, levels };
+      b.push(chans, a.numberOfFrames);
+    }).catch(() => false);
+    if (!ok) return false;
+    return b ? b.finish() : 'none';
   }
 
   // Decode audio once for peaks, then release the AudioBuffer. One file at a time.
   function queuePeaks(m) {
     peaksQueue = peaksQueue.then(async () => {
       if (!items.has(m.id)) return;
+      const streamed = typeof Codec !== 'undefined' ? await streamPeaks(m) : false;
+      if (streamed) {
+        m.hasAudio = streamed !== 'none';
+        m.peaks = m.hasAudio ? streamed : null;
+        emit('peaks', m);
+        return;
+      }
       if (m.size > PEAK_MAX_BYTES) { m.hasAudio = null; m.peaks = null; emit('peaks', m); return; }
       try {
         const bytes = await m.blob.arrayBuffer();
@@ -941,7 +1016,7 @@ const Media = (() => {
   function emit(kind, m) { for (const fn of listeners) fn(kind, m); }
 
   return {
-    add, addFont, remove, clear, kindOf, computePeaks, PEAK_SPP, bitmap, releaseBitmap, IMAGE_MAX,
+    add, addFont, remove, clear, kindOf, computePeaks, PEAK_SPP, bitmap, bitmapReady, releaseBitmap, IMAGE_MAX,
     get: id => items.get(id) || null,
     all: () => [...items.values()],
     whenPeaksDone: () => peaksQueue,
@@ -949,6 +1024,700 @@ const Media = (() => {
   };
 })();
 /* ===== END MODULE: Media ===== */
+
+/* ===== MODULE: Mp4 ===== */
+// ISO BMFF (MP4/MOV). demux(blob): reads the box headers and the moov box only (not the media data); sample
+// tables are typed arrays. mux(...): MP4 with ftyp, moov, mdat in that order (fast start), §8.6.
+const Mp4 = (() => {
+  const cc = (u8, o) => String.fromCharCode(u8[o], u8[o + 1], u8[o + 2], u8[o + 3]);
+  const hex2 = n => n.toString(16).toUpperCase().padStart(2, '0');
+  const dec2 = n => String(n).padStart(2, '0');
+
+  // ---------- demux ----------
+  // Top-level boxes from header reads: [{ type, start, size, hdr }].
+  async function topBoxes(blob) {
+    const out = [];
+    let pos = 0;
+    while (pos + 8 <= blob.size) {
+      const ab = await blob.slice(pos, pos + 16).arrayBuffer(), dv = new DataView(ab);
+      let size = dv.getUint32(0), hdr = 8;
+      const type = cc(new Uint8Array(ab), 4);
+      if (size === 1 && ab.byteLength >= 16) { size = Number(dv.getBigUint64(8)); hdr = 16; }
+      else if (size === 0) size = blob.size - pos;
+      if (size < hdr) break;
+      out.push({ type, start: pos, size, hdr });
+      pos += size;
+    }
+    return out;
+  }
+  function boxes(dv, u8, start, end) {
+    const out = [];
+    let p = start;
+    while (p + 8 <= end) {
+      let size = dv.getUint32(p), hdr = 8;
+      const type = cc(u8, p + 4);
+      if (size === 1) { size = Number(dv.getBigUint64(p + 8)); hdr = 16; }
+      else if (size === 0) size = end - p;
+      if (size < hdr || p + size > end) break;
+      out.push({ type, start: p, body: p + hdr, end: p + size });
+      p += size;
+    }
+    return out;
+  }
+  const child = (B, type) => B.find(b => b.type === type) || null;
+
+  // Codec strings (WebCodecs) and decoder descriptions from the sample entry's config box.
+  function avcCodec(type, b) { return `${type}.${hex2(b[1])}${hex2(b[2])}${hex2(b[3])}`; }
+  function hevcCodec(type, b) {
+    const space = b[1] >> 6, tier = (b[1] >> 5) & 1, profile = b[1] & 31;
+    let compat = ((b[2] << 24) | (b[3] << 16) | (b[4] << 8) | b[5]) >>> 0, rev = 0;
+    for (let i = 0; i < 32; i++) { rev = (rev << 1) | (compat & 1); compat >>>= 1; }
+    const cons = [...b.subarray(6, 12)];
+    while (cons.length && cons[cons.length - 1] === 0) cons.pop();
+    return `${type}.${['', 'A', 'B', 'C'][space]}${profile}.${(rev >>> 0).toString(16).toUpperCase()}.${tier ? 'H' : 'L'}${b[12]}` +
+      cons.map(x => '.' + x.toString(16).toUpperCase()).join('');
+  }
+  function vp9Codec(b) { return `vp09.${dec2(b[4])}.${dec2(b[5])}.${dec2(b[6] >> 4)}`; }      // vpcC is a full box
+  function av1Codec(b) {
+    const profile = b[1] >> 5, level = b[1] & 31, tier = b[2] >> 7, high = (b[2] >> 6) & 1, twelve = (b[2] >> 5) & 1;
+    return `av01.${profile}.${dec2(level)}${tier ? 'H' : 'M'}.${dec2(high ? (twelve ? 12 : 10) : 8)}`;
+  }
+  // esds: ES_Descriptor > DecoderConfigDescriptor (object type) > DecoderSpecificInfo (AudioSpecificConfig).
+  function parseEsds(b) {
+    let p = 4;                                   // full box header
+    const len = () => { let n = 0; for (let i = 0; i < 4; i++) { const x = b[p++]; n = (n << 7) | (x & 127); if (!(x & 128)) break; } return n; };
+    let oti = 0, asc = null;
+    while (p < b.length) {
+      const tag = b[p++], n = len(), end = p + n;
+      if (tag === 3) { p += 2; const f = b[p++]; if (f & 128) p += 2; if (f & 64) p += 1 + b[p]; if (f & 32) p += 2; continue; }
+      if (tag === 4) { oti = b[p]; p += 13; continue; }
+      if (tag === 5) { asc = b.slice(p, end); p = end; continue; }
+      p = end;
+    }
+    if (oti === 0x40 || oti === 0x66 || oti === 0x67 || oti === 0x68) {
+      let aot = asc && asc.length ? asc[0] >> 3 : 2;
+      if (aot === 31 && asc.length > 1) aot = 32 + (((asc[0] & 7) << 3) | (asc[1] >> 5));
+      return { codec: 'mp4a.40.' + aot, description: asc };
+    }
+    if (oti === 0x69 || oti === 0x6B) return { codec: 'mp3', description: null };
+    return { codec: null, description: null };
+  }
+  // dOps (MP4 Opus) -> OpusHead (the WebCodecs description).
+  function opusHead(b) {
+    const h = new Uint8Array(19 + (b[10] ? 2 + b[1] : 0)), dv = new DataView(h.buffer), s = new DataView(b.buffer, b.byteOffset, b.byteLength);
+    h.set([79, 112, 117, 115, 72, 101, 97, 100], 0);           // "OpusHead"
+    h[8] = 1; h[9] = b[1];
+    dv.setUint16(10, s.getUint16(2), true); dv.setUint32(12, s.getUint32(4), true); dv.setInt16(16, s.getInt16(8), true);
+    h[18] = b[10];
+    if (b[10]) h.set(b.subarray(11, 13 + b[1]), 19);
+    return h;
+  }
+
+  function parseTrak(dv, u8, trak, movieTs) {
+    const T = boxes(dv, u8, trak.body, trak.end);
+    const tkhd = child(T, 'tkhd'), mdia = child(T, 'mdia');
+    if (!tkhd || !mdia) return null;
+    const tv1 = u8[tkhd.body] === 1;
+    const id = dv.getUint32(tkhd.body + (tv1 ? 20 : 12));
+    // Display rotation from the matrix (phones record portrait video as landscape + 90°).
+    const mo = tkhd.body + (tv1 ? 52 : 40);
+    const ma = dv.getInt32(mo), mb = dv.getInt32(mo + 4);
+    const rotation = ((Math.round(Math.atan2(mb, ma) * 180 / Math.PI / 90) * 90) % 360 + 360) % 360;
+    const M = boxes(dv, u8, mdia.body, mdia.end);
+    const mdhd = child(M, 'mdhd'), hdlr = child(M, 'hdlr'), minf = child(M, 'minf');
+    if (!mdhd || !hdlr || !minf) return null;
+    const v1 = u8[mdhd.body] === 1;
+    const timescale = dv.getUint32(mdhd.body + (v1 ? 20 : 12));
+    const mdDur = v1 ? Number(dv.getBigUint64(mdhd.body + 24)) : dv.getUint32(mdhd.body + 16);
+    const handler = cc(u8, hdlr.body + 8);
+    const kind = handler === 'vide' ? 'video' : handler === 'soun' ? 'audio' : null;
+    if (!kind || !timescale) return null;
+    const stblBox = child(boxes(dv, u8, minf.body, minf.end), 'stbl');
+    if (!stblBox) return null;
+    const S = boxes(dv, u8, stblBox.body, stblBox.end);
+    const tr = { id, kind, timescale, rotation, type: null, codec: null, description: null, width: 0, height: 0, sampleRate: 0, channels: 0,
+      mediaTime: 0, delay: 0, n: 0 };
+
+    // Sample entry.
+    const stsd = child(S, 'stsd');
+    if (stsd && dv.getUint32(stsd.body + 4) > 0) {
+      const e = stsd.body + 8, eSize = dv.getUint32(e), eEnd = e + eSize;
+      tr.type = cc(u8, e + 4);
+      let kids;
+      if (kind === 'video') {
+        tr.width = dv.getUint16(e + 32); tr.height = dv.getUint16(e + 34);
+        kids = boxes(dv, u8, e + 86, eEnd);
+      } else {
+        const ver = dv.getUint16(e + 16);
+        tr.channels = dv.getUint16(e + 24);
+        tr.sampleRate = dv.getUint32(e + 32) >>> 16;
+        if (ver === 2) { tr.sampleRate = dv.getFloat64(e + 40); tr.channels = dv.getUint32(e + 48); }
+        kids = boxes(dv, u8, e + (ver === 1 ? 52 : ver === 2 ? 72 : 36), eEnd);
+        const wave = child(kids, 'wave');                     // QuickTime: esds inside wave
+        if (wave) kids = kids.concat(boxes(dv, u8, wave.body, wave.end));
+      }
+      const body = b => u8.slice(b.body, b.end);
+      const t = tr.type;
+      if (t === 'avc1' || t === 'avc3') { const c = child(kids, 'avcC'); if (c) { tr.description = body(c); tr.codec = avcCodec(t, tr.description); } }
+      else if (t === 'hvc1' || t === 'hev1') { const c = child(kids, 'hvcC'); if (c) { tr.description = body(c); tr.codec = hevcCodec(t, tr.description); } }
+      else if (t === 'vp09') { const c = child(kids, 'vpcC'); if (c) tr.codec = vp9Codec(body(c)); }
+      else if (t === 'av01') { const c = child(kids, 'av1C'); if (c) { tr.description = body(c); tr.codec = av1Codec(tr.description); } }
+      else if (t === 'mp4a') { const c = child(kids, 'esds'); if (c) Object.assign(tr, parseEsds(body(c))); }
+      else if (t === 'Opus') { const c = child(kids, 'dOps'); if (c) { tr.codec = 'opus'; tr.description = opusHead(body(c)); } }
+      else if (t === '.mp3') tr.codec = 'mp3';
+    }
+
+    // Sample tables.
+    const stsz = child(S, 'stsz'), stts = child(S, 'stts'), stsc = child(S, 'stsc');
+    const stco = child(S, 'stco') || child(S, 'co64'), ctts = child(S, 'ctts'), stss = child(S, 'stss');
+    if (!stsz || !stts || !stsc || !stco) return tr;
+    const fixed = dv.getUint32(stsz.body + 4), n = dv.getUint32(stsz.body + 8);
+    tr.n = n;
+    const size = tr.size = new Uint32Array(n), offset = tr.offset = new Float64Array(n);
+    const dts = tr.dts = new Float64Array(n), cts = tr.cts = new Float64Array(n), key = tr.key = new Uint8Array(n);
+    for (let i = 0; i < n; i++) size[i] = fixed || dv.getUint32(stsz.body + 12 + 4 * i);
+    { let i = 0, t = 0; const c = dv.getUint32(stts.body + 4);
+      for (let k = 0; k < c && i < n; k++) { const cnt = dv.getUint32(stts.body + 8 + 8 * k), d = dv.getUint32(stts.body + 12 + 8 * k); for (let j = 0; j < cnt && i < n; j++) { dts[i++] = t; t += d; } }
+      tr.end = t; }
+    cts.set(dts);
+    if (ctts) { let i = 0; const c = dv.getUint32(ctts.body + 4);
+      for (let k = 0; k < c && i < n; k++) { const cnt = dv.getUint32(ctts.body + 8 + 8 * k), o = dv.getInt32(ctts.body + 12 + 8 * k); for (let j = 0; j < cnt && i < n; j++, i++) cts[i] = dts[i] + o; } }
+    if (stss) { key.fill(0); const c = dv.getUint32(stss.body + 4); for (let k = 0; k < c; k++) { const s = dv.getUint32(stss.body + 8 + 4 * k) - 1; if (s < n) key[s] = 1; } }
+    else key.fill(1);
+    { const big = stco.type === 'co64', nc = dv.getUint32(stco.body + 4);
+      const chunk = k => big ? Number(dv.getBigUint64(stco.body + 8 + 8 * k)) : dv.getUint32(stco.body + 8 + 4 * k);
+      const ne = dv.getUint32(stsc.body + 4);
+      let i = 0;
+      for (let e = 0; e < ne; e++) {
+        const first = dv.getUint32(stsc.body + 8 + 12 * e) - 1, per = dv.getUint32(stsc.body + 12 + 12 * e);
+        const last = e + 1 < ne ? dv.getUint32(stsc.body + 8 + 12 * (e + 1)) - 1 : nc;
+        for (let k = first; k < last && i < n; k++) { let o = chunk(k); for (let j = 0; j < per && i < n; j++) { offset[i] = o; o += size[i]; i++; } }
+      } }
+
+    // Edit list: an empty first edit delays the track; the first media edit sets the media start.
+    const edts = child(T, 'edts');
+    const elst = edts && child(boxes(dv, u8, edts.body, edts.end), 'elst');
+    if (elst) {
+      const v = u8[elst.body], c = dv.getUint32(elst.body + 4);
+      for (let k = 0, p = elst.body + 8; k < c; k++) {
+        const segDur = v === 1 ? Number(dv.getBigUint64(p)) : dv.getUint32(p);
+        const mt = v === 1 ? Number(dv.getBigInt64(p + 8)) : dv.getInt32(p + 4);
+        p += v === 1 ? 20 : 12;
+        if (mt === -1) { tr.delay += segDur / movieTs; continue; }
+        tr.mediaTime = mt;
+        break;
+      }
+    }
+    tr.duration = (mdDur || tr.end) / timescale;
+    return tr;
+  }
+
+  // Presentation time of sample i in seconds (edit list applied).
+  const pts = (tr, i) => (tr.cts[i] - tr.mediaTime) / tr.timescale + tr.delay;
+
+  async function demux(blob) {
+    const top = await topBoxes(blob);
+    const moovB = top.find(b => b.type === 'moov');
+    if (!moovB) throw new Error('no moov box');
+    const ab = await blob.slice(moovB.start, moovB.start + moovB.size).arrayBuffer();
+    const dv = new DataView(ab), u8 = new Uint8Array(ab);
+    const M = boxes(dv, u8, moovB.hdr, moovB.size);
+    const mvhd = child(M, 'mvhd');
+    const v1 = mvhd && u8[mvhd.body] === 1;
+    const movieTs = mvhd ? dv.getUint32(mvhd.body + (v1 ? 20 : 12)) : 1000;
+    const movieDur = mvhd ? (v1 ? Number(dv.getBigUint64(mvhd.body + 24)) : dv.getUint32(mvhd.body + 16)) : 0;
+    const tracks = M.filter(b => b.type === 'trak').map(t => parseTrak(dv, u8, t, movieTs)).filter(Boolean);
+    const fragmented = top.some(b => b.type === 'moof');
+    return {
+      duration: movieDur / movieTs, fragmented, tracks,
+      video: tracks.find(t => t.kind === 'video' && t.n > 0) || null,
+      audio: tracks.find(t => t.kind === 'audio' && t.n > 0) || null
+    };
+  }
+
+  // ---------- mux ----------
+  class Writer {
+    constructor(n = 4096) { this.b = new Uint8Array(n); this.dv = new DataView(this.b.buffer); this.p = 0; }
+    need(k) {
+      if (this.p + k <= this.b.length) return;
+      const nb = new Uint8Array(Math.max(this.b.length * 2, this.p + k)); nb.set(this.b);
+      this.b = nb; this.dv = new DataView(nb.buffer);
+    }
+    u8(v) { this.need(1); this.b[this.p++] = v; }
+    u16(v) { this.need(2); this.dv.setUint16(this.p, v); this.p += 2; }
+    i16(v) { this.need(2); this.dv.setInt16(this.p, v); this.p += 2; }
+    u24(v) { this.u8(v >>> 16 & 255); this.u16(v & 0xffff); }
+    u32(v) { this.need(4); this.dv.setUint32(this.p, v >>> 0); this.p += 4; }
+    i32(v) { this.need(4); this.dv.setInt32(this.p, v); this.p += 4; }
+    u64(v) { this.need(8); this.dv.setBigUint64(this.p, BigInt(Math.round(v))); this.p += 8; }
+    str(s) { for (let i = 0; i < s.length; i++) this.u8(s.charCodeAt(i)); }
+    bytes(a) { this.need(a.length); this.b.set(a, this.p); this.p += a.length; }
+    zeros(n) { this.need(n); this.b.fill(0, this.p, this.p + n); this.p += n; }
+    box(type, fn) { const s = this.p; this.u32(0); this.str(type); fn(); this.dv.setUint32(s, this.p - s); }
+    full(type, v, flags, fn) { this.box(type, () => { this.u8(v); this.u24(flags); fn(); }); }
+    out() { return this.b.slice(0, this.p); }
+  }
+  const MATRIX = [0x10000, 0, 0, 0, 0x10000, 0, 0, 0, 0x40000000];
+  // tkhd matrix for a display rotation of 0/90/180/270 degrees (16.16 fixed point, translation in px).
+  function rotMatrix(r, w, h) {
+    const F = 0x10000, Z = 0x40000000;
+    if (r === 90) return [0, F, 0, -F, 0, 0, h * F, 0, Z];
+    if (r === 180) return [-F, 0, 0, 0, -F, 0, w * F, h * F, Z];
+    if (r === 270) return [0, -F, 0, F, 0, 0, 0, w * F, Z];
+    return MATRIX;
+  }
+
+  // esds for an AudioSpecificConfig (AAC).
+  function esds(w, asc, bitrate) {
+    const desc = (tag, n, fn) => { w.u8(tag); w.u8(0x80); w.u8(0x80); w.u8(0x80); w.u8(n); fn(); };   // 4-byte lengths
+    const dsi = 5 + asc.length, dcd = 13 + dsi, es = 3 + 5 + dcd + 6;
+    w.full('esds', 0, 0, () => desc(3, es, () => {
+      w.u16(0); w.u8(0);
+      desc(4, dcd, () => { w.u8(0x40); w.u8(0x15); w.u24(0); w.u32(bitrate); w.u32(bitrate); desc(5, asc.length, () => w.bytes(asc)); });
+      desc(6, 1, () => w.u8(2));
+    }));
+  }
+  // dOps from an OpusHead (or defaults).
+  function dOps(w, head, channels, rate) {
+    const h = head && head.length >= 19 ? new DataView(head.buffer, head.byteOffset, head.byteLength) : null;
+    w.box('dOps', () => {
+      w.u8(0); w.u8(channels);
+      w.u16(h ? h.getUint16(10, true) : 312); w.u32(h ? h.getUint32(12, true) : rate); w.i16(h ? h.getInt16(16, true) : 0);
+      w.u8(0);
+    });
+  }
+
+  // Run-length (count, value) pairs.
+  function runs(vals) {
+    const out = [];
+    for (const v of vals) { const l = out[out.length - 1]; if (l && l[1] === v) l[0]++; else out.push([1, v]); }
+    return out;
+  }
+
+  // Decode and composition times of a track from presentation times in decode order (B-frames: shifted dts,
+  // composition offsets, and an edit that starts at the shift).
+  function timing(samples) {
+    const p = samples.map(s => s.pts), sorted = [...p].sort((a, b) => a - b);
+    let shift = 0;
+    for (let i = 0; i < p.length; i++) shift = Math.max(shift, sorted[i] - p[i]);
+    // Decode times: the sorted presentation times, so they increase; offsets p - dts + shift are >= 0 and
+    // the edit list starts the track at `shift` (media time).
+    const dts = sorted;
+    const off = p.map((x, i) => x + shift - dts[i]);
+    return { dts, off, shift, any: off.some(o => o !== 0) };
+  }
+
+  // tracks: [{ kind: 'video'|'audio', timescale, width, height, sampleRate, channels, entry: 'avc1'|'mp4a'|'Opus',
+  //            config (Uint8Array: avcC, ASC or OpusHead), bitrate, samples: [{ size, pts, dur, key }] (ticks, decode order),
+  //            data: Blob (sample bytes, one after the other) }]
+  // Returns a Blob: ftyp, moov, mdat. Chunks of about 0.5 s are interleaved by time.
+  function mux(tracks, movieTs = 1000, opts = {}) {
+    tracks = tracks.filter(t => t.samples.length);
+    // Chunks.
+    const chunks = [];
+    tracks.forEach((t, ti) => {
+      t.tm = timing(t.samples);
+      t.byteStart = []; let b = 0;
+      for (const s of t.samples) { t.byteStart.push(b); b += s.size; }
+      t.bytes = b;
+      t.chunks = [];
+      let i = 0;
+      while (i < t.samples.length) {
+        const t0 = t.tm.dts[i]; let j = i;
+        while (j < t.samples.length && (j === i || t.tm.dts[j] - t0 < t.timescale / 2)) j++;
+        const c = { ti, first: i, count: j - i, time: t0 / t.timescale, from: t.byteStart[i], to: j < t.samples.length ? t.byteStart[j] : t.bytes, offset: 0 };
+        t.chunks.push(c); chunks.push(c);
+        i = j;
+      }
+    });
+    chunks.sort((a, b) => a.time - b.time || a.ti - b.ti);
+    const dataSize = tracks.reduce((a, t) => a + t.bytes, 0);
+    const durTicks = t => t.tm.dts.length ? t.tm.dts[t.tm.dts.length - 1] + t.samples[t.samples.length - 1].dur : 0;
+    const movieDur = Math.max(0, ...tracks.map(t => (durTicks(t) - 0) / t.timescale)) * movieTs;
+
+    const ftyp = new Writer(64);
+    ftyp.box('ftyp', () => { ftyp.str('isom'); ftyp.u32(0x200); ftyp.str('isomiso2avc1mp41'); });
+    const ftypB = ftyp.out();
+
+    const build = (base, big) => {
+      let pos = base;
+      for (const c of chunks) { c.offset = pos; pos += c.to - c.from; }
+      const w = new Writer(1 << 16);
+      w.box('moov', () => {
+        const v1 = movieDur > 0xffffffff;
+        w.full('mvhd', v1 ? 1 : 0, 0, () => {
+          if (v1) { w.u64(0); w.u64(0); w.u32(movieTs); w.u64(movieDur); } else { w.u32(0); w.u32(0); w.u32(movieTs); w.u32(movieDur); }
+          w.u32(0x10000); w.u16(0x100); w.zeros(10); MATRIX.forEach(x => w.i32(x | 0)); w.zeros(24); w.u32(tracks.length + 1);
+        });
+        tracks.forEach((t, ti) => {
+          const video = t.kind === 'video', S = t.samples, dur = durTicks(t);
+          const tkDur = Math.round(dur / t.timescale * movieTs);
+          w.box('trak', () => {
+            w.full('tkhd', 0, 3, () => {
+              w.u32(0); w.u32(0); w.u32(ti + 1); w.u32(0); w.u32(tkDur); w.zeros(8); w.u16(0); w.u16(video ? 0 : 1);
+              w.u16(video ? 0 : 0x100); w.u16(0); rotMatrix(t.rotation || 0, t.width, t.height).forEach(x => w.i32(x));
+              w.u32(video ? t.width * 0x10000 : 0); w.u32(video ? t.height * 0x10000 : 0);
+            });
+            if (t.tm.shift || t.priming) w.box('edts', () => w.full('elst', 0, 0, () => {
+              w.u32(1); w.u32(tkDur); w.i32(t.tm.shift + (t.priming || 0)); w.u32(0x10000);
+            }));
+            w.box('mdia', () => {
+              w.full('mdhd', 0, 0, () => { w.u32(0); w.u32(0); w.u32(t.timescale); w.u32(dur); w.u16(0x55c4); w.u16(0); });
+              w.full('hdlr', 0, 0, () => { w.u32(0); w.str(video ? 'vide' : 'soun'); w.zeros(12); w.str(video ? 'VideoHandler' : 'SoundHandler'); w.u8(0); });
+              w.box('minf', () => {
+                if (video) w.full('vmhd', 0, 1, () => w.zeros(8)); else w.full('smhd', 0, 0, () => w.zeros(4));
+                w.box('dinf', () => w.full('dref', 0, 0, () => { w.u32(1); w.full('url ', 0, 1, () => {}); }));
+                w.box('stbl', () => {
+                  w.full('stsd', 0, 0, () => {
+                    w.u32(1);
+                    w.box(t.entry, () => {
+                      w.zeros(6); w.u16(1);
+                      if (video) {
+                        w.zeros(16); w.u16(t.width); w.u16(t.height); w.u32(0x480000); w.u32(0x480000); w.u32(0); w.u16(1);
+                        w.zeros(32); w.u16(0x18); w.i16(-1);
+                        w.box('avcC', () => w.bytes(t.config));
+                      } else {
+                        w.zeros(8); w.u16(t.channels); w.u16(16); w.u16(0); w.u16(0); w.u32((t.sampleRate & 0xffff) * 0x10000);
+                        if (t.entry === 'mp4a') esds(w, t.config, t.bitrate || 0); else dOps(w, t.config, t.channels, t.sampleRate);
+                      }
+                    });
+                  });
+                  const d = runs(S.map((s, i) => i + 1 < S.length ? t.tm.dts[i + 1] - t.tm.dts[i] : s.dur));
+                  w.full('stts', 0, 0, () => { w.u32(d.length); d.forEach(([n, v]) => { w.u32(n); w.u32(v); }); });
+                  if (video && S.some(s => !s.key)) {
+                    const keys = []; S.forEach((s, i) => { if (s.key) keys.push(i + 1); });
+                    w.full('stss', 0, 0, () => { w.u32(keys.length); keys.forEach(k => w.u32(k)); });
+                  }
+                  if (t.tm.any) {
+                    const o = runs(t.tm.off);
+                    w.full('ctts', 0, 0, () => { w.u32(o.length); o.forEach(([n, v]) => { w.u32(n); w.u32(v); }); });
+                  }
+                  const sc = runs(t.chunks.map(c => c.count));
+                  w.full('stsc', 0, 0, () => {
+                    let k = 1; w.u32(sc.length);
+                    sc.forEach(([n, v]) => { w.u32(k); w.u32(v); w.u32(1); k += n; });
+                  });
+                  w.full('stsz', 0, 0, () => { w.u32(0); w.u32(S.length); S.forEach(s => w.u32(s.size)); });
+                  if (big) w.full('co64', 0, 0, () => { w.u32(t.chunks.length); t.chunks.forEach(c => w.u64(c.offset)); });
+                  else w.full('stco', 0, 0, () => { w.u32(t.chunks.length); t.chunks.forEach(c => w.u32(c.offset)); });
+                });
+              });
+            });
+          });
+        });
+      });
+      return w.out();
+    };
+    // The moov size does not depend on the offsets, only on stco vs co64.
+    let big = !!opts.co64, mdatHdr = big ? 16 : 8;
+    let moov = build(0, big);
+    let total = ftypB.length + moov.length + mdatHdr + dataSize;
+    if (total > 0xffffffff) { big = true; mdatHdr = 16; moov = build(0, big); total = ftypB.length + moov.length + mdatHdr + dataSize; }
+    moov = build(ftypB.length + moov.length + mdatHdr, big);
+    const mh = new Writer(16);
+    if (big) { mh.u32(1); mh.str('mdat'); mh.u64(mdatHdr + dataSize); } else { mh.u32(mdatHdr + dataSize); mh.str('mdat'); }
+    const parts = [ftypB, moov, mh.out()];
+    for (const c of chunks) parts.push(tracks[c.ti].data.slice(c.from, c.to));
+    return new Blob(parts, { type: 'video/mp4' });
+  }
+
+  // Sample bytes collected during an encode: copied into 4 MB blocks, each turned into a Blob (Chrome may keep
+  // large blobs on disk), so the encoded file does not stay in JS memory.
+  class Sink {
+    constructor(block = 4 << 20) { this.block = block; this.buf = new Uint8Array(block); this.n = 0; this.parts = []; this.samples = []; this.bytes = 0; }
+    add(len, copy, info) {
+      if (this.n + len > this.buf.length) this.flush(Math.max(this.block, len));
+      copy(this.buf.subarray(this.n, this.n + len));
+      this.n += len; this.bytes += len;
+      this.samples.push({ ...info, size: len });
+    }
+    flush(next = this.block) {
+      if (this.n) this.parts.push(new Blob([this.buf.subarray(0, this.n)]));
+      this.buf = new Uint8Array(next); this.n = 0;
+    }
+    blob() { this.flush(0); return new Blob(this.parts); }
+  }
+
+  return { demux, mux, pts, topBoxes, Sink, avcCodec, hevcCodec, av1Codec, vp9Codec, parseEsds, opusHead, Writer };
+})();
+/* ===== END MODULE: Mp4 ===== */
+
+/* ===== MODULE: Codec ===== */
+// WebCodecs wrappers (§8.3–8.5): frame-accurate video frames from a clip's media, audio ranges, encoder
+// configs. Sample data is read from the Blob in windows of a few MB, never the whole file.
+const Codec = (() => {
+  const WINDOW = 2 << 20;
+
+  // Reads byte ranges of a Blob through one cached window. until: end of the bytes worth reading ahead
+  // (the run of samples that follow in the file), so interleaved data of other tracks is not read.
+  class Reader {
+    constructor(blob) { this.blob = blob; this.start = 0; this.buf = null; }
+    async read(off, size, until = off + WINDOW) {
+      if (!this.buf || off < this.start || off + size > this.start + this.buf.length) {
+        const end = Math.min(this.blob.size, Math.max(off + size, Math.min(until, off + WINDOW)));
+        this.buf = new Uint8Array(await this.blob.slice(off, end).arrayBuffer());
+        this.start = off;
+      }
+      return this.buf.subarray(off - this.start, off - this.start + size);
+    }
+  }
+
+  // End byte of the run of samples from i that are next to each other in the file (at most WINDOW).
+  function runEnd(tr, i) {
+    let j = i;
+    while (j + 1 < tr.n && tr.offset[j + 1] === tr.offset[j] + tr.size[j] && tr.offset[j + 1] + tr.size[j + 1] - tr.offset[i] <= WINDOW) j++;
+    return tr.offset[j] + tr.size[j];
+  }
+  // Demux once per media (moov only). null when the file is not MP4/MOV or cannot be read.
+  function demux(m) {
+    if (!m.derived.demux) m.derived.demux = Mp4.demux(m.blob).catch(() => null);
+    return m.derived.demux;
+  }
+  async function videoConfig(tr) {
+    if (!tr || !tr.codec || typeof VideoDecoder !== 'function') return null;
+    const cfg = { codec: tr.codec, codedWidth: tr.width, codedHeight: tr.height };
+    if (tr.description) cfg.description = tr.description;
+    try { const r = await VideoDecoder.isConfigSupported(cfg); return r && r.supported ? cfg : null; } catch (e) { return null; }
+  }
+  async function audioConfig(tr) {
+    if (!tr || !tr.codec || typeof AudioDecoder !== 'function') return null;
+    const cfg = { codec: tr.codec, sampleRate: Math.round(tr.sampleRate) || 48000, numberOfChannels: tr.channels || 2 };
+    if (tr.description) cfg.description = tr.description;
+    try { const r = await AudioDecoder.isConfigSupported(cfg); return r && r.supported ? cfg : null; } catch (e) { return null; }
+  }
+  const waitEvent = (target, type, ms = 100) => new Promise(r => {
+    const done = () => { clearTimeout(t); target.removeEventListener(type, done); r(); };
+    const t = setTimeout(done, ms);
+    target.addEventListener(type, done);
+  });
+
+  // ---------- video: decoder stream (fast path) ----------
+  // frameAt(T) gives the frame with the largest timestamp <= T (source seconds). The source owns the frame:
+  // it stays valid until the next call or close(). Forward steps decode on; a step back or a long jump
+  // restarts at the keyframe before T.
+  class DecoderStream {
+    constructor(m, tr, cfg) {
+      this.m = m; this.tr = tr; this.cfg = cfg; this.reader = new Reader(m.blob);
+      this.rot = tr.rotation || 0;
+      this.dec = null; this.queue = []; this.held = null; this.feed = 0; this.flushed = false;
+      this.error = null; this.wake = null;
+      // Presentation time (µs) per sample, and keyframe indices.
+      this.pts = new Float64Array(tr.n);
+      for (let i = 0; i < tr.n; i++) this.pts[i] = Math.round(Mp4.pts(tr, i) * 1e6);
+      this.keys = [];
+      for (let i = 0; i < tr.n; i++) if (tr.key[i]) this.keys.push(i);
+      if (!this.keys.length) this.keys.push(0);
+    }
+    open(fromKey) {
+      if (this.dec && this.dec.state !== 'closed') this.dec.close();
+      for (const f of this.queue) f.close();
+      this.queue = [];
+      this.dec = new VideoDecoder({
+        output: f => {
+          let i = this.queue.length;
+          while (i > 0 && this.queue[i - 1].timestamp > f.timestamp) i--;
+          this.queue.splice(i, 0, f);
+          this.poke();
+        },
+        error: e => { this.error = e; this.poke(); }
+      });
+      this.dec.configure(this.cfg);
+      this.dec.addEventListener('dequeue', () => this.poke());
+      this.feed = fromKey; this.flushed = false;
+    }
+    poke() { if (this.wake) { const w = this.wake; this.wake = null; w(); } }
+    sleep() { return new Promise(r => { this.wake = r; setTimeout(() => this.poke(), 200); }); }
+    // Keyframe (decode order) to start from for time T (µs).
+    keyFor(T) {
+      let k = this.keys[0];
+      for (const i of this.keys) { if (this.pts[i] <= T) k = i; else break; }
+      return k;
+    }
+    async frameAt(sec) {
+      const T = Math.round(sec * 1e6) + 1000;          // 1 ms tolerance (float time vs µs timestamps)
+      const k = this.keyFor(T);
+      const heldTs = this.held ? this.held.timestamp : -Infinity;
+      // Restart at the keyframe: no decoder yet, a step back, or that keyframe is past the decode position
+      // (the samples before it are not needed).
+      if (!this.dec || this.error || T < heldTs || k > this.feed) {
+        this.error = null;
+        if (this.held && T < heldTs) { this.held.close(); this.held = null; }
+        this.open(k);
+      }
+      for (;;) {
+        if (this.error) throw this.error;
+        while (this.queue.length && this.queue[0].timestamp <= T) {
+          const f = this.queue.shift();
+          if (this.held) this.held.close();
+          this.held = f;
+        }
+        if (this.queue.length || this.flushed) return this.held || this.queue[0] || null;   // before the first frame: the first frame
+        if (this.feed < this.tr.n) {
+          // Feed a few samples, then wait for output or a free slot.
+          let fed = 0;
+          while (this.feed < this.tr.n && fed < 6 && this.dec.decodeQueueSize < 8) {
+            const i = this.feed++;
+            const data = await this.reader.read(this.tr.offset[i], this.tr.size[i], runEnd(this.tr, i));
+            this.dec.decode(new EncodedVideoChunk({ type: this.tr.key[i] ? 'key' : 'delta', timestamp: this.pts[i], data }));
+            fed++;
+          }
+          if (!fed || this.dec.decodeQueueSize > 0) await this.sleep();
+        } else {
+          await this.dec.flush().catch(e => { this.error = this.error || e; });
+          this.flushed = true;
+        }
+      }
+    }
+    close() {
+      if (this.dec && this.dec.state !== 'closed') this.dec.close();
+      for (const f of this.queue) f.close();
+      this.queue = [];
+      if (this.held) { this.held.close(); this.held = null; }
+    }
+  }
+
+  // ---------- video: hidden <video> seek (slow path, §8.4) ----------
+  class SeekStream {
+    constructor(m) {
+      this.m = m; this.rot = 0; this.last = null;
+      const v = this.el = document.createElement('video');
+      v.muted = true; v.preload = 'auto'; v.playsInline = true; v.src = m.url;
+    }
+    async frameAt(sec) {
+      const v = this.el;
+      if (v.readyState < 1) await new Promise((res, rej) => { v.onloadedmetadata = res; v.onerror = () => rej(new Error('cannot read ' + this.m.name)); });
+      const t = Math.min(Math.max(0, sec + 1e-3), Math.max(0, v.duration - 1e-3));
+      if (this.last !== t || v.readyState < 2) {
+        const shown = new Promise(res => {
+          let n = 0;
+          const done = () => { if (++n === 2) res(); };
+          v.addEventListener('seeked', done, { once: true });
+          if (v.requestVideoFrameCallback) v.requestVideoFrameCallback(done); else done();
+          setTimeout(res, 3000);
+        });
+        v.currentTime = t;
+        await shown;
+        this.last = t;
+      }
+      return v.readyState >= 2 ? v : null;
+    }
+    close() { this.el.removeAttribute('src'); this.el.load(); }
+  }
+
+  // A frame source for a video media: decoder stream when the media is MP4/MOV with a supported codec,
+  // else the slow path. info.slow tells the caller to show the notice.
+  async function videoSource(m) {
+    const d = await demux(m);
+    const cfg = d && !d.fragmented && d.video ? await videoConfig(d.video) : null;
+    if (cfg) return new DecoderStream(m, d.video, cfg);
+    const s = new SeekStream(m); s.slow = true;
+    return s;
+  }
+
+  // ---------- audio ----------
+  // Decodes the media's audio track over [t0, t1] (source seconds) with AudioDecoder.
+  // onData(audioData) gets every output in order (the caller closes it). Returns false if not possible.
+  async function decodeAudio(m, t0, t1, onData, signal) {
+    const d = await demux(m);
+    const tr = d && !d.fragmented && d.audio;
+    const cfg = tr && await audioConfig(tr);
+    if (!cfg) return false;
+    const reader = new Reader(m.blob);
+    let err = null;
+    const dec = new AudioDecoder({ output: a => { try { onData(a); } finally { a.close(); } }, error: e => { err = e; } });
+    dec.configure(cfg);
+    // Start a little early: AAC and Opus need preroll to decode the first wanted samples cleanly.
+    const pre = 0.2;
+    let i = 0;
+    while (i < tr.n && Mp4.pts(tr, i) < t0 - pre) i++;
+    i = Math.max(0, i - 1);
+    try {
+      for (; i < tr.n; i++) {
+        const ts = Mp4.pts(tr, i);
+        if (ts > t1 + 0.05) break;
+        if (err) throw err;
+        if (signal && signal.cancelled) throw new Error('cancelled');
+        const data = await reader.read(tr.offset[i], tr.size[i], runEnd(tr, i));
+        dec.decode(new EncodedAudioChunk({ type: 'key', timestamp: Math.round(ts * 1e6), data }));
+        while (dec.decodeQueueSize > 16) await waitEvent(dec, 'dequeue');
+      }
+      await dec.flush();
+      if (err) throw err;
+    } finally { if (dec.state !== 'closed') dec.close(); }
+    return true;
+  }
+
+  // AudioBuffer (in ctx's format, at the source's rate) for media m over [t0, t1] source seconds.
+  // Returns { buffer, start } where start is the source time of the buffer's first sample.
+  // Fallback for media without an MP4 audio track: decodeAudioData of the whole file (cached by the caller).
+  async function audioRange(m, t0, t1, ctx, cache, signal) {
+    const parts = []; let rate = 0, chans = 0;
+    const ok = await decodeAudio(m, t0, t1, a => {
+      rate = a.sampleRate; chans = Math.max(chans, a.numberOfChannels);
+      const planes = [];
+      for (let c = 0; c < a.numberOfChannels; c++) {
+        const p = new Float32Array(a.numberOfFrames);
+        a.copyTo(p, { planeIndex: c, format: 'f32-planar' });
+        planes.push(p);
+      }
+      parts.push({ ts: a.timestamp / 1e6, planes, n: a.numberOfFrames });
+    }, signal).catch(e => { if (e.message === 'cancelled') throw e; return false; });
+    if (ok) {
+      if (!parts.length) return null;
+      const start = parts[0].ts;
+      const last = parts[parts.length - 1];
+      const len = Math.max(1, Math.round((last.ts - start) * rate) + last.n);
+      const buf = ctx.createBuffer(chans, len, rate);
+      for (const p of parts) {
+        const at = Math.max(0, Math.round((p.ts - start) * rate));
+        for (let c = 0; c < chans; c++) {
+          const src = p.planes[Math.min(c, p.planes.length - 1)];
+          buf.getChannelData(c).set(src.subarray(0, Math.min(src.length, len - at)), at);
+        }
+      }
+      return { buffer: buf, start };
+    }
+    if (!cache.has(m.id)) {
+      cache.set(m.id, (async () => {
+        try { return await ctx.decodeAudioData(await m.blob.arrayBuffer()); } catch (e) { return null; }
+      })());
+    }
+    const whole = await cache.get(m.id);
+    return whole ? { buffer: whole, start: 0 } : null;
+  }
+
+  // ---------- encoders ----------
+  // H.264 level for a frame size and rate (Table A-1: max frame size and macroblock rate, max bitrate).
+  const LEVELS = [
+    [30, 1620, 40500, 10e6], [31, 3600, 108000, 14e6], [32, 5120, 216000, 20e6], [40, 8192, 245760, 20e6],
+    [41, 8192, 245760, 50e6], [42, 8704, 522240, 50e6], [50, 22080, 589824, 135e6], [51, 36864, 983040, 240e6],
+    [52, 36864, 2073600, 240e6], [60, 139264, 4177920, 240e6], [61, 139264, 8355840, 480e6], [62, 139264, 16711680, 800e6]
+  ];
+  function avcLevel(w, h, fps, bitrate = 0) {
+    const fs = Math.ceil(w / 16) * Math.ceil(h / 16), mbps = fs * fps;
+    const l = LEVELS.find(([, f, r, b]) => fs <= f && mbps <= r && bitrate <= b);
+    return (l || LEVELS[LEVELS.length - 1])[0];
+  }
+  // Supported encoder config: High, then Main, then Baseline at the level for this size (§8.1).
+  async function videoEncoderConfig(width, height, fps, bitrate) {
+    const lv = avcLevel(width, height, fps, bitrate).toString(16).padStart(2, '0');
+    for (const prof of ['6400', '4d00', '42e0']) {
+      const cfg = { codec: 'avc1.' + prof + lv, width, height, framerate: fps, bitrate, bitrateMode: 'variable', latencyMode: 'quality', avc: { format: 'avc' } };
+      try { const r = await VideoEncoder.isConfigSupported(cfg); if (r && r.supported) return cfg; } catch (e) { /* next */ }
+    }
+    return null;
+  }
+  // Audio: AAC through AudioEncoder ('native') or the in-app encoder ('builtin', §8.7).
+  async function audioEncoderConfig(channels = 2, sampleRate = 48000) {
+    if (typeof AudioEncoder !== 'function') return null;
+    const cfg = { codec: 'mp4a.40.2', sampleRate, numberOfChannels: channels, bitrate: channels > 1 ? 192000 : 96000, aac: { format: 'aac' } };
+    try { const r = await AudioEncoder.isConfigSupported(cfg); if (r && r.supported) return cfg; } catch (e) { /* none */ }
+    return null;
+  }
+
+  return { Reader, SeekStream, DecoderStream, demux, videoConfig, audioConfig, videoSource, decodeAudio, audioRange, avcLevel, videoEncoderConfig, audioEncoderConfig, waitEvent };
+})();
+/* ===== END MODULE: Codec ===== */
 
 /* ===== MODULE: Layout ===== */
 const Layout = (() => {
@@ -1075,11 +1844,12 @@ in vec2 a;
 uniform mat3 u_m;
 uniform vec4 u_crop;      // u0, v0, u1, v1 in source UV
 uniform vec2 u_flip;      // 1 = flip
+uniform int u_rot;        // source rotation in quarter turns (MP4 matrix, decoded frames are not rotated)
 out vec2 v_uv;
 void main() {
   vec2 uv = mix(u_crop.xy, u_crop.zw, a);
   vec2 g = mix(uv, 1.0 - uv, u_flip);
-  v_uv = uv;
+  v_uv = u_rot == 1 ? vec2(uv.y, 1.0 - uv.x) : u_rot == 2 ? 1.0 - uv : u_rot == 3 ? vec2(1.0 - uv.y, uv.x) : uv;
   vec3 p = u_m * vec3(g, 1.0);
   gl_Position = vec4(p.xy, 0.0, 1.0);
 }`;
@@ -1354,7 +2124,7 @@ void main() { o = texture(u_t, gl_FragCoord.xy / u_size); }`;
     }
     function setup() {
       P = {
-        layer: program(VS_LAYER, FS_LAYER, ['u_m', 'u_crop', 'u_flip', 'u_t', 'u_ev', 'u_bri', 'u_con', 'u_sat', 'u_temp', 'u_tint', 'u_hue', 'u_op']),
+        layer: program(VS_LAYER, FS_LAYER, ['u_m', 'u_crop', 'u_flip', 'u_rot', 'u_t', 'u_ev', 'u_bri', 'u_con', 'u_sat', 'u_temp', 'u_tint', 'u_hue', 'u_op']),
         blend: program(VS_FULL, FS_BLEND, ['u_dst', 'u_src', 'u_mode', 'u_size']),
         copy: program(VS_FULL, FS_COPY, ['u_t', 'u_size']),
         trans: program(VS_FULL, FS_TRANS, ['u_a', 'u_b', 'u_type', 'u_p', 'u_frame', 'u_size'])
@@ -1436,6 +2206,7 @@ void main() { o = texture(u_t, gl_FragCoord.xy / u_size); }`;
         gl.uniformMatrix3fv(u.u_m, false, layerMatrix(L, PW, PH, frame, W, H));
         gl.uniform4fv(u.u_crop, cropRect(p));
         gl.uniform2f(u.u_flip, L.flipH ? 1 : 0, L.flipV ? 1 : 0);
+        gl.uniform1i(u.u_rot, (L.rot || 0) / 90 | 0);
         gl.uniform1f(u.u_ev, p.exposure);
         gl.uniform1f(u.u_bri, p.brightness / 200);
         gl.uniform1f(u.u_con, 1 + p.contrast / 100);
@@ -1855,7 +2626,8 @@ const Engine = (() => {
   // Visible layers from bottom (V1) to top (V2) at the current time (§6.1).
   // Returns an array of layers, or 'wait' if a video frame is not ready (keep the last frame).
   // One layer for clip c at time t: a layer, null (nothing to draw) or 'wait'.
-  function layerFor(c, t) {
+  // frameOf (export): clip -> { source, rot } for video clips, instead of the preview's media elements.
+  function layerFor(c, t, frameOf) {
     const L = { clip: c, fit: c.fit, blend: c.blend, flipH: c.flipH, flipV: c.flipV, params: params(c, t) };
     if (c.type === 'text') {
       if (!c.text) return null;
@@ -1869,6 +2641,11 @@ const Engine = (() => {
       if (!bmp) return 'wait';
       return Object.assign(L, { source: bmp, sw: m.width, sh: m.height, video: false });
     }
+    if (c.type === 'video' && frameOf) {
+      const f = frameOf(c);
+      if (!f) return null;
+      return Object.assign(L, { source: f.source, sw: m.width, sh: m.height, video: true, rot: f.rot || 0 });
+    }
     if (c.type === 'video') {
       const e = entryFor(c.id);
       if (!e || e.el.readyState < 2 || !e.el.videoWidth) return 'wait';
@@ -1876,27 +2653,41 @@ const Engine = (() => {
     }
     return null;
   }
-  function layers() {
+  // Clips visible at time t, bottom to top (a V1 transition gives both of its clips).
+  function visibleClips(t) {
+    const out = [];
+    for (const id of ['V1', 'V2']) {
+      const track = Store.track(id);
+      if (!track || track.hidden) continue;
+      const tw = id === 'V1' ? Store.transitionAt(t) : null;
+      if (tw) { out.push(tw.left, tw.right); continue; }
+      const c = Store.clipAt(id, t);
+      if (c) out.push(c);
+    }
+    return out;
+  }
+  function layersAt(t, frameOf) {
     const out = [];
     for (const id of ['V1', 'V2']) {
       const track = Store.track(id);
       if (!track || track.hidden) continue;
       // A transition on V1 (§6.5): the outgoing clip is the layer, the incoming one is mixed in.
-      const tw = id === 'V1' ? Store.transitionAt(time) : null;
+      const tw = id === 'V1' ? Store.transitionAt(t) : null;
       if (tw) {
-        const A = layerFor(tw.left, time), B = layerFor(tw.right, time);
+        const A = layerFor(tw.left, t, frameOf), B = layerFor(tw.right, t, frameOf);
         if (A === 'wait' || B === 'wait') return 'wait';
         if (A && B) { A.trans = { type: tw.tr.type, p: tw.p, b: B }; out.push(A); continue; }
         if (A || B) { out.push(A || B); continue; }
       }
-      const c = Store.clipAt(id, time);
+      const c = Store.clipAt(id, t);
       if (!c) continue;
-      const L = layerFor(c, time);
+      const L = layerFor(c, t, frameOf);
       if (L === 'wait') return 'wait';
       if (L) out.push(L);
     }
     return out;
   }
+  function layers() { return layersAt(time); }
 
   function lastFrameTime() { return Math.max(0, Store.snapTime(Store.projectEnd() - 1 / Store.fps())); }
 
@@ -1975,7 +2766,7 @@ const Engine = (() => {
   }
 
   return {
-    init, play, pause, toggle, setTime, step, invalidate, unlock, sourceTime, lastFrameTime, stats, layers, params, gainAt, fadeGain, playRanges,
+    init, play, pause, toggle, setTime, step, invalidate, unlock, sourceTime, lastFrameTime, stats, layers, layersAt, visibleClips, params, gainAt, fadeGain, playRanges,
     get audio() { return ctx && { ctx, master }; },
     on(fn) { listeners.add(fn); return () => listeners.delete(fn); },
     get time() { return time; },
@@ -3481,6 +4272,7 @@ const Drawer = (() => {
     for (const p of PANELS) {
       const e = els[p.id];
       e.sec.hidden = !vis.has(p.id);
+      if (p.id === 'project' || p.id === 'file') continue;                                              // built once (init)
       if (kind != null && (p.id === 'clip' || p.id === 'transition' || p.id in builders)) continue;    // built by the render functions
       e.inner.textContent = (p.needsClip && kind == null) ? 'Select a clip' : 'No controls yet.';
     }
@@ -3929,7 +4721,67 @@ const Drawer = (() => {
     }
   }
 
+  // Project panel (§4.2): name, resolution, frame rate, background. File panel: export, new project.
+  const RESOLUTIONS = [[3840, 2160, '4K UHD'], [2560, 1440, '1440p'], [1920, 1080, '1080p'], [1280, 720, '720p'],
+    [1080, 1920, 'Vertical 1080×1920'], [720, 1280, 'Vertical 720×1280'], [1080, 1080, 'Square 1080×1080'], [1080, 1350, 'Portrait 1080×1350']];
+  const RATES = [[24, 1], [25, 1], [30, 1], [50, 1], [60, 1], [24000, 1001], [30000, 1001], [60000, 1001]];
+  let projectPanel = null;
+  function field(label, input) {
+    const w = document.createElement('label'); w.className = 'dp-field';
+    const t = document.createElement('span'); t.textContent = label;
+    w.append(t, input);
+    return w;
+  }
+  function buildProjectPanel() {
+    const name = document.createElement('input'); name.type = 'text'; name.className = 'dp-text'; name.id = 'pj-name'; name.spellcheck = false;
+    name.addEventListener('change', () => { const v = name.value.trim() || 'untitled'; Store.project.name = v; Store.commit('Rename project'); });
+    const res = document.createElement('select'); res.className = 'dp-select'; res.id = 'pj-res';
+    const fps = document.createElement('select'); fps.className = 'dp-select'; fps.id = 'pj-fps';
+    for (const [n, d] of RATES) { const o = document.createElement('option'); o.value = n + '/' + d; o.textContent = d === 1 ? String(n) : (n / d).toFixed(3).replace(/0+$/, ''); fps.appendChild(o); }
+    res.onchange = () => {
+      const [w, h] = res.value.split('x').map(Number);
+      Object.assign(Store.project.settings, { width: w, height: h });
+      Store.commit('Resolution');
+    };
+    fps.onchange = () => {
+      const [n, d] = fps.value.split('/').map(Number), p = Store.project;
+      Object.assign(p.settings, { fps: n / d, fpsNum: n, fpsDen: d });
+      for (const c of p.clips) c.start = Store.snapTime(c.start);      // clips start on the new frame grid
+      Store.commit('Frame rate');
+      Engine.setTime(Engine.time);
+    };
+    const bg = document.createElement('input'); bg.type = 'color'; bg.className = 'dp-color'; bg.id = 'pj-bg';
+    bg.addEventListener('input', () => { Store.project.settings.background = bg.value; Engine.invalidate(); });
+    bg.addEventListener('change', () => Store.commit('Background'));
+    els.project.inner.replaceChildren(field('Name', name), field('Resolution', res), field('Frame rate', fps), field('Background', bg));
+    projectPanel = () => {
+      const p = Store.project, st = p.settings;
+      if (document.activeElement !== name) name.value = p.name;
+      const key = st.width + 'x' + st.height;
+      if (!RESOLUTIONS.some(([w, h]) => w + 'x' + h === key)) RESOLUTIONS.push([st.width, st.height, `${st.width}×${st.height}`]);
+      if (res.options.length !== RESOLUTIONS.length) res.replaceChildren(...RESOLUTIONS.map(([w, h, l]) => {
+        const o = document.createElement('option'); o.value = w + 'x' + h; o.textContent = l.includes('×') ? l : `${l} (${w}×${h})`; return o;
+      }));
+      res.value = key;
+      fps.value = (st.fpsNum || st.fps) + '/' + (st.fpsDen || 1);
+      if (document.activeElement !== bg) bg.value = st.background;
+    };
+    const file = buttonRow([
+      ['Export…', () => Export.open()],
+      ['New project', () => {
+        if (Store.project.clips.length && !confirm('Start a new project? The current project will be closed.')) return;
+        if (Engine.playing) Engine.pause();
+        Store.reset(); Media.clear(); Engine.setTime(0);
+      }]
+    ]);
+    file.querySelectorAll('button').forEach((b, i) => { b.dataset.act = ['export', 'newProject'][i]; });
+    const note = document.createElement('div'); note.className = 'dp-note';
+    note.textContent = 'Saving and opening projects arrive in a later version.';
+    els.file.inner.replaceChildren(file, note);
+  }
+
   function refresh() {
+    if (projectPanel) projectPanel();
     const c = Store.selectedClip(), tr = Store.selectedTransition();
     if (tr && (!lastSel || lastSel !== tr.id)) setOpen('transition', true);     // a newly selected transition shows its panel
     lastSel = tr ? tr.id : null;
@@ -3946,6 +4798,7 @@ const Drawer = (() => {
   function init() {
     buildTransport();
     buildPanels();
+    buildProjectPanel();
     const fi = document.getElementById('font-input');
     fi.addEventListener('change', () => { if (fi.files[0]) loadFont(fi.files[0]); });
     Store.on(refresh);
@@ -3959,6 +4812,357 @@ const Drawer = (() => {
   };
 })();
 /* ===== END MODULE: Drawer ===== */
+
+/* ===== MODULE: Jobs ===== */
+// Long jobs with a modal dialog: progress bar, elapsed time, time left, Cancel (§8.2).
+const Jobs = (() => {
+  let el = null;
+  function fmt(s) {
+    if (!Number.isFinite(s)) return '–';
+    s = Math.max(0, Math.round(s));
+    const m = Math.floor(s / 60), h = Math.floor(m / 60);
+    return h ? `${h}:${String(m % 60).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}` : `${m}:${String(s % 60).padStart(2, '0')}`;
+  }
+  // The dialog. body: elements for the settings view; actions: [[label, fn, primary]].
+  function dialog(title, body, actions) {
+    el = el || document.getElementById('job');
+    const card = document.createElement('div'); card.className = 'job-card';
+    card.setAttribute('role', 'dialog'); card.setAttribute('aria-modal', 'true'); card.setAttribute('aria-label', title);
+    const h = document.createElement('h2'); h.textContent = title;
+    const content = document.createElement('div'); content.className = 'job-body';
+    content.append(...body);
+    const foot = document.createElement('div'); foot.className = 'job-foot';
+    const setActions = list => foot.replaceChildren(...list.map(([label, fn, primary]) => {
+      const b = document.createElement('button'); b.type = 'button'; b.className = 'dp-btn' + (primary ? ' primary' : '');
+      b.textContent = label; b.onclick = fn; b.dataset.job = label.toLowerCase().replace(/\W+/g, '-');
+      return b;
+    }));
+    setActions(actions);
+    card.append(h, content, foot);
+    el.replaceChildren(card);
+    el.hidden = false;
+    const first = foot.querySelector('.primary') || foot.querySelector('button');
+    if (first) first.focus();
+    return { card, content, setActions, close: () => { el.hidden = true; el.replaceChildren(); } };
+  }
+  // Runs fn(job) with a progress view inside dialog d. job.progress(f) with f in [0, 1]; job.cancelled.
+  async function run(d, label, fn) {
+    const bar = document.createElement('div'); bar.className = 'job-bar';
+    const fill = document.createElement('div'); bar.appendChild(fill);
+    const what = document.createElement('div'); what.className = 'job-what'; what.textContent = label;
+    const stats = document.createElement('div'); stats.className = 'job-stats';
+    bar.setAttribute('role', 'progressbar'); bar.setAttribute('aria-valuemin', '0'); bar.setAttribute('aria-valuemax', '100');
+    d.content.replaceChildren(what, bar, stats);
+    const t0 = performance.now();
+    const job = {
+      cancelled: false, frac: 0,
+      progress(f, text) {
+        job.frac = Math.max(0, Math.min(1, f));
+        if (text) what.textContent = text;
+        const pct = Math.floor(job.frac * 100);
+        fill.style.width = (job.frac * 100).toFixed(1) + '%';
+        bar.setAttribute('aria-valuenow', String(pct));
+        const el = (performance.now() - t0) / 1000;
+        const left = job.frac > 0.02 ? el * (1 - job.frac) / job.frac : NaN;
+        stats.textContent = `${pct}% · elapsed ${fmt(el)} · left ${fmt(left)}`;
+      }
+    };
+    d.setActions([['Cancel', () => { job.cancelled = true; what.textContent = 'Cancelling…'; }]]);
+    job.progress(0);
+    try { return await fn(job); }
+    finally { job.elapsed = (performance.now() - t0) / 1000; }
+  }
+  return { dialog, run, fmt, get open() { return !!el && !el.hidden; } };
+})();
+/* ===== END MODULE: Jobs ===== */
+
+/* ===== MODULE: Export ===== */
+// Frame-accurate render to MP4 (§8): every frame is composited at project size from decoded source
+// frames, encoded with VideoEncoder; the audio mix is rendered offline in segments and encoded as AAC.
+const Export = (() => {
+  const PRESETS = { low: 4, medium: 8, high: 16 };        // Mbps at 1080p30
+  const SEGMENT = 60;                                      // s of audio per offline render (§8.5)
+  const RATE = 48000;
+
+  function bitrateFor(preset, custom, s) {
+    const mbps = preset === 'custom' ? custom : PRESETS[preset] * (s.width * s.height) / (1920 * 1080) * Math.pow(s.fps / 30, 0.75);
+    return Math.round(Math.min(100, Math.max(0.5, mbps)) * 1e6);
+  }
+  function fileName(p) { return ((p.name || 'untitled').replace(/[\\/:*?"<>|]+/g, '_').trim() || 'untitled') + '.mp4'; }
+
+  // ---------- video ----------
+  async function renderVideo(job, s, enc, frames, progress) {
+    const N = frames;
+    const canvas = new OffscreenCanvas(s.width, s.height);
+    const R = Gfx.create(canvas, { bar: s.background, preserveDrawingBuffer: true });
+    if (!R) throw new Error('WebGL2 is not available for export');
+    const frame = { x: 0, y: 0, w: s.width, h: s.height };
+    const sources = new Map();          // clip id -> { src, end }
+    const slow = new Set();
+    const closeSource = id => { const x = sources.get(id); if (x) { x.src.close(); sources.delete(id); } };
+    const fpsExact = s.fpsNum / s.fpsDen;
+    const usDur = 1e6 * s.fpsDen / s.fpsNum;
+    const gop = Math.max(1, Math.round(fpsExact * 2));
+    try {
+      for (let n = 0; n < N; n++) {
+        if (job.cancelled) throw new Error('cancelled');
+        const t = n * s.fpsDen / s.fpsNum;
+        const clips = Engine.visibleClips(t);
+        const got = new Map();
+        for (const c of clips) {
+          const m = Media.get(c.mediaId);
+          if (c.type === 'image' && m) await Media.bitmapReady(m);
+          if (c.type !== 'video' || !m) continue;
+          let x = sources.get(c.id);
+          if (!x) {
+            x = { src: await Codec.videoSource(m) };
+            if (x.src.slow && !slow.has(m.id)) { slow.add(m.id); Env.notice(`Slow export for ${m.name}: this file type has no fast reader.`, 6000); }
+            sources.set(c.id, x);
+          }
+          let f = null;
+          try { f = await x.src.frameAt(Engine.sourceTime(c, t, m)); }
+          catch (e) {
+            if (job.cancelled) throw new Error('cancelled');
+            // Decoder failed: switch this clip to the slow path.
+            closeSource(c.id);
+            x = { src: Object.assign(new Codec.SeekStream(m), { slow: true }) };
+            sources.set(c.id, x);
+            f = await x.src.frameAt(Engine.sourceTime(c, t, m));
+          }
+          if (f) got.set(c.id, { source: f, rot: x.src.rot || 0 });
+        }
+        // Sources of clips that are no longer visible are closed (frees decoders).
+        for (const id of [...sources.keys()]) if (!clips.some(c => c.id === id)) closeSource(id);
+        const layers = Engine.layersAt(t, c => got.get(c.id) || null);
+        R.render(layers === 'wait' ? [] : layers, frame, s);
+        const vf = new VideoFrame(canvas, { timestamp: Math.round(n * usDur), duration: Math.round(usDur) });
+        enc.encode(vf, { keyFrame: n % gop === 0 });
+        vf.close();
+        while (enc.encodeQueueSize > 8) await Codec.waitEvent(enc, 'dequeue');
+        progress(n + 1);
+      }
+    } finally {
+      for (const id of [...sources.keys()]) closeSource(id);
+      const lose = R.gl.getExtension('WEBGL_lose_context');
+      if (lose) lose.loseContext();
+    }
+  }
+
+  // ---------- audio ----------
+  // Clips that make sound, with their play range (transition handles included, §6.5).
+  function audioClips() {
+    const ext = Engine.playRanges(), out = [];
+    for (const c of Store.project.clips) {
+      if (c.type !== 'video' && c.type !== 'audio') continue;
+      const m = Media.get(c.mediaId), tr = Store.track(c.trackId);
+      if (!m || m.hasAudio === false || c.mute || (tr && tr.mute) || (c.type === 'video' && c.audioDetached)) continue;
+      out.push({ c, m, a: c.start - (ext.get(c.id + '<') || 0), b: Store.clipEnd(c) + (ext.get(c.id + '>') || 0) });
+    }
+    return out;
+  }
+  // Automation curve of fn(t) over [a, b], 100 points per second (keyframes, fades, transition crossfades).
+  function curve(fn, a, b) {
+    const n = Math.max(2, Math.ceil((b - a) * 100) + 1), v = new Float32Array(n);
+    for (let i = 0; i < n; i++) v[i] = fn(a + (b - a) * i / (n - 1));
+    return v;
+  }
+  // Renders [S, S + len) of the mix. Returns an AudioBuffer (2 channels, 48 kHz).
+  async function renderSegment(S, len, list, cache, job) {
+    const frames = Math.max(1, Math.round(len * RATE));
+    const ctx = new OfflineAudioContext(2, frames, RATE);
+    for (const x of list) {
+      const a = Math.max(x.a, S), b = Math.min(x.b, S + len);
+      if (b <= a) continue;
+      const { c, m } = x;
+      const s0 = Engine.sourceTime(c, a, m), s1 = Engine.sourceTime(c, b, m);
+      const r = await Codec.audioRange(m, s0, s1, ctx, cache, job);
+      if (!r) continue;
+      const src = ctx.createBufferSource();
+      src.buffer = r.buffer;
+      src.playbackRate.value = c.speed;
+      const g = ctx.createGain(), pan = ctx.createStereoPanner();
+      const dur = b - a;
+      g.gain.setValueAtTime(0, 0);
+      g.gain.setValueCurveAtTime(curve(t => Engine.gainAt(c, t), a, b), a - S, dur);
+      const pc = curve(t => Keys.value(c, 'pan', Math.min(Math.max(t, c.start), Store.clipEnd(c))) / 100, a, b);
+      if (pc.every(v => v === pc[0])) pan.pan.value = pc[0]; else pan.pan.setValueCurveAtTime(pc, a - S, dur);
+      src.connect(g).connect(pan).connect(ctx.destination);
+      const off = Math.max(0, s0 - r.start);
+      src.start(a - S, off, dur * c.speed);
+    }
+    return ctx.startRendering();
+  }
+  // Encodes the whole mix. sink: Mp4.Sink. Returns { config, codec } for the muxer.
+  async function renderAudio(job, duration, sink, progress) {
+    const list = audioClips(), cache = new Map();
+    // v0.9.0: AAC when the browser has an AAC encoder, else Opus in MP4 until the built-in encoder (v0.10.0).
+    const aacCfg = Env.aacPath === 'native' ? await Codec.audioEncoderConfig(2, RATE) : null;
+    const encCfg = aacCfg || { codec: 'opus', sampleRate: RATE, numberOfChannels: 2, bitrate: 192000 };
+    const entry = aacCfg ? 'mp4a' : 'Opus';
+    let desc = null, err = null;
+    let encoder = null, aac = null;
+    if (encCfg) {
+      encoder = new AudioEncoder({
+        output: (chunk, meta) => {
+          if (meta && meta.decoderConfig && meta.decoderConfig.description) desc = new Uint8Array(meta.decoderConfig.description.slice ? meta.decoderConfig.description.slice(0) : meta.decoderConfig.description);
+          sink.add(chunk.byteLength, d => chunk.copyTo(d), { pts: Math.round(chunk.timestamp * RATE / 1e6), dur: Math.round((chunk.duration || 0) * RATE / 1e6) || (aacCfg ? 1024 : 960), key: true });
+        },
+        error: e => { err = e; }
+      });
+      encoder.configure(encCfg);
+    } else {
+      aac = Aac.encoder({ sampleRate: RATE, channels: 2 });
+    }
+    let written = 0;
+    for (let S = 0; S < duration; S += SEGMENT) {
+      if (job.cancelled) throw new Error('cancelled');
+      const len = Math.min(SEGMENT, duration - S);
+      const buf = await renderSegment(S, len, list, cache, job);
+      const L = buf.getChannelData(0), Rr = buf.getChannelData(1);
+      if (encoder) {
+        for (let i = 0; i < buf.length; i += 1024) {
+          const n = Math.min(1024, buf.length - i), data = new Float32Array(n * 2);
+          data.set(L.subarray(i, i + n), 0); data.set(Rr.subarray(i, i + n), n);
+          const ad = new AudioData({ format: 'f32-planar', sampleRate: RATE, numberOfFrames: n, numberOfChannels: 2, timestamp: Math.round((written + i) * 1e6 / RATE), data });
+          encoder.encode(ad); ad.close();
+          while (encoder.encodeQueueSize > 16) await Codec.waitEvent(encoder, 'dequeue');
+          if (err) throw err;
+        }
+      } else {
+        await aac.encode([L, Rr], (bytes, pts) => sink.add(bytes.length, d => d.set(bytes), { pts, dur: 1024, key: true }), job);
+      }
+      written += buf.length;
+      progress(written / RATE);
+    }
+    if (encoder) { await encoder.flush(); encoder.close(); if (err) throw err; }
+    else await aac.finish((bytes, pts) => sink.add(bytes.length, d => d.set(bytes), { pts, dur: 1024, key: true }));
+    return { entry, config: desc, priming: 0 };
+  }
+
+  // ---------- run ----------
+  // opts: { bitrate, handle (FileSystemFileHandle or null) }. Returns { blob, stats }.
+  async function run(job, opts) {
+    const p = Store.project, s = { ...p.settings };
+    s.fpsNum = s.fpsNum || s.fps; s.fpsDen = s.fpsDen || 1;
+    const duration = Store.projectEnd();
+    const N = Math.max(1, Math.round(duration * s.fpsNum / s.fpsDen));
+    const cfg = await Codec.videoEncoderConfig(s.width, s.height, s.fpsNum / s.fpsDen, opts.bitrate);
+    if (!cfg) throw new Error(`This browser cannot encode H.264 at ${s.width}×${s.height}.`);
+    // Fonts of text clips are loaded before the first frame.
+    await Promise.all(p.clips.filter(c => c.type === 'text' && c.text).map(c => document.fonts.load(Gfx.fontString(c.text), c.text.content).catch(() => {})));
+    // Video timescale: whole frames (30000/1001 -> 30000, 1001; 30 -> 30000, 1000).
+    const vts = s.fpsDen === 1 ? s.fpsNum * 1000 : s.fpsNum, vdur = s.fpsDen === 1 ? 1000 : s.fpsDen;
+    const vSink = new Mp4.Sink(), aSink = new Mp4.Sink();
+    let avcC = null, encErr = null;
+    const enc = new VideoEncoder({
+      output: (chunk, meta) => {
+        if (meta && meta.decoderConfig && meta.decoderConfig.description) avcC = new Uint8Array(meta.decoderConfig.description.slice ? meta.decoderConfig.description.slice(0) : meta.decoderConfig.description);
+        const n = Math.round(chunk.timestamp * s.fpsNum / (s.fpsDen * 1e6));
+        vSink.add(chunk.byteLength, d => chunk.copyTo(d), { pts: n * vdur, dur: vdur, key: chunk.type === 'key' });
+      },
+      error: e => { encErr = e; }
+    });
+    enc.configure(cfg);
+    const hasAudio = audioClips().length > 0;
+    const audioW = hasAudio ? 0.15 : 0;
+    const t0 = performance.now();
+    try {
+      await renderVideo(job, s, enc, N, n => {
+        if (encErr) throw encErr;
+        job.progress((1 - audioW) * n / N, `Video: frame ${n} of ${N}`);
+      });
+      await enc.flush();
+      if (encErr) throw encErr;
+    } finally { if (enc.state !== 'closed') enc.close(); }
+    const tVideo = (performance.now() - t0) / 1000;
+    let audio = null;
+    if (hasAudio) {
+      audio = await renderAudio(job, duration, aSink, sec => job.progress(1 - audioW + audioW * sec / duration, 'Audio'));
+    }
+    if (job.cancelled) throw new Error('cancelled');
+    job.progress(1, 'Writing file');
+    const tracks = [{
+      kind: 'video', entry: 'avc1', timescale: vts, width: s.width, height: s.height, config: avcC,
+      samples: vSink.samples, data: vSink.blob()
+    }];
+    if (audio) tracks.push({
+      kind: 'audio', entry: audio.entry, timescale: RATE, sampleRate: RATE, channels: 2, config: audio.config, priming: audio.priming,
+      bitrate: 192000, samples: aSink.samples, data: aSink.blob()
+    });
+    const blob = Mp4.mux(tracks);
+    return { blob, frames: N, duration, codec: cfg.codec, audio: audio ? audio.entry : null, seconds: (performance.now() - t0) / 1000, videoSeconds: tVideo };
+  }
+
+  async function save(blob, name, handle) {
+    if (handle) {
+      const w = await handle.createWritable();
+      await blob.stream().pipeTo(w);
+      return 'saved';
+    }
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url; a.download = name;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
+    return 'downloaded';
+  }
+
+  let last = null;          // last result (dev checks)
+  // The export dialog (§8.2).
+  function open() {
+    if (Engine.playing) Engine.pause();
+    const p = Store.project, s = p.settings;
+    if (Store.projectEnd() <= 0) { Env.notice('Add a clip to export.'); return; }
+    const field = (label, input) => { const w = document.createElement('label'); w.className = 'dp-field'; const t = document.createElement('span'); t.textContent = label; w.append(t, input); return w; };
+    const q = document.createElement('select'); q.className = 'dp-select'; q.id = 'ex-quality';
+    for (const [v, t] of [['low', 'Low'], ['medium', 'Medium'], ['high', 'High'], ['custom', 'Custom']]) { const o = document.createElement('option'); o.value = v; o.textContent = t; q.appendChild(o); }
+    q.value = 'medium';
+    const custom = document.createElement('input'); custom.type = 'number'; custom.min = '0.5'; custom.max = '100'; custom.step = '0.5'; custom.className = 'dp-num'; custom.id = 'ex-mbps';
+    const customRow = field('Bitrate (Mbps)', custom);
+    const info = document.createElement('div'); info.className = 'job-info';
+    const upd = () => {
+      customRow.hidden = q.value !== 'custom';
+      if (q.value !== 'custom') custom.value = String(bitrateFor(q.value, 0, s) / 1e6);
+      const fps = Math.round(s.fpsNum / s.fpsDen * 100) / 100;
+      info.textContent = `${s.width}×${s.height} · ${fps} fps · ${Drawer.formatTimecode(Store.projectEnd(), s.fps)} · H.264, ${(bitrateFor(q.value, +custom.value, s) / 1e6).toFixed(1)} Mbps`;
+    };
+    q.onchange = upd; custom.oninput = upd;
+    const notes = document.createElement('div'); notes.className = 'job-note';
+    if (Env.aacPath === 'builtin') notes.textContent = 'Audio: Opus (this browser has no AAC encoder; a built-in AAC encoder comes in v0.10.0)';
+    upd();
+    const d = Jobs.dialog('Export', [field('Quality', q), customRow, info, notes], [
+      ['Close', () => d.close()],
+      ['Export', () => start(), true]
+    ]);
+    async function start() {
+      const bitrate = bitrateFor(q.value, +custom.value, s);
+      let handle = null;
+      if (window.showSaveFilePicker) {
+        try { handle = await window.showSaveFilePicker({ suggestedName: fileName(p), types: [{ description: 'MP4 video', accept: { 'video/mp4': ['.mp4'] } }] }); }
+        catch (e) { if (e && e.name === 'AbortError') return; handle = null; }
+      }
+      let r;
+      try { r = await Jobs.run(d, 'Preparing', job => run(job, { bitrate })); }
+      catch (e) {
+        const msg = e && e.message === 'cancelled' ? 'Export cancelled.' : 'Export failed: ' + ((e && e.message) || e);
+        const t = document.createElement('p'); t.textContent = msg;
+        d.content.replaceChildren(t); d.setActions([['Close', () => d.close(), true]]);
+        last = { error: msg };
+        return;
+      }
+      last = r;
+      const how = await save(r.blob, fileName(p), handle).catch(e => 'not saved: ' + e.message);
+      const t = document.createElement('p');
+      t.textContent = `Done in ${Jobs.fmt(r.seconds)}: ${r.frames} frames, ${(r.blob.size / 1e6).toFixed(1)} MB${how === 'saved' ? ', saved.' : how === 'downloaded' ? ', downloaded.' : ' (' + how + ').'}`;
+      const again = () => save(r.blob, fileName(p), null);
+      d.content.replaceChildren(t);
+      d.setActions([['Download again', again], ['Close', () => d.close(), true]]);
+    }
+  }
+
+  return { open, run, bitrateFor, fileName, save, audioClips, renderSegment, PRESETS, get last() { return last; } };
+})();
+/* ===== END MODULE: Export ===== */
 
 /* ===== MODULE: Tests ===== */
 const Tests = (() => {
@@ -4733,6 +5937,81 @@ const Tests = (() => {
       Store.reset(); Media.clear();
       ok(![...document.fonts].some(f => f.family.replace(/"/g, '') === m.family), 'removed with the media');
     });
+    // ---- v0.9.0: MP4, codecs, export ----
+    await testAsync('Mp4: mux then demux gives back the samples (B-frame order, edit list, rotation, Opus, co64)', async () => {
+      const order = [0, 3, 1, 2, 6, 4, 5, 9, 7, 8];
+      const vS = order.map((f, i) => ({ size: i + 1, pts: f * 1000, dur: 1000, key: i === 0 || i === 4 }));
+      const vData = new Blob(vS.map((x, i) => new Uint8Array(x.size).fill(i)));
+      const aS = Array.from({ length: 20 }, (_, i) => ({ size: 5, pts: i * 1024, dur: 1024, key: true }));
+      const aData = new Blob(aS.map((x, i) => new Uint8Array(5).fill(100 + i)));
+      const head = Mp4.opusHead(new Uint8Array([0, 2, 1, 56, 0, 0, 187, 128, 0, 0, 0]));   // pre-skip 312, 48 kHz
+      for (const co64 of [false, true]) {
+        const blob = Mp4.mux([
+          { kind: 'video', entry: 'avc1', timescale: 30000, width: 64, height: 32, rotation: 90, config: new Uint8Array([1, 0x64, 0, 0x28, 0xff, 0xe0, 0]), samples: vS, data: vData },
+          { kind: 'audio', entry: 'Opus', timescale: 48000, sampleRate: 48000, channels: 2, config: head, samples: aS, data: aData }
+        ], 1000, { co64 });
+        const top = await Mp4.topBoxes(blob);
+        eq(top.map(b => b.type).join(','), 'ftyp,moov,mdat', 'fast start');
+        const moov = new TextDecoder('latin1').decode(await blob.slice(top[1].start, top[1].start + top[1].size).arrayBuffer());
+        eq(moov.includes('co64'), co64, 'co64 box'); eq(moov.includes('stco'), !co64, 'stco box');
+        const d = await Mp4.demux(blob), v = d.video, a = d.audio;
+        eq(v.codec, 'avc1.640028'); eq(v.rotation, 90); eq(v.width, 64); eq(v.n, 10);
+        eq([...v.key].join(''), '1000100000');
+        for (let i = 0; i < 10; i++) {
+          near(Mp4.pts(v, i), order[i] / 30, 1e-9, 'pts ' + i);
+          const bytes = new Uint8Array(await blob.slice(v.offset[i], v.offset[i] + v.size[i]).arrayBuffer());
+          ok(bytes.length === i + 1 && bytes.every(x => x === i), 'video bytes ' + i);
+        }
+        eq(a.codec, 'opus'); eq(a.n, 20); eq([...a.description].join(), [...head].join(), 'OpusHead back from dOps');
+        near(Mp4.pts(a, 7), 7 * 1024 / 48000, 1e-9, 'audio pts');
+        const ab = new Uint8Array(await blob.slice(a.offset[19], a.offset[19] + 5).arrayBuffer());
+        ok(ab.every(x => x === 119), 'audio bytes');
+        near(d.duration, 20 * 1024 / 48000, 0.002, 'movie duration: the longer track');
+      }
+    });
+    await testAsync('Mp4: codec strings from config boxes', async () => {
+      eq(Mp4.avcCodec('avc1', new Uint8Array([1, 0x4d, 0x40, 0x1f])), 'avc1.4D401F');
+      eq(Mp4.hevcCodec('hvc1', new Uint8Array([1, 0x01, 0x60, 0, 0, 0, 0x90, 0, 0, 0, 0, 0, 0x5d])), 'hvc1.1.6.L93.90');
+      eq(Mp4.av1Codec(new Uint8Array([0x81, 0x08, 0x0c, 0])), 'av01.0.08M.08');
+      eq(Mp4.vp9Codec(new Uint8Array([1, 0, 0, 0, 0, 31, 0x80, 0])), 'vp09.00.31.08');
+      // esds as the muxer writes it -> AudioSpecificConfig back.
+      const blob = Mp4.mux([{ kind: 'audio', entry: 'mp4a', timescale: 48000, sampleRate: 48000, channels: 2, config: new Uint8Array([0x11, 0x90]), bitrate: 192000, samples: [{ size: 1, pts: 0, dur: 1024, key: true }], data: new Blob([new Uint8Array(1)]) }]);
+      const d = await Mp4.demux(blob);
+      eq(d.audio.codec, 'mp4a.40.2'); eq([...d.audio.description].join(), '17,144'); eq(d.audio.sampleRate, 48000); eq(d.audio.channels, 2);
+    });
+    test('Codec: H.264 level from size and frame rate', () => {
+      eq(Codec.avcLevel(1280, 720, 30), 31); eq(Codec.avcLevel(1920, 1080, 30), 40); eq(Codec.avcLevel(1920, 1080, 60), 42);
+      eq(Codec.avcLevel(3840, 2160, 30), 51); eq(Codec.avcLevel(3840, 2160, 60), 52); eq(Codec.avcLevel(1920, 1080, 30, 30e6), 41);
+    });
+    test('Export: bitrate presets scale with size and frame rate', () => {
+      const s = { width: 1920, height: 1080, fps: 30 };
+      eq(Export.bitrateFor('low', 0, s), 4e6); eq(Export.bitrateFor('medium', 0, s), 8e6); eq(Export.bitrateFor('high', 0, s), 16e6);
+      eq(Export.bitrateFor('high', 0, { width: 3840, height: 2160, fps: 30 }), 64e6);
+      eq(Export.bitrateFor('custom', 12, s), 12e6); eq(Export.bitrateFor('custom', 500, s), 100e6);
+      eq(Export.fileName({ name: 'a/b: c' }), 'a_b_ c.mp4');
+    });
+    await testAsync('Codec: decoder stream gives the frame at or before each time, forward and back', async () => {
+      const W = 64, H = 64, fps = 10, sink = new Mp4.Sink();
+      let avcC = null;
+      const cfg = await Codec.videoEncoderConfig(W, H, fps, 1e6);
+      ok(cfg, 'encoder config'); if (!cfg) return;
+      const enc = new VideoEncoder({ output: (c, m) => { if (m && m.decoderConfig && m.decoderConfig.description) avcC = new Uint8Array(m.decoderConfig.description); sink.add(c.byteLength, d => c.copyTo(d), { pts: Math.round(c.timestamp / 1e5) * 100, dur: 100, key: c.type === 'key' }); }, error: () => {} });
+      enc.configure(cfg);
+      const cv = new OffscreenCanvas(W, H), g = cv.getContext('2d');
+      for (let n = 0; n < 20; n++) {
+        g.fillStyle = `rgb(${n * 12},${n * 12},${n * 12})`; g.fillRect(0, 0, W, H);
+        const f = new VideoFrame(cv, { timestamp: n * 1e5 }); enc.encode(f, { keyFrame: n % 5 === 0 }); f.close();
+      }
+      await enc.flush(); enc.close();
+      const blob = Mp4.mux([{ kind: 'video', entry: 'avc1', timescale: 1000, width: W, height: H, config: avcC, samples: sink.samples, data: sink.blob() }]);
+      const m = { blob, derived: {}, name: 't.mp4' };
+      const src = await Codec.videoSource(m);
+      ok(src instanceof Codec.DecoderStream, 'fast path for MP4');
+      const at = async t => { const f = await src.frameAt(t); return f ? Math.round(f.timestamp / 1e5) : null; };
+      eq(await at(0), 0); eq(await at(0.25), 2); eq(await at(0.3), 3); eq(await at(1.21), 12);
+      eq(await at(0.55), 5, 'step back restarts at a keyframe'); eq(await at(1.9), 19); eq(await at(5), 19, 'past the end: last frame');
+      src.close();
+    });
     Store.reset(); Media.clear(); Engine.setTime(0);
 
     show();
@@ -4775,6 +6054,7 @@ function initKeys() {
   const typing = e => {
     const t = e.target;
     if (!t.closest) return false;
+    if (Jobs.open) return true;                                  // a dialog is open: no editing shortcuts
     if (t.matches('input[type="range"]')) return SLIDER_KEYS.has(e.code);
     return !!t.closest('input, textarea, select, [contenteditable]');
   };
