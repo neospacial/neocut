@@ -414,7 +414,7 @@ svg { display: block; }
 
 <script>
 'use strict';
-const APP_VERSION = '0.9.0';
+const APP_VERSION = '0.10.0';
 const MAX_VIDEO_TRACKS = 2;   // §1.1
 const MAX_AUDIO_TRACKS = 4;   // §1.1: start with 2
 
@@ -1333,7 +1333,9 @@ const Mp4 = (() => {
     chunks.sort((a, b) => a.time - b.time || a.ti - b.ti);
     const dataSize = tracks.reduce((a, t) => a + t.bytes, 0);
     const durTicks = t => t.tm.dts.length ? t.tm.dts[t.tm.dts.length - 1] + t.samples[t.samples.length - 1].dur : 0;
-    const movieDur = Math.max(0, ...tracks.map(t => (durTicks(t) - 0) / t.timescale)) * movieTs;
+    // Presentation length: the media minus the priming the edit list skips, or t.duration (ticks) if given.
+    const showTicks = t => t.duration != null ? t.duration : Math.max(0, durTicks(t) - (t.priming || 0));
+    const movieDur = Math.round(Math.max(0, ...tracks.map(t => showTicks(t) / t.timescale)) * movieTs);
 
     const ftyp = new Writer(64);
     ftyp.box('ftyp', () => { ftyp.str('isom'); ftyp.u32(0x200); ftyp.str('isomiso2avc1mp41'); });
@@ -1351,7 +1353,7 @@ const Mp4 = (() => {
         });
         tracks.forEach((t, ti) => {
           const video = t.kind === 'video', S = t.samples, dur = durTicks(t);
-          const tkDur = Math.round(dur / t.timescale * movieTs);
+          const tkDur = Math.round(showTicks(t) / t.timescale * movieTs);
           w.box('trak', () => {
             w.full('tkhd', 0, 3, () => {
               w.u32(0); w.u32(0); w.u32(ti + 1); w.u32(0); w.u32(tkDur); w.zeros(8); w.u16(0); w.u16(video ? 0 : 1);
@@ -1715,9 +1717,486 @@ const Codec = (() => {
     return null;
   }
 
-  return { Reader, SeekStream, DecoderStream, demux, videoConfig, audioConfig, videoSource, decodeAudio, audioRange, avcLevel, videoEncoderConfig, audioEncoderConfig, waitEvent };
+  // Encoder delay of the browser's AAC encoder, measured once: an impulse is encoded and decoded, and its
+  // shift is the priming the edit list must skip (§8.7: players skip priming through edts/elst). null if it
+  // cannot be measured (then the in-app encoder is used, whose delay is known).
+  let delayP = null;
+  function aacDelay(cfg) {
+    if (!delayP) delayP = (async () => {
+      try {
+        const R = cfg.sampleRate, L = R / 2, at = 4800, chunks = [];
+        let desc = null;
+        const enc = new AudioEncoder({ output: (c, m) => { if (m && m.decoderConfig && m.decoderConfig.description) desc = new Uint8Array(m.decoderConfig.description); const b = new Uint8Array(c.byteLength); c.copyTo(b); chunks.push({ b, ts: c.timestamp }); }, error: () => {} });
+        enc.configure(cfg);
+        for (let i = 0; i < L; i += 1024) {
+          const n = Math.min(1024, L - i), d = new Float32Array(n * cfg.numberOfChannels);
+          if (at >= i && at < i + n) for (let c = 0; c < cfg.numberOfChannels; c++) d[c * n + at - i] = 0.9;
+          const a = new AudioData({ format: 'f32-planar', sampleRate: R, numberOfFrames: n, numberOfChannels: cfg.numberOfChannels, timestamp: Math.round(i * 1e6 / R), data: d });
+          enc.encode(a); a.close();
+        }
+        await enc.flush(); enc.close();
+        const dcfg = { codec: 'mp4a.40.2', sampleRate: R, numberOfChannels: cfg.numberOfChannels };
+        if (desc) dcfg.description = desc;
+        if (!(await AudioDecoder.isConfigSupported(dcfg)).supported) return null;
+        const out = [];
+        const dec = new AudioDecoder({ output: a => { const p = new Float32Array(a.numberOfFrames); a.copyTo(p, { planeIndex: 0, format: 'f32-planar' }); out.push(p); a.close(); }, error: () => {} });
+        dec.configure(dcfg);
+        for (const c of chunks) dec.decode(new EncodedAudioChunk({ type: 'key', timestamp: c.ts, data: c.b }));
+        await dec.flush(); dec.close();
+        let i = 0, best = -1, peak = 0;
+        for (const p of out) for (let j = 0; j < p.length; j++, i++) if (Math.abs(p[j]) > peak) { peak = Math.abs(p[j]); best = i; }
+        const d = best - at;
+        return peak > 0.1 && d >= 0 && d <= 4096 ? d : null;
+      } catch (e) { return null; }
+    })();
+    return delayP;
+  }
+
+  return { aacDelay, Reader, SeekStream, DecoderStream, demux, videoConfig, audioConfig, videoSource, decodeAudio, audioRange, avcLevel, videoEncoderConfig, audioEncoderConfig, waitEvent };
 })();
 /* ===== END MODULE: Codec ===== */
+
+/* ===== MODULE: Aac ===== */
+// In-app AAC-LC encoder (§8.7), used when the browser has no AAC AudioEncoder (Env.aacPath = 'builtin').
+// Long blocks only (sine window), simple psychoacoustic model, M/S stereo per band, rate loop with a bit
+// reservoir, the 11 spectral Huffman codebooks. Runs in a Worker made from this module's own source.
+// Short blocks (EIGHT_SHORT_SEQUENCE) and transient switching are a later improvement: the switch point is
+// where frame() picks window_sequence (always ONLY_LONG_SEQUENCE here).
+const Aac = (() => {
+  // ISO/IEC 14496-3 tables: spectral codebooks 1-11 (codes, lengths), scalefactor codebook, scalefactor band
+  // offsets for 48 and 44.1 kHz long windows. Codes are little-endian Uint32, lengths bytes, in base64.
+  const TABLES = {"sizes": [81, 81, 81, 81, 81, 81, 64, 64, 169, 169, 289], "codes": "+AcAAPEBAAD9BwAA9QMAAGgAAADwAwAA9wcAAOwBAAD1BwAA8QMAAHIAAAD0AwAAdAAAABEAAAB2AAAA6wEAAGwAAAD2AwAA/AcAAOEBAADxBwAA8AEAAGEAAAD2AQAA8gcAAOoBAAD7BwAA8gEAAGkAAADtAQAAdwAAABcAAABvAAAA5gEAAGQAAADlAQAAZwAAABUAAABiAAAAEgAAAAAAAAAUAAAAZQAAABYAAABtAAAA6QEAAGMAAADkAQAAawAAABMAAABxAAAA4wEAAHAAAADzAQAA/gcAAOcBAADzBwAA7wEAAGAAAADuAQAA8AcAAOIBAAD6BwAA8wMAAGoAAADoAQAAdQAAABAAAABzAAAA9AEAAG4AAAD3AwAA9gcAAOABAAD5BwAA8gMAAGYAAAD1AQAA/wcAAPcBAAD0BwAA8wEAAG8AAAD9AQAA6wAAACMAAADqAAAA9wEAAOgAAAD6AQAA8gAAAC0AAABwAAAAIAAAAAYAAAArAAAAbgAAACgAAADpAAAA+QEAAGYAAAD4AAAA5wAAABsAAADxAAAA9AEAAGsAAAD1AQAA7AAAACoAAABsAAAALAAAAAoAAAAnAAAAZwAAABoAAAD1AAAAJAAAAAgAAAAfAAAACQAAAAAAAAAHAAAAHQAAAAsAAAAwAAAA7wAAABwAAABkAAAAHgAAAAwAAAApAAAA8wAAAC8AAADwAAAA/AEAAHEAAADyAQAA9AAAACEAAADmAAAA9wAAAGgAAAD4AQAA7gAAACIAAABlAAAAMQAAAAIAAAAmAAAA7QAAACUAAABqAAAA+wEAAHIAAAD+AQAAaQAAAC4AAAD2AAAA/wEAAG0AAAD2AQAAAAAAAAkAAADvAAAACwAAABkAAADwAAAA6wEAAOYBAADyAwAACgAAADUAAADvAQAANAAAADcAAADpAQAA7QEAAOcBAADzAwAA7gEAAO0DAAD6HwAA7AEAAPIBAAD5BwAA+AcAAPgDAAD4DwAACAAAADgAAAD2AwAANgAAAHUAAADxAwAA6wMAAOwDAAD0DwAAGAAAAHYAAAD0BwAAOQAAAHQAAADvAwAA8wEAAPQBAAD2BwAA6AEAAOoDAAD8HwAA8gAAAPEBAAD7DwAA9QMAAPMHAAD8DwAA7gAAAPcDAAD+fwAA8AEAAPUHAAD9fwAA+x8AAPo/AAD//wAA8QAAAPADAAD8PwAA6gEAAO4DAAD7PwAA9g8AAPoPAAD8fwAA8gcAAPUPAAD+/wAA9AMAAPcHAAD7fwAA9w8AAPkPAAD6fwAABwAAABYAAAD2AAAAGAAAAAgAAADvAAAA7wEAAPMAAAD4BwAAGQAAABcAAADtAAAAFQAAAAEAAADiAAAA8AAAAHAAAADwAwAA7gEAAPEAAAD6BwAA7gAAAOQAAADyAwAA9gcAAO8DAAD9BwAABQAAABQAAADyAAAACQAAAAQAAADlAAAA9AAAAOgAAAD0AwAABgAAAAIAAADnAAAAAwAAAAAAAABrAAAA4wAAAGkAAADzAQAA6wAAAOYAAAD2AwAAbgAAAGoAAAD0AQAA7AMAAPABAAD5AwAA9QAAAOwAAAD7BwAA6gAAAG8AAAD3AwAA+QcAAPMDAAD/DwAA6QAAAG0AAAD4AwAAbAAAAGgAAAD1AQAA7gMAAPIBAAD0BwAA9wcAAPEDAAD+DwAA7QMAAPEBAAD1BwAA/gcAAPUDAAD8BwAA/x8AAPcPAAD0BwAA6AcAAPEDAADuBwAA+QcAAPgPAAD9HwAA/Q8AAPEHAADoAwAA6AEAAPAAAADsAQAA7gMAAPIHAAD6DwAA9A8AAO8DAADyAQAA6AAAAHAAAADsAAAA8AEAAOoDAADzBwAA6wcAAOsBAADqAAAAGgAAAAgAAAAZAAAA7gAAAO8BAADtBwAA8AMAAPIAAABzAAAACwAAAAAAAAAKAAAAcQAAAPMAAADpBwAA7wcAAO4BAADvAAAAGAAAAAkAAAAbAAAA6wAAAOkBAADsBwAA9gcAAOsDAADzAQAA7QAAAHIAAADpAAAA8QEAAO0DAAD3BwAA9g8AAPAHAADpAwAA7QEAAPEAAADqAQAA7AMAAPgHAAD5DwAA/B8AAPwPAAD1DwAA6gcAAPMDAADyAwAA9QcAAPsPAAD+HwAA/gcAAP0DAADxAQAA6wEAAPQBAADqAQAA8AEAAPwDAAD9BwAA9gMAAOUBAADqAAAAbAAAAHEAAABoAAAA8AAAAOYBAAD3AwAA8wEAAO8AAAAyAAAAJwAAACgAAAAmAAAAMQAAAOsAAAD3AQAA6AEAAG8AAAAuAAAACAAAAAQAAAAGAAAAKQAAAGsAAADuAQAA7wEAAHIAAAAtAAAAAgAAAAAAAAADAAAALwAAAHMAAAD6AQAA5wEAAG4AAAArAAAABwAAAAEAAAAFAAAALAAAAG0AAADsAQAA+QEAAO4AAAAwAAAAJAAAACoAAAAlAAAAMwAAAOwAAADyAQAA+AMAAOQBAADtAAAAagAAAHAAAABpAAAAdAAAAPEAAAD6AwAA/wcAAPkDAAD2AQAA7QEAAPgBAADpAQAA9QEAAPsDAAD8BwAAAAAAAAUAAAA3AAAAdAAAAPIAAADrAQAA7QMAAPcHAAAEAAAADAAAADUAAABxAAAA7AAAAO4AAADuAQAA9QEAADYAAAA0AAAAcgAAAOoAAADxAAAA6QEAAPMBAAD1AwAAcwAAAHAAAADrAAAA8AAAAPEBAADwAQAA7AMAAPoDAADzAAAA7QAAAOgBAADvAQAA7wMAAPEDAAD5AwAA+wcAAO0BAADvAAAA6gEAAPIBAADzAwAA+AMAAPkHAAD8BwAA7gMAAOwBAAD0AQAA9AMAAPcDAAD4BwAA/Q8AAP4PAAD2BwAA8AMAAPIDAAD2AwAA+gcAAP0HAAD8DwAA/w8AAA4AAAAFAAAAEAAAADAAAABvAAAA8QAAAPoBAAD+AwAAAwAAAAAAAAAEAAAAEgAAACwAAABqAAAAdQAAAPgAAAAPAAAAAgAAAAYAAAAUAAAALgAAAGkAAAByAAAA9QAAAC8AAAARAAAAEwAAACoAAAAyAAAAbAAAAOwAAAD6AAAAcQAAACsAAAAtAAAAMQAAAG0AAABwAAAA8gAAAPkBAADvAAAAaAAAADMAAABrAAAAbgAAAO4AAAD5AAAA/AMAAPgBAAB0AAAAcwAAAO0AAADwAAAA9gAAAPYBAAD9AQAA/QMAAPMAAAD0AAAA9wAAAPcBAAD7AQAA/AEAAP8DAAAAAAAABQAAADcAAADnAAAA3gEAAM4DAADZAwAAyAcAAM0HAADIDwAA3Q8AAOQfAADsHwAABAAAAAwAAAA1AAAAcgAAAOoAAADtAAAA4gEAANEDAADTAwAA4AMAANgHAADPDwAA1Q8AADYAAAA0AAAAcQAAAOgAAADsAAAA4QEAAM8DAADdAwAA2wMAANAHAADHDwAA1A8AAOQPAADmAAAAcAAAAOkAAADdAQAA4wEAANIDAADcAwAAzAcAAMoHAADeBwAA2A8AAOoPAADbHwAA3wEAAOsAAADcAQAA5gEAANUDAADeAwAAywcAAN0HAADcBwAAzQ8AAOIPAADnDwAA4R8AANADAADgAQAA5AEAANYDAADFBwAA0QcAANsHAADSDwAA4AcAANkPAADrDwAA4x8AAOkfAADEBwAA5QEAANcDAADGBwAAzwcAANoHAADLDwAA2g8AAOMPAADpDwAA5h8AAPMfAAD3HwAA0wcAANgDAADhAwAA1AcAANkHAADTDwAA3g8AAN0fAADZHwAA4h8AAOofAADxHwAA9h8AANIHAADUAwAA2gMAAMcHAADXBwAA4gcAAM4PAADbDwAA2B8AAO4fAADwPwAA9B8AAPI/AADhBwAA3wMAAMkHAADWBwAAyg8AANAPAADlDwAA5g8AAOsfAADvHwAA8z8AAPQ/AAD1PwAA4A8AAM4HAADVBwAAxg8AANEPAADhDwAA4B8AAOgfAADwHwAA8T8AAPg/AAD2PwAA/H8AAOgPAADfBwAAyQ8AANcPAADcDwAA3B8AAN8fAADtHwAA9R8AAPk/AAD7PwAA/X8AAP5/AADnHwAAzA8AANYPAADfDwAA3h8AANofAADlHwAA8h8AAPo/AAD3PwAA/D8AAP0/AAD/fwAAIgAAAAgAAAAdAAAAJgAAAF8AAADTAAAAzwEAANADAADXAwAA7QMAAPAHAAD2BwAA/Q8AAAcAAAAAAAAAAQAAAAkAAAAgAAAAVAAAAGAAAADVAAAA3AAAANQBAADNAwAA3gMAAOcHAAAcAAAAAgAAAAYAAAAMAAAAHgAAACgAAABbAAAAzQAAANkAAADOAQAA3AEAANkDAADxAwAAJQAAAAsAAAAKAAAADQAAACQAAABXAAAAYQAAAMwAAADdAAAAzAEAAN4BAADTAwAA5wMAAF0AAAAhAAAAHwAAACMAAAAnAAAAWQAAAGQAAADYAAAA3wAAANIBAADiAQAA3QMAAO4DAADRAAAAVQAAACkAAABWAAAAWAAAAGIAAADOAAAA4AAAAOIAAADaAQAA1AMAAOMDAADrBwAAyQEAAF4AAABaAAAAXAAAAGMAAADKAAAA2gAAAMcBAADKAQAA4AEAANsDAADoAwAA7AcAAOMBAADSAAAAywAAANAAAADXAAAA2wAAAMYBAADVAQAA2AEAAMoDAADaAwAA6gcAAPEHAADhAQAA1AAAAM8AAADWAAAA3gAAAOEAAADQAQAA1gEAANEDAADVAwAA8gMAAO4HAAD7BwAA6QMAAM0BAADIAQAAywEAANEBAADXAQAA3wEAAM8DAADgAwAA7wMAAOYHAAD4BwAA+g8AAOsDAADdAQAA0wEAANkBAADbAQAA0gMAAMwDAADcAwAA6gMAAO0HAADzBwAA+QcAAPkPAADyBwAAzgMAAOQBAADLAwAA2AMAANYDAADiAwAA5QMAAOgHAAD0BwAA9QcAAPcHAAD7DwAA+gcAAOwDAADfAwAA4QMAAOQDAADmAwAA8AMAAOkHAADvBwAA+A8AAP4PAAD8DwAA/w8AAAAAAAAGAAAAGQAAAD0AAACcAAAAxgAAAKcBAACQAwAAwgMAAN8DAADmBwAA8wcAAPsPAADsBwAA+g8AAP4PAACOAwAABQAAAAEAAAAIAAAAFAAAADcAAABCAAAAkgAAAK8AAACRAQAApQEAALUBAACeAwAAwAMAAKIDAADNAwAA1gcAAK4AAAAXAAAABwAAAAkAAAAYAAAAOQAAAEAAAACOAAAAowAAALgAAACZAQAArAEAAMEBAACxAwAAlgMAAL4DAADKAwAAnQAAADwAAAAVAAAAFgAAABoAAAA7AAAARAAAAJEAAAClAAAAvgAAAJYBAACuAQAAuQEAAKEDAACRAwAApQMAANUDAACUAAAAmgAAADYAAAA4AAAAOgAAAEEAAACMAAAAmwAAALAAAADDAAAAngEAAKsBAAC8AQAAnwMAAI8DAACpAwAAzwMAAJMAAAC/AAAAPgAAAD8AAABDAAAARQAAAJ4AAACnAAAAuQAAAJQBAACiAQAAugEAAMMBAACmAwAApwMAALsDAADUAwAAnwAAAKABAACPAAAAjQAAAJAAAACYAAAApgAAALYAAADEAAAAnwEAAK8BAAC/AQAAmQMAAL8DAAC0AwAAyQMAAOcDAACoAAAAtgEAAKsAAACkAAAAqgAAALIAAADCAAAAxQAAAJgBAACkAQAAuAEAAIwDAACkAwAAxAMAAMYDAADdAwAA6AMAAK0AAACvAwAAkgEAAL0AAAC8AAAAjgEAAJcBAACaAQAAowEAALEBAACNAwAAmAMAALcDAADTAwAA0QMAANsDAADdBwAAtAAAAN4DAACpAQAAmwEAAJwBAAChAQAAqgEAAK0BAACzAQAAiwMAALIDAAC4AwAAzgMAAOEDAADgAwAA0gcAAOUHAAC3AAAA4wcAALsBAACoAQAApgEAALABAACyAQAAtwEAAJsDAACaAwAAugMAALUDAADWAwAA1wcAAOQDAADYBwAA6gcAALoAAADoBwAAoAMAAL0BAAC0AQAAigMAAMQBAACSAwAAqgMAALADAAC8AwAA1wMAANQHAADcBwAA2wcAANUHAADwBwAAwQAAAPsHAADIAwAAowMAAJUDAACdAwAArAMAAK4DAADFAwAA2AMAAOIDAADmAwAA5AcAAOcHAADgBwAA6QcAAPcHAACQAQAA8gcAAJMDAAC+AQAAwAEAAJQDAACXAwAArQMAAMMDAADBAwAA0gMAANoHAADZBwAA3wcAAOsHAAD0BwAA+gcAAJUBAAD4BwAAvQMAAJwDAACrAwAAqAMAALMDAAC5AwAA0AMAAOMDAADlAwAA4gcAAN4HAADtBwAA8QcAAPkHAAD8BwAAkwEAAP0PAADcAwAAtgMAAMcDAADMAwAAywMAANkDAADaAwAA0wcAAOEHAADuBwAA7wcAAPUHAAD2BwAA/A8AAP8PAACdAQAAwgEAALUAAAChAAAAlgAAAJcAAACVAAAAmQAAAKAAAACiAAAArAAAAKkAAACxAAAAswAAALsAAADAAAAAjwEAAAQAAAA=", "bits": "CwkLCgcKCwkLCgcKBwUHCQcKCwkLCQcJCwkLCQcJBwUHCQcJBwUHBQEFBwUHCQcJBwUHCQcJCwkLCQcJCwkLCgcJBwUHCQcKCwkLCgcJCwkLCQcJCAYICQgJCAYHBgUGBwYICQcICAYICQcJCAYHBgUGBwYIBgUGBQMFBgUGCAYHBgUGCAYICQcJCAYICAcJCAYHBgQGCAYHCQcJBwYICQcJAQQIBAUICQkKBAYJBgYJCQkKCQoNCQkLCwoMBAYKBgcKCgoMBQcLBgcKCQkLCQoNCAkMCgsMCAoPCQsPDQ4QCAoOCQoODAwPCwwQCgsPDAwPBAUIBQQICQgLBQUIBQQICAcKCQgLCAgKCwoLBAUIBAQICAgKBAQIBAQHCAcJCAgKBwcJCgkKCAgLCAcKCwoMCAcKBwcJCgkLCwoMCgkLCwoLDQwLCwoLCwwNDAsKCQgJCgsMDAoJCAcICQoLCwkIBQQFCAkLCggHBAEEBwgLCwkIBQQFCAkLCwoJCAcICQoLDAsKCQgJCgsMDQwMCwoKCwwNCwoJCQkJCQoLCgkIBwcHCAkKCQgGBgYGBggJCQcGBAQEBgcJCQcGBAQEBgcJCQcGBAQEBgcJCQgGBgYGBggJCgkIBwcHBwgKCwoJCQkJCQoLAQMGBwgJCgsDBAYHCAgJCQYGBwgICQkKBwcICAkJCgoICAkJCgoKCwkICQkKCgsLCgkJCgoLDAwLCgoKCwsMDAUEBQYHCAkKBAMEBQYHBwgFBAQFBgcHCAYFBQYGBwgIBwYGBgcHCAkIBwYHBwgICgkHBwgICAkJCggICAkJCQoBAwYICQoKCwsMDA0NAwQGBwgICQoKCgsMDAYGBwgICQoKCgsMDAwIBwgJCQoKCwsLDAwNCQgJCQoKCwsLDAwMDQoJCQoLCwsMCwwMDQ0LCQoLCwsMDAwMDQ0NCwoKCwsMDA0NDQ0NDQsKCgsLCwwMDQ0ODQ4LCgsLDAwMDA0NDg4ODAsLDAwMDQ0NDg4ODwwLDAwMDQ0NDQ4ODw8NDAwMDQ0NDQ4ODg4PBgUGBgcICQoKCgsLDAUEBAUGBwcICAkKCgsGBAUFBgYHCAgJCQoKBgUFBQYHBwgICQkKCgcGBgYGBwcICAkJCgoIBwYHBwcICAgJCgoLCQcHBwcICAkJCQoKCwkICAgICAkJCQoKCwsJCAgICAgJCQoKCgsLCgkJCQkJCQoKCgsLDAoJCQkJCgoKCgsLCwwLCgkKCgoKCgsLCwsMCwoKCgoKCgsLDAwMDAQFBgcICAkKCgoLCwwLDAwKBQQFBgcHCAgJCQkKCgoKCwgGBQUGBwcICAgJCQkKCgoKCAcGBgYHBwgICAkJCQoKCgoICAcHBwcICAgICQkJCgoKCggIBwcHBwgICAkJCQkKCgoKCAkICAgICAgICQkJCgoKCgoICQgICAgICAkJCQoKCgoKCggKCQgICQkJCQkKCgoKCgoLCAoJCQkJCQkJCgoKCgoKCwsICwkJCQkJCQoKCgoKCwoLCwgLCgkJCgkKCgoKCgsLCwsLCAsKCgoKCgoKCgoKCwsLCwsJCwoJCQoKCgoKCgsLCwsLCwkLCgoKCgoKCgoKCwsLCwsLCQwKCgoKCgoKCwsLCwsLDAwJCQgICAgICAgICAgICAgICQU=", "sfCodes": "6P8DAOb/AwDn/wMA5f8DAPX/BwDx/wcA7f8HAPb/BwDu/wcA7/8HAPD/BwD8/wcA/f8HAP//BwD+/wcA9/8HAPj/BwD7/wcA+f8HAOT/AwD6/wcA4/8DAO//AQDw/wEA9f8AAO7/AQDy/wAA8/8AAPT/AADx/wAA9n8AAPd/AAD5PwAA9T8AAPc/AADzPwAA9j8AAPI/AAD3HwAA9R8AAPkPAAD3DwAA9g8AAPkHAAD0DwAA+AcAAPkDAAD3AwAA9QMAAPgBAAD3AQAA+gAAAPgAAAD2AAAAeQAAADoAAAA4AAAAGgAAAAsAAAAEAAAAAAAAAAoAAAAMAAAAGwAAADkAAAA7AAAAeAAAAHoAAAD3AAAA+QAAAPYBAAD5AQAA9AMAAPYDAAD4AwAA9QcAAPQHAAD2BwAA9wcAAPUPAAD4DwAA9B8AAPYfAAD4HwAA+D8AAPQ/AADw/wAA9H8AAPb/AAD1fwAA4v8DANn/BwDa/wcA2/8HANz/BwDd/wcA3v8HANj/BwDS/wcA0/8HANT/BwDV/wcA1v8HAPL/BwDf/wcA5/8HAOj/BwDp/wcA6v8HAOv/BwDm/wcA4P8HAOH/BwDi/wcA4/8HAOT/BwDl/wcA1/8HAOz/BwD0/wcA8/8HAA==", "sfBits": "EhISEhMTExMTExMTExMTExMTExITEhEREBEQEBAQDw8ODg4ODg4NDQwMDAsMCwoKCgkJCAgIBwYGBQQDAQQEBQYGBwcICAkJCgoKCwsLCwwMDQ0NDg4QDxAPEhMTExMTExMTExMTExMTExMTExMTExMTExMTExMTEw==", "swb48": [0, 4, 8, 12, 16, 20, 24, 28, 32, 36, 40, 48, 56, 64, 72, 80, 88, 96, 108, 120, 132, 144, 160, 176, 196, 216, 240, 264, 292, 320, 352, 384, 416, 448, 480, 512, 544, 576, 608, 640, 672, 704, 736, 768, 800, 832, 864, 896, 928, 1024]};
+
+  // The encoder core. Self-contained (no outside names): its source is also the Worker's.
+  function aacCore(T, sampleRate, channels, bitrate) {
+    const N = 1024, N2 = 2048;
+    // ---------- tables ----------
+    const b64 = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
+    const u32 = s => { const b = b64(s); return new Uint32Array(b.buffer, b.byteOffset, b.length / 4); };
+    const allCodes = u32(T.codes), allBits = b64(T.bits);
+    const CB = [null];                  // CB[cb] = { codes, bits }
+    { let o = 0; for (const n of T.sizes) { CB.push({ codes: allCodes.subarray(o, o + n), bits: allBits.subarray(o, o + n) }); o += n; } }
+    const SFC = u32(T.sfCodes), SFB = b64(T.sfBits);
+    const SWB = T.swb48;                 // band offsets (48 and 44.1 kHz: same table), last = 1024
+    const NB = SWB.length - 1;
+    // Codebook shapes: [dimension, signed, LAV]
+    const SHAPE = [null, [4, 1, 1], [4, 1, 1], [4, 0, 2], [4, 0, 2], [2, 1, 4], [2, 1, 4], [2, 0, 7], [2, 0, 7], [2, 0, 12], [2, 0, 12], [2, 0, 16]];
+  
+    // ---------- MDCT (2048 -> 1024, sine window) via a 256-point complex FFT ----------
+    const win = new Float64Array(N2);
+    for (let n = 0; n < N2; n++) win[n] = Math.sin(Math.PI / N2 * (n + 0.5));
+    const H = N / 2;                    // complex FFT size for the DCT-IV of length N: N/2 = 512
+    // Pre-twiddle exp(-i pi (n + 1/4) / N), post-twiddle exp(-i pi k / N).
+    const twr = new Float64Array(H), twi = new Float64Array(H), pwr = new Float64Array(H), pwi = new Float64Array(H);
+    for (let n = 0; n < H; n++) { const a = -Math.PI * (n + 0.25) / N; twr[n] = Math.cos(a); twi[n] = Math.sin(a); pwr[n] = Math.cos(-Math.PI * n / N); pwi[n] = Math.sin(-Math.PI * n / N); }
+    const fr = new Float64Array(H), fi = new Float64Array(H);
+    const rev = new Uint32Array(H);
+    { const bitsN = Math.log2(H); for (let i = 0; i < H; i++) { let r = 0; for (let b = 0; b < bitsN; b++) r |= ((i >> b) & 1) << (bitsN - 1 - b); rev[i] = r; } }
+    const cosT = new Float64Array(H / 2), sinT = new Float64Array(H / 2);
+    for (let i = 0; i < H / 2; i++) { cosT[i] = Math.cos(2 * Math.PI * i / H); sinT[i] = -Math.sin(2 * Math.PI * i / H); }
+    function fft() {
+      for (let i = 0; i < H; i++) { const j = rev[i]; if (j > i) { let t = fr[i]; fr[i] = fr[j]; fr[j] = t; t = fi[i]; fi[i] = fi[j]; fi[j] = t; } }
+      for (let size = 2; size <= H; size <<= 1) {
+        const half = size >> 1, step = H / size;
+        for (let i = 0; i < H; i += size) for (let j = 0; j < half; j++) {
+          const k = j * step, wr = cosT[k], wi = sinT[k];
+          const a = i + j, b = a + half;
+          const xr = fr[b] * wr - fi[b] * wi, xi = fr[b] * wi + fi[b] * wr;
+          fr[b] = fr[a] - xr; fi[b] = fi[a] - xi; fr[a] += xr; fi[a] += xi;
+        }
+      }
+    }
+    // DCT-IV of v (length N): X[k] = sum v[n] cos(pi/N (n+1/2)(k+1/2)).
+    function dct4(v, X) {
+      for (let n = 0; n < H; n++) {
+        const re = v[2 * n], im = v[N - 1 - 2 * n];
+        fr[n] = re * twr[n] - im * twi[n]; fi[n] = re * twi[n] + im * twr[n];
+      }
+      fft();
+      for (let k = 0; k < H; k++) {
+        const re = fr[k] * pwr[k] - fi[k] * pwi[k], im = fr[k] * pwi[k] + fi[k] * pwr[k];
+        X[2 * k] = re; X[N - 1 - 2 * k] = -im;
+      }
+    }
+    const fold = new Float64Array(N);
+    // x: 2048 windowed-in samples (not yet windowed). MDCT: X[k] = 2 * sum x[n] w[n] cos(pi/N (n + 1/2 + N/2)(k + 1/2)).
+    function mdct(x, X) {
+      const h = N / 2;
+      for (let n = 0; n < h; n++) {
+        // (a, b, c, d) quarters: v = (-c_r - d, a - b_r)
+        fold[n] = -x[3 * h - 1 - n] * win[3 * h - 1 - n] - x[3 * h + n] * win[3 * h + n];
+        fold[h + n] = x[n] * win[n] - x[N - 1 - n] * win[N - 1 - n];
+      }
+      dct4(fold, X);
+      for (let k = 0; k < N; k++) X[k] *= SCALE;
+    }
+    // Scale so that the decoder's output (float, full scale 1.0) matches the input: spectral values are in
+    // 16-bit PCM units (x 32768) with the forward transform's factor 2 (ISO 14496-3, 4.6.11).
+    const SCALE = 2 * 32768;
+  
+    // ---------- psychoacoustics (simple model) ----------
+    const bandW = new Int32Array(NB);
+    for (let b = 0; b < NB; b++) bandW[b] = SWB[b + 1] - SWB[b];
+    // Absolute threshold of hearing per band, as energy per coefficient in the spectral units.
+    const ath = new Float64Array(NB);
+    for (let b = 0; b < NB; b++) {
+      const f = Math.max(0.02, (SWB[b] + SWB[b + 1]) / 2 * sampleRate / N2 / 1000);
+      const db = 3.64 * Math.pow(f, -0.8) - 6.5 * Math.exp(-0.6 * (f - 3.3) * (f - 3.3)) + 1e-3 * Math.pow(f, 4);
+      // 96 dB SPL = full scale (amplitude 32768); per-coefficient energy of white noise at that power.
+      ath[b] = Math.pow(10, (Math.min(db, 90) - 96) / 10) * 32768 * 32768 / 2;     // x ATH_K below
+    }
+    // ATH_K: per-coefficient energy of white noise of unit power through mdct() (set below after a probe).
+    let ATH_K = 1;
+  
+    // ---------- bit writer ----------
+    const out = new Uint8Array(8192);
+    let pos = 0;           // bit position
+    function put(v, n) {
+      for (let i = n - 1; i >= 0; i--) {
+        if ((pos & 7) === 0) out[pos >> 3] = 0;
+        if ((v >>> i) & 1) out[pos >> 3] |= 0x80 >> (pos & 7);
+        pos++;
+      }
+    }
+  
+    // ---------- quantization ----------
+    const Q = [new Int32Array(N), new Int32Array(N)];
+    function quantBand(X, q, b, sf) {
+      const step = Math.pow(2, -0.1875 * (sf - 100));          // (2^(-(sf-100)/4))^0.75
+      let maxq = 0;
+      for (let k = SWB[b]; k < SWB[b + 1]; k++) {
+        const a = Math.abs(X[k]);
+        let v = Math.floor(Math.pow(a, 0.75) * step + 0.4054);
+        if (v > 8191) v = 8191;
+        q[k] = X[k] < 0 ? -v : v;
+        if (v > maxq) maxq = v;
+      }
+      return maxq;
+    }
+    function bandNoise(X, q, b, sf) {
+      const g = Math.pow(2, 0.25 * (sf - 100));
+      let e = 0;
+      for (let k = SWB[b]; k < SWB[b + 1]; k++) {
+        const v = q[k], r = (v < 0 ? -1 : 1) * Math.pow(Math.abs(v), 4 / 3) * g;
+        e += (X[k] - r) * (X[k] - r);
+      }
+      return e;
+    }
+    // Bits of band b with codebook cb (Infinity if cb cannot code it).
+    function bandBits(q, b, cb) {
+      if (cb === 0) { for (let k = SWB[b]; k < SWB[b + 1]; k++) if (q[k]) return Infinity; return 0; }
+      const [dim, signed, lav] = SHAPE[cb], bits = CB[cb].bits;
+      let total = 0;
+      for (let k = SWB[b]; k < SWB[b + 1]; k += dim) {
+        let idx = 0;
+        for (let j = 0; j < dim; j++) {
+          let v = q[k + j];
+          if (signed) { if (v > lav || v < -lav) return Infinity; idx = idx * (2 * lav + 1) + v + lav; }
+          else {
+            let a = Math.abs(v);
+            if (cb === 11) { if (a >= 16) { total += escBits(a); a = 16; } }
+            else if (a > lav) return Infinity;
+            idx = idx * (lav + 1) + a;
+            if (v) total++;
+          }
+        }
+        total += bits[idx];
+      }
+      return total;
+    }
+    function escBits(a) { const n = Math.floor(Math.log2(a)) - 4; return 2 * n + 5; }    // n ones, a zero, n+4 bits
+    function bestCb(q, b, maxq) {
+      if (maxq === 0) return [0, 0];
+      const first = maxq <= 1 ? 1 : maxq <= 2 ? 3 : maxq <= 4 ? 5 : maxq <= 7 ? 7 : maxq <= 12 ? 9 : 11;
+      let best = 11, bb = Infinity;
+      for (let cb = first; cb <= 11; cb++) { const x = bandBits(q, b, cb); if (x < bb) { bb = x; best = cb; } }
+      return [best, bb];
+    }
+  
+    // Per channel analysis state.
+    const st = [];
+    for (let c = 0; c < channels; c++) st.push({ X: new Float64Array(N), E: new Float64Array(NB), thr: new Float64Array(NB), sf: new Int32Array(NB), cb: new Int32Array(NB), maxq: new Int32Array(NB) });
+    const meanBits = Math.floor(bitrate * N / sampleRate);
+    const maxFrameBits = 6144 * channels;
+    let reservoir = 0, delta = 0;
+    const RES_MAX = Math.max(0, maxFrameBits - meanBits);
+  
+    // Thresholds (allowed noise energy per band).
+    function analyse(s) {
+      const { X, E, thr } = s;
+      for (let b = 0; b < NB; b++) { let e = 0; for (let k = SWB[b]; k < SWB[b + 1]; k++) e += X[k] * X[k]; E[b] = e; }
+      for (let b = 0; b < NB; b++) {
+        const spread = E[b] + 0.05 * (b > 0 ? E[b - 1] : 0) + 0.02 * (b + 1 < NB ? E[b + 1] : 0);
+        thr[b] = Math.max(spread * 0.02, ath[b] * bandW[b]);       // SMR 17 dB, never below the ATH
+      }
+    }
+    // Scalefactor for band b meeting its noise threshold (coarsest that fits), then + delta.
+    function chooseSf(s, ch, b, d) {
+      const { X, E, thr } = s, q = Q[ch];
+      if (E[b] <= ath[b] * bandW[b]) return -1;                // below the threshold of hearing: zero band
+      let amax = 0; for (let k = SWB[b]; k < SWB[b + 1]; k++) amax = Math.max(amax, Math.abs(X[k]));
+      // Lowest sf with |q| <= 8191.
+      const lo = Math.max(0, Math.ceil(100 + 4 * Math.log2(amax / Math.pow(8191, 4 / 3)) + 1e-9));
+      let a = lo, z = 255;
+      while (a < z) {                                           // largest sf with noise <= thr
+        const m = (a + z + 1) >> 1;
+        quantBand(X, q, b, m);
+        if (bandNoise(X, q, b, m) <= thr[b]) a = m; else z = m - 1;
+      }
+      return Math.min(255, Math.max(lo, a + d));
+    }
+  
+    // Codes one channel's quantized bands into the stream (section data, scalefactors, spectrum).
+    function writeIcs(s, ch, maxSfb, gain, info) {
+      const q = Q[ch];
+      put(gain, 8);
+      if (info) info();                         // SCE: ics_info follows global_gain
+      // section_data: runs of equal codebooks
+      let b = 0;
+      while (b < maxSfb) {
+        let e = b; while (e < maxSfb && s.cb[e] === s.cb[b]) e++;
+        put(s.cb[b], 4);
+        let len = e - b; while (len >= 31) { put(31, 5); len -= 31; } put(len, 5);
+        b = e;
+      }
+      // scale_factor_data
+      let last = gain;
+      for (let i = 0; i < maxSfb; i++) {
+        if (!s.cb[i]) continue;
+        const d = s.sf[i] - last; last = s.sf[i];
+        put(SFC[d + 60], SFB[d + 60]);
+      }
+      put(0, 1); put(0, 1); put(0, 1);          // pulse, tns, gain control: none
+      // spectral_data
+      for (let i = 0; i < maxSfb; i++) {
+        const cb = s.cb[i]; if (!cb) continue;
+        const [dim, signed, lav] = SHAPE[cb], tab = CB[cb];
+        for (let k = SWB[i]; k < SWB[i + 1]; k += dim) {
+          let idx = 0;
+          for (let j = 0; j < dim; j++) {
+            const v = q[k + j];
+            if (signed) idx = idx * (2 * lav + 1) + v + lav;
+            else idx = idx * (lav + 1) + Math.min(Math.abs(v), cb === 11 ? 16 : lav);
+          }
+          put(tab.codes[idx], tab.bits[idx]);
+          if (!signed) {
+            for (let j = 0; j < dim; j++) if (q[k + j]) put(q[k + j] < 0 ? 1 : 0, 1);
+            if (cb === 11) for (let j = 0; j < dim; j++) {
+              const a = Math.abs(q[k + j]);
+              if (a < 16) continue;
+              const n = Math.floor(Math.log2(a)) - 4;
+              for (let t = 0; t < n; t++) put(1, 1);
+              put(0, 1); put(a - (1 << (n + 4)), n + 4);
+            }
+          }
+        }
+      }
+    }
+  
+    // Quantize all bands of channel ch with the chosen sfs; returns bits (estimate of spectrum + sf + sections).
+    function quantChannel(s, ch, sfs) {
+      const q = Q[ch];
+      let bits = 8 + 3, last = -1, lastCb = -1;
+      for (let b = 0; b < NB; b++) {
+        if (sfs[b] < 0) { for (let k = SWB[b]; k < SWB[b + 1]; k++) q[k] = 0; s.cb[b] = 0; s.maxq[b] = 0; }
+        else {
+          const mq = quantBand(s.X, q, b, sfs[b]);
+          const [cb, bb] = bestCb(q, b, mq);
+          s.cb[b] = cb; s.maxq[b] = mq; bits += bb;
+        }
+        s.sf[b] = sfs[b];
+        if (s.cb[b] !== lastCb) { bits += 9; lastCb = s.cb[b]; }
+        if (s.cb[b]) bits += last < 0 ? 1 : Math.min(19, 2 + 2 * Math.abs(sfs[b] - last) / 3);
+        if (s.cb[b]) last = sfs[b];
+      }
+      return bits;
+    }
+    // Scalefactor differences between coded bands must stay within +-60; the first coded sf is global gain.
+    function fixSf(s) {
+      let last = -1;
+      for (let b = 0; b < NB; b++) {
+        if (!s.cb[b]) continue;
+        if (last >= 0) s.sf[b] = Math.max(last - 60, Math.min(last + 60, s.sf[b]));
+        last = s.sf[b];
+      }
+    }
+    function maxSfbOf(s) { let m = 0; for (let b = 0; b < NB; b++) if (s.cb[b]) m = b + 1; return m; }
+  
+    const ms = new Uint8Array(NB);
+    const buf = channels === 2 ? [new Float64Array(N2), new Float64Array(N2)] : [new Float64Array(N2)];
+  
+    // planes: Float32Array per channel; the frame's 2048 input samples are planes[c][start - 1024 .. start + 1024)
+    // (samples outside the array are zero). Returns the raw_data_block bytes.
+    function frame(planes, start) {
+      for (let c = 0; c < channels; c++) {
+        const p = planes[c], x = buf[c];
+        for (let n = 0; n < N2; n++) { const i = start - N + n; x[n] = i >= 0 && i < p.length ? p[i] : 0; }
+        mdct(x, st[c].X);
+      }
+      // M/S per band (stereo): when the side carries much less than the mid.
+      if (channels === 2) {
+        const L = st[0].X, R = st[1].X;
+        for (let b = 0; b < NB; b++) {
+          let el = 0, er = 0, em = 0, es = 0;
+          for (let k = SWB[b]; k < SWB[b + 1]; k++) { const l = L[k], r = R[k], m = (l + r) / 2, s = (l - r) / 2; el += l * l; er += r * r; em += m * m; es += s * s; }
+          ms[b] = Math.min(em, es) < 0.15 * Math.min(el, er) ? 1 : 0;
+        }
+        for (const c of [0, 1]) analyse(st[c]);
+        for (let b = 0; b < NB; b++) {
+          if (!ms[b]) continue;
+          const t = Math.min(st[0].thr[b], st[1].thr[b]) / 2;
+          for (let k = SWB[b]; k < SWB[b + 1]; k++) { const l = L[k], r = R[k]; L[k] = (l + r) / 2; R[k] = (l - r) / 2; }
+          let e0 = 0, e1 = 0; for (let k = SWB[b]; k < SWB[b + 1]; k++) { e0 += L[k] * L[k]; e1 += R[k] * R[k]; }
+          st[0].E[b] = e0; st[1].E[b] = e1; st[0].thr[b] = t; st[1].thr[b] = t;
+        }
+      } else analyse(st[0]);
+  
+      // Base scalefactors at delta 0, then the rate loop moves delta.
+      const base = st.map((s, c) => { const a = new Int32Array(NB); for (let b = 0; b < NB; b++) a[b] = chooseSf(s, c, b, 0); return a; });
+      const budget = Math.min(maxFrameBits - 64, meanBits + Math.floor(reservoir / 2));
+      // delta moves every band's noise by 1.5 dB per step; bands under their (moved) threshold are not coded.
+      const tryDelta = d => {
+        let bits = 32 + (channels === 2 ? 2 + NB : 0);
+        const k = Math.pow(2, d / 2);
+        for (let c = 0; c < channels; c++) {
+          const s = st[c];
+          const sfs = base[c].map((v, b) => v < 0 || s.E[b] <= s.thr[b] * k ? -1 : Math.min(255, v + d));
+          bits += quantChannel(st[c], c, sfs);
+        }
+        return bits;
+      };
+      let d = delta, bits = tryDelta(d), passes = 0;
+      if (bits > budget) { while (bits > budget && passes++ < 20) { d += 2; bits = tryDelta(d); } }
+      else {
+        while (passes++ < 10 && d > -60) {
+          const b2 = tryDelta(d - 2);
+          if (b2 > budget) { bits = tryDelta(d); break; }
+          d -= 2; bits = b2;
+        }
+      }
+      delta = d;
+      // Common window: both channels code the same number of bands.
+      for (let c = 0; c < channels; c++) fixSf(st[c]);
+      for (let c = 0; c < channels; c++) for (let b = 0; b < NB; b++) if (st[c].cb[b] && base[c][b] >= 0) { const mq = quantBand(st[c].X, Q[c], b, st[c].sf[b]); const [cb] = bestCb(Q[c], b, mq); st[c].cb[b] = cb; }
+      const maxSfb = Math.max(...st.map(maxSfbOf));
+  
+      pos = 0;
+      if (channels === 2) {
+        put(1, 3); put(0, 4); put(1, 1);               // CPE, tag 0, common_window
+        put(0, 1); put(0, 2); put(0, 1); put(maxSfb, 6); put(0, 1);   // ics_info: long, sine, max_sfb, no prediction
+        put(1, 2);                                      // ms_mask_present: per band
+        for (let b = 0; b < maxSfb; b++) put(ms[b], 1);
+        for (const c of [0, 1]) writeIcs(st[c], c, maxSfb, gainOf(st[c], maxSfb));
+      } else {
+        put(0, 3); put(0, 4);                           // SCE, tag 0
+        writeIcs(st[0], 0, maxSfb, gainOf(st[0], maxSfb), () => { put(0, 1); put(0, 2); put(0, 1); put(maxSfb, 6); put(0, 1); });
+      }
+      put(7, 3);                                        // END
+      while (pos & 7) put(0, 1);
+      const used = pos;
+      reservoir = Math.max(0, Math.min(RES_MAX, reservoir + meanBits - used));
+      return out.slice(0, pos >> 3);
+    }
+    function gainOf(s, maxSfb) { for (let b = 0; b < maxSfb; b++) if (s.cb[b]) return s.sf[b]; return 100; }
+    // Probe the transform gain for white noise (for the ATH scale).
+    {
+      let seed = 1; const rnd = () => ((seed = (seed * 1103515245 + 12345) >>> 0) / 4294967296) * 2 - 1;
+      const x = new Float64Array(N2), X = new Float64Array(N);
+      let ex = 0; for (let n = 0; n < N2; n++) { x[n] = rnd(); }
+      for (let n = 0; n < N2; n++) ex += x[n] * x[n];
+      ATH_K = 1; mdct(x, X);
+      let e = 0; for (let k = 0; k < N; k++) e += X[k] * X[k];
+      ATH_K = (e / N) / (ex / N2) / (32768 * 32768);    // per-coefficient energy per unit sample power (in /32768 units)
+      for (let b = 0; b < NB; b++) ath[b] *= ATH_K;
+    }
+  
+    return { frame, mdct, N, priming: N, meanBits, get delta() { return delta; } };
+  }
+
+  // Worker side: keeps the samples that the next frame still needs (each frame reads 1024 samples back).
+  function workerMain() {
+    let enc = null, tail = null, next = 0, base = 0, k = 0, ch = 2;
+    const run = (planes, final) => {
+      // planes: new samples; tail holds samples from `base` on.
+      const all = [];
+      for (let c = 0; c < ch; c++) {
+        const t = tail ? tail[c] : new Float32Array(0), p = planes ? planes[c] : new Float32Array(0);
+        const a = new Float32Array(t.length + p.length); a.set(t); a.set(p, t.length); all.push(a);
+      }
+      const total = base + all[0].length, frames = [], buffers = [];
+      // A frame at `next` covers [next - 1024, next + 1024). The last one ends past the last sample.
+      while (final ? next < total + 1024 : next + 1024 <= total) {
+        const f = enc.frame(all, next - base);
+        frames.push({ bytes: f, pts: k++ * 1024 }); buffers.push(f.buffer);
+        next += 1024;
+      }
+      const keep = Math.max(0, next - 1024 - base);
+      tail = all.map(a => a.slice(keep)); base += keep;
+      postMessage({ frames }, buffers);
+    };
+    onmessage = e => {
+      const m = e.data;
+      try {
+        if (m.init) { ch = m.channels; enc = aacCore(m.tables, m.sampleRate, m.channels, m.bitrate); postMessage({ ready: true }); }
+        else if (m.planes) run(m.planes, false);
+        else if (m.finish) run(null, true);
+      } catch (err) { postMessage({ error: String(err && err.message || err) }); }
+    };
+  }
+  let url = null;
+  function workerUrl() {
+    if (!url) url = URL.createObjectURL(new Blob([aacCore.toString() + '\n(' + workerMain.toString() + ')();'], { type: 'text/javascript' }));
+    return url;
+  }
+
+  // AudioSpecificConfig: AAC-LC, sampling frequency index, channel configuration (2 bytes).
+  const RATES = [96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050, 16000, 12000, 11025, 8000];
+  function asc(sampleRate, channels) {
+    const fi = RATES.indexOf(sampleRate);
+    return new Uint8Array([(2 << 3) | (fi >> 1), ((fi & 1) << 7) | (channels << 3)]);
+  }
+
+  // encoder({ sampleRate (48000 or 44100), channels (1 or 2), bitrate }) ->
+  //   encode(planes, onFrame) / finish(onFrame): onFrame(bytes, pts) per raw_data_block, pts in samples
+  //   (before the edit list). priming: samples the player skips (edts/elst). asc: for the esds box.
+  function encoder({ sampleRate = 48000, channels = 2, bitrate = channels > 1 ? 192000 : 96000 } = {}) {
+    if (sampleRate !== 48000 && sampleRate !== 44100) throw new Error('AAC encoder: 48 or 44.1 kHz only');
+    const w = new Worker(workerUrl());
+    let waiting = null;
+    w.onmessage = e => { const r = waiting; waiting = null; if (r) r(e.data); };
+    w.onerror = e => { const r = waiting; waiting = null; if (r) r({ error: e.message || 'worker error' }); };
+    const call = (msg, transfer) => new Promise((res, rej) => {
+      waiting = d => d.error ? rej(new Error(d.error)) : res(d);
+      w.postMessage(msg, transfer || []);
+    });
+    const ready = call({ init: true, tables: TABLES, sampleRate, channels, bitrate });
+    const deliver = (d, onFrame) => { for (const f of d.frames) onFrame(f.bytes, f.pts); };
+    return {
+      asc: asc(sampleRate, channels), priming: 1024,
+      async encode(planes, onFrame) {
+        await ready;
+        const copies = planes.map(p => p.slice());
+        deliver(await call({ planes: copies }, copies.map(p => p.buffer)), onFrame);
+      },
+      async finish(onFrame) {
+        await ready;
+        try { deliver(await call({ finish: true }), onFrame); } finally { w.terminate(); }
+      },
+      close() { w.terminate(); }
+    };
+  }
+
+  // Encodes Float32 planes in one go (tests). Returns { frames: [{ bytes, pts }], asc, priming }.
+  async function encodeAll(planes, opts) {
+    const e = encoder(opts), frames = [];
+    await e.encode(planes, (bytes, pts) => frames.push({ bytes, pts }));
+    await e.finish((bytes, pts) => frames.push({ bytes, pts }));
+    return { frames, asc: e.asc, priming: e.priming };
+  }
+
+  return { encoder, encodeAll, asc, core: aacCore, TABLES };
+})();
+/* ===== END MODULE: Aac ===== */
 
 /* ===== MODULE: Layout ===== */
 const Layout = (() => {
@@ -4987,33 +5466,36 @@ const Export = (() => {
       const pc = curve(t => Keys.value(c, 'pan', Math.min(Math.max(t, c.start), Store.clipEnd(c))) / 100, a, b);
       if (pc.every(v => v === pc[0])) pan.pan.value = pc[0]; else pan.pan.setValueCurveAtTime(pc, a - S, dur);
       src.connect(g).connect(pan).connect(ctx.destination);
-      const off = Math.max(0, s0 - r.start);
-      src.start(a - S, off, dur * c.speed);
+      // The decoded piece can start after s0 (audio that begins late in its file): start it that much later.
+      const off = Math.max(0, s0 - r.start), late = Math.max(0, r.start - s0) / c.speed;
+      if (late >= dur) continue;
+      src.start(a - S + late, off, (dur - late) * c.speed);
     }
     return ctx.startRendering();
   }
   // Encodes the whole mix. sink: Mp4.Sink. Returns { config, codec } for the muxer.
-  async function renderAudio(job, duration, sink, progress) {
+  async function renderAudio(job, duration, sink, progress, builtin = false) {
     const list = audioClips(), cache = new Map();
-    // v0.9.0: AAC when the browser has an AAC encoder, else Opus in MP4 until the built-in encoder (v0.10.0).
-    const aacCfg = Env.aacPath === 'native' ? await Codec.audioEncoderConfig(2, RATE) : null;
-    const encCfg = aacCfg || { codec: 'opus', sampleRate: RATE, numberOfChannels: 2, bitrate: 192000 };
-    const entry = aacCfg ? 'mp4a' : 'Opus';
+    // AAC: the browser's encoder when it has one and its delay can be measured, else the in-app encoder.
+    let aacCfg = !builtin && Env.aacPath === 'native' ? await Codec.audioEncoderConfig(2, RATE) : null;
+    const nativeDelay = aacCfg ? await Codec.aacDelay(aacCfg) : null;
+    if (nativeDelay == null) aacCfg = null;
     let desc = null, err = null;
     let encoder = null, aac = null;
-    if (encCfg) {
+    if (aacCfg) {
       encoder = new AudioEncoder({
         output: (chunk, meta) => {
           if (meta && meta.decoderConfig && meta.decoderConfig.description) desc = new Uint8Array(meta.decoderConfig.description.slice ? meta.decoderConfig.description.slice(0) : meta.decoderConfig.description);
-          sink.add(chunk.byteLength, d => chunk.copyTo(d), { pts: Math.round(chunk.timestamp * RATE / 1e6), dur: Math.round((chunk.duration || 0) * RATE / 1e6) || (aacCfg ? 1024 : 960), key: true });
+          sink.add(chunk.byteLength, d => chunk.copyTo(d), { pts: Math.round(chunk.timestamp * RATE / 1e6), dur: 1024, key: true });
         },
         error: e => { err = e; }
       });
-      encoder.configure(encCfg);
+      encoder.configure(aacCfg);
     } else {
       aac = Aac.encoder({ sampleRate: RATE, channels: 2 });
     }
     let written = 0;
+    try {
     for (let S = 0; S < duration; S += SEGMENT) {
       if (job.cancelled) throw new Error('cancelled');
       const len = Math.min(SEGMENT, duration - S);
@@ -5029,18 +5511,24 @@ const Export = (() => {
           if (err) throw err;
         }
       } else {
-        await aac.encode([L, Rr], (bytes, pts) => sink.add(bytes.length, d => d.set(bytes), { pts, dur: 1024, key: true }), job);
+        await aac.encode([L, Rr], (bytes, pts) => sink.add(bytes.length, d => d.set(bytes), { pts, dur: 1024, key: true }));
       }
       written += buf.length;
       progress(written / RATE);
     }
-    if (encoder) { await encoder.flush(); encoder.close(); if (err) throw err; }
+    if (encoder) { await encoder.flush(); if (err) throw err; }
     else await aac.finish((bytes, pts) => sink.add(bytes.length, d => d.set(bytes), { pts, dur: 1024, key: true }));
-    return { entry, config: desc, priming: 0 };
+    } finally {
+      if (encoder && encoder.state !== 'closed') encoder.close();
+      if (aac) aac.close();
+    }
+    return encoder
+      ? { config: desc || Aac.asc(RATE, 2), priming: nativeDelay, encoder: 'native' }
+      : { config: aac.asc, priming: aac.priming, encoder: 'builtin' };
   }
 
   // ---------- run ----------
-  // opts: { bitrate, handle (FileSystemFileHandle or null) }. Returns { blob, stats }.
+  // opts: { bitrate, builtinAac (use the in-app AAC encoder even if the browser has one) }.
   async function run(job, opts) {
     const p = Store.project, s = { ...p.settings };
     s.fpsNum = s.fpsNum || s.fps; s.fpsDen = s.fpsDen || 1;
@@ -5077,7 +5565,7 @@ const Export = (() => {
     const tVideo = (performance.now() - t0) / 1000;
     let audio = null;
     if (hasAudio) {
-      audio = await renderAudio(job, duration, aSink, sec => job.progress(1 - audioW + audioW * sec / duration, 'Audio'));
+      audio = await renderAudio(job, duration, aSink, sec => job.progress(1 - audioW + audioW * sec / duration, 'Audio'), !!opts.builtinAac);
     }
     if (job.cancelled) throw new Error('cancelled');
     job.progress(1, 'Writing file');
@@ -5086,11 +5574,12 @@ const Export = (() => {
       samples: vSink.samples, data: vSink.blob()
     }];
     if (audio) tracks.push({
-      kind: 'audio', entry: audio.entry, timescale: RATE, sampleRate: RATE, channels: 2, config: audio.config, priming: audio.priming,
+      kind: 'audio', entry: 'mp4a', timescale: RATE, sampleRate: RATE, channels: 2, config: audio.config, priming: audio.priming,
+      duration: Math.round(duration * RATE),
       bitrate: 192000, samples: aSink.samples, data: aSink.blob()
     });
     const blob = Mp4.mux(tracks);
-    return { blob, frames: N, duration, codec: cfg.codec, audio: audio ? audio.entry : null, seconds: (performance.now() - t0) / 1000, videoSeconds: tVideo };
+    return { blob, frames: N, duration, codec: cfg.codec, audio: audio ? audio.encoder : null, seconds: (performance.now() - t0) / 1000, videoSeconds: tVideo };
   }
 
   async function save(blob, name, handle) {
@@ -5128,7 +5617,7 @@ const Export = (() => {
     };
     q.onchange = upd; custom.oninput = upd;
     const notes = document.createElement('div'); notes.className = 'job-note';
-    if (Env.aacPath === 'builtin') notes.textContent = 'Audio: Opus (this browser has no AAC encoder; a built-in AAC encoder comes in v0.10.0)';
+    if (Env.aacPath === 'builtin') notes.textContent = 'Using built-in AAC encoder';
     upd();
     const d = Jobs.dialog('Export', [field('Quality', q), customRow, info, notes], [
       ['Close', () => d.close()],
@@ -6011,6 +6500,58 @@ const Tests = (() => {
       eq(await at(0), 0); eq(await at(0.25), 2); eq(await at(0.3), 3); eq(await at(1.21), 12);
       eq(await at(0.55), 5, 'step back restarts at a keyframe'); eq(await at(1.9), 19); eq(await at(5), 19, 'past the end: last frame');
       src.close();
+    });
+    // ---- v0.10.0: in-app AAC encoder ----
+    test('Aac: MDCT matches the direct formula', () => {
+      const A = Aac.core(Aac.TABLES, 48000, 1, 96000);
+      const x = new Float64Array(2048).map((_, i) => Math.sin(i * 0.37) + 0.3 * Math.cos(i * 1.91)), X = new Float64Array(1024);
+      A.mdct(x, X);
+      let err = 0, mx = 0;
+      for (let k = 0; k < 1024; k += 61) {
+        let s = 0;
+        for (let n = 0; n < 2048; n++) s += x[n] * Math.sin(Math.PI / 2048 * (n + 0.5)) * Math.cos(Math.PI / 1024 * (n + 0.5 + 512) * (k + 0.5));
+        s *= 2 * 32768;
+        err = Math.max(err, Math.abs(s - X[k])); mx = Math.max(mx, Math.abs(s));
+      }
+      ok(err < mx * 1e-9, `max error ${err} of ${mx}`);
+    });
+    await testAsync('Aac: 1 kHz sine and a noise burst decode back (length, SNR > 20 dB, no delay)', async () => {
+      const R = 48000;
+      const sine = Float32Array.from({ length: R }, (_, i) => 0.5 * Math.sin(2 * Math.PI * 1000 * i / R));
+      const noise = Float32Array.from({ length: 2 * R }, (_, i) => i > R / 2 && i < 3 * R / 2 ? (((i * 2654435761) >>> 0) / 4294967296 - 0.5) : 0);
+      for (const [name, planes] of [['sine', [sine, sine]], ['noise', [noise, noise.map(v => -v)]]]) {
+        const e = await Aac.encodeAll(planes, { sampleRate: R, channels: 2 });
+        eq(e.priming, 1024); eq([...e.asc].join(), '17,144', 'AudioSpecificConfig');
+        eq(e.frames.length, Math.ceil((planes[0].length + 1024) / 1024), name + ' frame count');
+        const sink = new Mp4.Sink();
+        for (const f of e.frames) sink.add(f.bytes.length, d => d.set(f.bytes), { pts: f.pts, dur: 1024, key: true });
+        const blob = Mp4.mux([{ kind: 'audio', entry: 'mp4a', timescale: R, sampleRate: R, channels: 2, config: e.asc, priming: e.priming, duration: planes[0].length, bitrate: 192000, samples: sink.samples, data: sink.blob() }]);
+        const kbps = sink.bytes * 8 / (planes[0].length / R) / 1000;
+        ok(kbps < 215, name + ' bitrate ' + kbps.toFixed(0) + ' kb/s');
+        const buf = await new OfflineAudioContext(2, 1, R).decodeAudioData(await blob.arrayBuffer());
+        eq(buf.length, planes[0].length, name + ': length (priming skipped by the edit list)');
+        const y = buf.getChannelData(0), x = planes[0];
+        let sig = 0, err = 0;
+        for (let i = 2048; i < x.length - 2048; i++) { sig += x[i] * x[i]; err += (x[i] - y[i]) ** 2; }
+        const snr = 10 * Math.log10(sig / err);
+        if (name === 'sine') ok(snr > 20, 'sine SNR ' + snr.toFixed(1) + ' dB');
+        else {
+          let before = 0, during = 0;
+          for (let i = 1000; i < R / 2 - 2000; i++) before = Math.max(before, Math.abs(y[i]));
+          for (let i = R / 2 + 2000; i < 3 * R / 2 - 2000; i++) during += y[i] * y[i];
+          ok(before < 0.01 && Math.sqrt(during / R) > 0.2, `noise burst in place (before ${before.toFixed(3)}, rms ${Math.sqrt(during / R).toFixed(2)})`);
+          ok(Math.abs(buf.getChannelData(1)[R] + y[R]) < 0.2, 'right channel is the inverted left (M/S stereo)');
+        }
+      }
+    });
+    await testAsync('Aac: frames are the same whatever the piece sizes (state carries across segments)', async () => {
+      const R = 48000, x = Float32Array.from({ length: 5000 }, (_, i) => 0.3 * Math.sin(i / 7) + 0.2 * Math.sin(i / 2.3));
+      const one = await Aac.encodeAll([x, x], { sampleRate: R, channels: 2 });
+      const e = Aac.encoder({ sampleRate: R, channels: 2 }), parts = [];
+      for (const [a, b] of [[0, 700], [700, 3100], [3100, 5000]]) await e.encode([x.subarray(a, b), x.subarray(a, b)], (bytes, pts) => parts.push({ bytes, pts }));
+      await e.finish((bytes, pts) => parts.push({ bytes, pts }));
+      eq(parts.length, one.frames.length, 'frame count');
+      ok(parts.every((f, i) => f.pts === i * 1024 && f.bytes.join() === one.frames[i].bytes.join()), 'identical frames');
     });
     Store.reset(); Media.clear(); Engine.setTime(0);
 

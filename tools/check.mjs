@@ -843,6 +843,8 @@ if (+version.split('.')[1] >= 9 || +version.split('.')[0] >= 1) {
     if (!codesOk) fail(`export frames ${r.n} ${r.codes.join(',')}`);
     if (!syncOk) fail(`export audio sync ${JSON.stringify(r.bursts)} ${JSON.stringify(r.bursts2)}`);
     if (!r.peaks) fail('streamed waveform for MP4 missing');
+    // v0.10.0+: AAC (in-app encoder here: this browser has no AAC AudioEncoder) with its priming in the edit list.
+    if (+version.split('.')[1] >= 10 && !(r.audio && r.audio.codec === 'mp4a.40.2' && r.audio.mediaTime === 1024)) fail('export audio is not AAC with priming ' + JSON.stringify(r.audio));
     if (!/ftyp[\s\S]*moov/.test(r.head)) fail('export is not fast start: ' + r.head);
     console.log(`export: ${r.n} frames exact, audio ${r.audio && r.audio.codec} bursts ${r.bursts.map(b => b.toFixed(4)).join('/')}`);
 
@@ -913,6 +915,39 @@ if (+version.split('.')[1] >= 9 || +version.split('.')[0] >= 1) {
     if (errors.length) fail('export errors: ' + errors.join(' | '));
     await ctx.close();
   }
+  // 5. A long project (v0.10.0+): audio crosses the 60 s render segments; clicks stay on time; min build
+  //    (the AAC Worker is made from the minified source).
+  if (+version.split('.')[1] >= 10 || +version.split('.')[0] >= 1) {
+    const { p, ctx, errors } = await page(min, { width: 1280, height: 800 });
+    const r = await p.evaluate(async () => {
+      const R = 44100, secs = 70, n = R * secs, bursts = [5, 59.99, 60.013, 60.5, 66.25];
+      const data = new Int16Array(n * 2);
+      for (const b of bursts) { const s0 = Math.round(b * R); for (let i = 0; i < 220; i++) { const v = Math.round(26000 * Math.sin(2 * Math.PI * 2000 * i / R)); data[2 * (s0 + i)] = v; data[2 * (s0 + i) + 1] = v; } }
+      const h = new DataView(new ArrayBuffer(44)); const w = (o, s) => { for (let i = 0; i < 4; i++) h.setUint8(o + i, s.charCodeAt(i)); };
+      w(0, 'RIFF'); h.setUint32(4, 36 + data.byteLength, true); w(8, 'WAVE'); w(12, 'fmt '); h.setUint32(16, 16, true); h.setUint16(20, 1, true); h.setUint16(22, 2, true);
+      h.setUint32(24, R, true); h.setUint32(28, R * 4, true); h.setUint16(32, 4, true); h.setUint16(34, 16, true); w(36, 'data'); h.setUint32(40, data.byteLength, true);
+      const wav = new File([h.buffer, data.buffer], 'clicks.wav', { type: 'audio/wav' });
+      const ic = new OffscreenCanvas(64, 36); const ig = ic.getContext('2d'); ig.fillStyle = '#336699'; ig.fillRect(0, 0, 64, 36);
+      await Timeline.importFiles([new File([await ic.convertToBlob()], 'bg.png', { type: 'image/png' })]);
+      Engine.setTime(0);
+      await Timeline.importFiles([wav]); await Media.whenPeaksDone();
+      const P = Store.project; Object.assign(P.settings, { width: 320, height: 180 });
+      const img = P.clips.find(c => c.type === 'image'); img.outPoint = img.inPoint + 68;
+      const au = P.clips.find(c => c.type === 'audio'); au.start = 1; au.inPoint = 0; au.outPoint = 67;
+      Store.commit('x');
+      const res = await Export.run({ cancelled: false, progress() {} }, { bitrate: 1e6 });
+      const d = await Mp4.demux(res.blob);
+      const buf = await new OfflineAudioContext(2, 1, 48000).decodeAudioData(await res.blob.arrayBuffer());
+      const x = buf.getChannelData(0), found = []; let last = -1e9;
+      for (let i = 0; i < x.length; i++) if (Math.abs(x[i]) > 0.3) { if (i - last > 480) found.push(i / 48000); last = i; }
+      return { vdur: d.video.n / 30, adur: buf.duration, found, expected: bursts.map(b => b + 1) };
+    });
+    const ok = r.vdur === 68 && Math.abs(r.adur - 68) < 1e-6 && r.found.length === r.expected.length && r.found.every((t, i) => Math.abs(t - r.expected[i]) < 0.001);
+    if (!ok) fail('long export ' + JSON.stringify(r));
+    else console.log(`long export (min build): 68 s, clicks ${r.found.map(t => t.toFixed(4)).join('/')}`);
+    if (errors.length) fail('long export errors: ' + errors.join(' | '));
+    await ctx.close();
+  }
   // 4. The dialog, in both layouts: File > Export… > Export downloads the MP4; Cancel stops.
   for (const [w, h] of [[1280, 720], [390, 844]]) {
     const ctx = await browser.newContext({ viewport: { width: w, height: h }, deviceScaleFactor: 2, acceptDownloads: true });
@@ -945,6 +980,7 @@ if (+version.split('.')[1] >= 9 || +version.split('.')[0] >= 1) {
     await p.locator('[data-act="export"]').click();
     await p.locator('#job [data-job="export"]').click();
     await p.waitForFunction(() => /frame \d+/.test(document.querySelector('#job .job-what').textContent));
+    if (shots) await p.screenshot({ path: `${shots}/v${version}-export-progress-${w}x${h}.png` });
     await p.locator('#job [data-job="cancel"]').click();
     await p.waitForFunction(() => /cancelled/.test(document.querySelector('#job .job-body').textContent), null, { timeout: 30000 });
     await p.locator('#job [data-job="close"]').click();

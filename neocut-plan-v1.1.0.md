@@ -2,7 +2,7 @@
 
 Changes from v1.0.0: in-app AAC-LC encoder as a fallback (§8.7), pitch toggle with in-app time stretch (§10), autosave to IndexedDB (§11.4), new phases (§15). No on-preview handles. No proxies. All open questions are closed.
 
-Amendments during the build (user decisions): minimum panel sizes (§2.2), `Preview` module (§1.1), + button moved to phase v0.2.0 (§15), tracks shrink to fit the timeline (§3.2), memory limits for images, thumbnails and waveforms (§7.1), streamed waveforms for large files in phase v0.9.0 (§15), clip mute field (§1.2), audio tracks only when used and audio import at the playhead (§1.1, §3.2, §3.5), detach audio placement (§4.2), built-in fonts and font files (§6.6), add menu and second + button (§3.5), transition details with audio crossfade and blend modes (§6.5), preview zoom in the transport bar (§2.3, §4.1), export details found in v0.9.0 (§8.1–§8.6), `index.html` copy (§14.1).
+Amendments during the build (user decisions): minimum panel sizes (§2.2), `Preview` module (§1.1), + button moved to phase v0.2.0 (§15), tracks shrink to fit the timeline (§3.2), memory limits for images, thumbnails and waveforms (§7.1), streamed waveforms for large files in phase v0.9.0 (§15), clip mute field (§1.2), audio tracks only when used and audio import at the playhead (§1.1, §3.2, §3.5), detach audio placement (§4.2), built-in fonts and font files (§6.6), add menu and second + button (§3.5), transition details with audio crossfade and blend modes (§6.5), preview zoom in the transport bar (§2.3, §4.1), export details found in v0.9.0 (§8.1–§8.6), AAC encoder details and native AAC delay measurement (§8.1, §8.7), `index.html` copy (§14.1).
 
 Language: ASD-STE100 Simplified Technical English.
 Audience: an LLM coding agent (Claude Code) that builds the app phase by phase.
@@ -479,7 +479,8 @@ At startup and before export, check:
 - If the AAC check passes, use `AudioEncoder`. If it fails, use the in-app encoder (§8.7). Show a small notice in the export dialog: "Using built-in AAC encoder".
 - Run this check once at startup. Store the result in `Env.aacPath = 'native' | 'builtin'`.
 - Level (v0.9.0): the H.264 level comes from the project size, frame rate and bitrate (Table A-1 limits), for example `avc1.640028` at 1080p30 and `avc1.640033` at 4K30.
-- v0.9.0 only: until the in-app AAC encoder exists (v0.10.0), the `builtin` path encodes Opus in MP4 (`Opus`/`dOps`). Chrome and VLC play it; QuickTime does not.
+- v0.9.0 only: until the in-app AAC encoder existed (v0.10.0), the `builtin` path encoded Opus in MP4 (`Opus`/`dOps`). From v0.10.0, export audio is always AAC.
+- Native AAC delay (v0.10.0): encoders add a platform-specific delay (priming). Before the first export, `Codec.aacDelay` encodes an impulse with `AudioEncoder`, decodes it with `AudioDecoder` and measures the shift; that is the `elst` media time. If it cannot be measured (no AAC decoder, odd result), the in-app encoder is used, whose delay is known (1024).
 
 ### 8.2 Export dialog
 
@@ -549,6 +550,15 @@ Scope (quality "within reason", not a reference encoder):
 - Output: raw `raw_data_block` frames (no ADTS header) and a 2-byte AudioSpecificConfig.
 - Encoder delay: 1024 samples of priming. Write an `edts/elst` box so players skip the priming.
 - Speed: run in a `Worker` built from a Blob URL (no external file). Process in blocks so the UI stays responsive.
+
+Implementation notes (v0.10.0):
+- MDCT through a 512-point complex FFT (DCT-IV with pre- and post-twiddles), checked against the direct formula. Spectral values are in 16-bit PCM units with the standard's forward factor 2, so a float decoder returns the input level.
+- Psychoacoustics: band energy, a small spreading term (5% from the band below, 2% from the band above), allowed noise 17 dB under that, never below the ATH (Terhardt formula, 96 dB SPL = full scale).
+- Scalefactor per band: the coarsest value whose measured quantization noise (quantize, dequantize, compare) stays under the allowed noise. Rate loop: one offset for all bands, 1.5 dB per step, moved until the frame fits its budget (mean bits + half the reservoir) or uses it fully; bands under the moved threshold are not coded. Scalefactor differences are clamped to ±60.
+- Codebook per band: the one with the fewest bits among those whose largest value fits; sections are runs of equal codebooks.
+- M/S per band when the smaller of mid and side has less than 15% of the smaller of left and right; both then get half the lower threshold.
+- The Worker is made from the module's own source (`aacCore.toString()`), so it also works in the minified build. The Worker keeps the last 1024 samples between calls; output frames do not depend on how the audio is split into pieces.
+- Measured in Chromium: 1 kHz sine 40 dB SNR, mixed tones 34 dB, at about 192 kb/s; about 35 ms of CPU per second of stereo audio.
 
 Self-test: encode a 1 s 1 kHz sine and a 2 s noise burst. Decode the result with `AudioDecoder` (if it supports AAC) or `decodeAudioData` on a muxed MP4. Check length and SNR > 20 dB on the sine.
 
