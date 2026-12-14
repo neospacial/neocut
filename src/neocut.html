@@ -142,6 +142,7 @@ svg { display: block; }
 .tl-heads { position: absolute; z-index: 2; background: var(--c-panel-2); }
 #app[data-mode="horizontal"] .tl-heads { border-right: 1px solid var(--c-line); }
 #app[data-mode="vertical"] .tl-heads { border-bottom: 1px solid var(--c-line); }
+.tl-head-new { font-weight: 400; font-style: italic; opacity: .8; }
 .tl-head {
   position: absolute; display: flex; align-items: center; justify-content: space-between; gap: 2px;
   padding: 0 2px 0 6px; font-size: 10px; font-weight: 700; color: var(--c-text-dim); overflow: hidden;
@@ -440,9 +441,8 @@ const Store = (() => {
       settings: { width: 1920, height: 1080, fps: 30, fpsNum: 30, fpsDen: 1, sampleRate: 48000, background: '#000000' },
       tracks: [
         { id: 'V1', kind: 'video', magnetic: true, mute: false, hidden: false },
-        { id: 'V2', kind: 'video', magnetic: false, mute: false, hidden: false },
-        { id: 'A1', kind: 'audio', magnetic: false, mute: false },
-        { id: 'A2', kind: 'audio', magnetic: false, mute: false }
+        { id: 'V2', kind: 'video', magnetic: false, mute: false, hidden: false }
+        // Audio tracks exist only while they hold clips (user decision): A1..A4, made on demand.
       ],
       clips: [],
       transitions: [],
@@ -460,6 +460,7 @@ const Store = (() => {
   const listeners = new Set();
   let seq = 0;
   const MAX_UNDO = 100;
+  let normalize = null;
   let past = [], future = [], current = null;   // history entries: { label, snap }
 
   // Deep copy of the project without the selection (§1.3).
@@ -525,6 +526,7 @@ const Store = (() => {
     // Every user action calls commit(label) after it changes the project: one undo step.
     // Returns false (and adds no undo step) when nothing changed, e.g. tapping Fit on a clip that is already Fit.
     commit(label) {
+      if (normalize) normalize(api.project);
       const next = snapshot();
       if (JSON.stringify(next) === JSON.stringify(current)) { api.emit('nochange'); return false; }
       past.push({ label, snap: current });
@@ -570,6 +572,8 @@ const Store = (() => {
       return (s && s.kind === 'clip' && api.project.clips.find(c => c.id === s.id)) || null;
     },
 
+    // fn(project) runs before every commit (Timeline: remove empty audio tracks).
+    setNormalize(fn) { normalize = fn; },
     reset() {
       api.project = defaultProject(); seq = 0;
       past = []; future = []; current = snapshot();
@@ -1733,7 +1737,7 @@ const Timeline = (() => {
     const sum = sizes.reduce((a, b) => a + b, 0);
     if (sum + gaps > avail) { const k = Math.max(0, avail - gaps) / sum; sizes = sizes.map(s => s * k); }
     let p = GAP;
-    return order.map((t, i) => { const r = { id: t.id, kind: t.kind, pos: p, size: sizes[i] }; p += sizes[i] + GAP; return r; });
+    return order.map((t, i) => { const r = { id: t.id, kind: t.kind, pos: p, size: sizes[i], phantom: !!t.phantom }; p += sizes[i] + GAP; return r; });
   }
 
   // Zoom range (§3.4): whole project in the panel … 8 frames per 100 px.
@@ -1926,7 +1930,7 @@ const Timeline = (() => {
       return best;
     }
 
-    // Audio tracks (§1.1): start with 2, at most MAX_AUDIO_TRACKS. Returns the new track, or null.
+    // Audio tracks (§1.1, user decision): they exist only while they hold clips, A1..A4 in order.
     function addAudioTrack(p) {
       const n = p.tracks.filter(t => t.kind === 'audio').length;
       if (n >= MAX_AUDIO_TRACKS) return null;
@@ -1934,24 +1938,26 @@ const Timeline = (() => {
       p.tracks.push(t);
       return t;
     }
-    // Remove an empty audio track beyond the first 2. Later tracks are renumbered (A3 -> A2 ...).
-    function removeAudioTrack(p, id) {
-      const audio = p.tracks.filter(t => t.kind === 'audio');
-      if (audio.findIndex(t => t.id === id) < 2 || onTrack(p, id).length) return false;
-      p.tracks.splice(p.tracks.findIndex(t => t.id === id), 1);
+    // First audio track free for [s, e), or a new one (null if all MAX_AUDIO_TRACKS are busy).
+    function audioTrackFor(p, s, e, exclude) {
+      const fps = fpsOf(p);
+      const free = t => !onTrack(p, t.id, exclude).some(o => s < end(o, fps) - EPS && e > o.start + EPS);
+      return p.tracks.filter(t => t.kind === 'audio').find(free) || addAudioTrack(p);
+    }
+    // Remove empty audio tracks and renumber the rest (A3 -> A2 ...). Runs before every commit.
+    function pruneAudioTracks(p) {
+      const used = new Set(p.clips.map(c => c.trackId));
+      p.tracks = p.tracks.filter(t => t.kind !== 'audio' || used.has(t.id));
       const rename = new Map();
-      p.tracks.filter(t => t.kind === 'audio').forEach((t, i) => { const nid = 'A' + (i + 1); if (t.id !== nid) rename.set(t.id, nid); t.id = nid; });
+      p.tracks.filter(t => t.kind === 'audio').forEach((t, i) => { const id = 'A' + (i + 1); if (t.id !== id) rename.set(t.id, id); t.id = id; });
       for (const c of p.clips) if (rename.has(c.trackId)) c.trackId = rename.get(c.trackId);
-      return true;
     }
     // Detach audio (§4.2): a new audio clip with the same media, times and speed, on the first audio track
     // that is free for its whole range (a new track if none is free). The video clip stays, silent.
     function detachAudio(p, id) {
       const c = find(p, id), fps = fpsOf(p);
       if (!c || c.type !== 'video' || c.audioDetached) return null;
-      const s = c.start, e = end(c, fps);
-      const free = t => !onTrack(p, t.id).some(o => s < end(o, fps) - EPS && e > o.start + EPS);
-      const tr = p.tracks.filter(t => t.kind === 'audio').find(free) || addAudioTrack(p);
+      const tr = audioTrackFor(p, c.start, end(c, fps));
       if (!tr) return null;
       const a = structuredClone(c);
       a.id = Store.nextId('c', p);
@@ -1965,7 +1971,7 @@ const Timeline = (() => {
     }
 
     return { dur, end, onTrack, packV1, resolveFree, insertIndex, insertTime, move, trim, split, duplicate, remove, findSnap,
-      addAudioTrack, removeAudioTrack, detachAudio };
+      addAudioTrack, audioTrackFor, pruneAudioTracks, detachAudio };
   })();
 
   // ---------- geometry ----------
@@ -2021,7 +2027,12 @@ const Timeline = (() => {
     const cw = Math.max(1, Math.round(w * dpr)), ch = Math.max(1, Math.round(h * dpr));
     if (canvas.width !== cw || canvas.height !== ch) { canvas.width = cw; canvas.height = ch; }
     const avail = dims.cross - ruler();
-    tracks = trackSizes(trackOrder(), avail, horiz).map(t => ({ ...t, pos: t.pos + ruler() }));
+    // While an audio clip is moved: an empty lane after the last audio track, to drop it on a new track.
+    let order = trackOrder();
+    const mv = gest && gest.mode === 'move' && Store.project.clips.find(x => x.id === gest.clipId);
+    const nA = order.filter(t => t.kind === 'audio').length;
+    if (mv && mv.type === 'audio' && nA < MAX_AUDIO_TRACKS) order = [...order, { id: 'A' + (nA + 1), kind: 'audio', phantom: true }];
+    tracks = trackSizes(order, avail, horiz).map(t => ({ ...t, pos: t.pos + ruler() }));
   }
 
   function readColors() {
@@ -2353,6 +2364,10 @@ const Timeline = (() => {
       g.fillStyle = colors.out;
       if (a0 > 0) g.fillRect(...R(0, tr.pos, a0, tr.size));
       if (a1 < dims.main) g.fillRect(...R(Math.max(0, a1), tr.pos, dims.main - Math.max(0, a1), tr.size));
+      if (tr.phantom) {
+        g.save(); g.setLineDash([5, 4]); g.strokeStyle = colors.tick; g.lineWidth = 1;
+        g.strokeRect(...R(0.5, tr.pos + 0.5, dims.main - 1, tr.size - 1)); g.restore();
+      }
     }
     Thumbs.beginFrame();
     const byId = Object.fromEntries(tracks.map(t => [t.id, t]));
@@ -2381,11 +2396,9 @@ const Timeline = (() => {
   const ICON_MUTE = '<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9v6h4l5 4V5L8 9z"/><path class="on" d="M16 9a4 4 0 0 1 0 6"/><path class="off" d="M16 9l5 6M21 9l-5 6"/></svg>';
   const ICON_EYE = '<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/><path class="off" d="M4 4l16 16"/></svg>';
 
-  const ICON_ADD = '<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 6v12M6 12h12"/></svg>';
-  const ICON_X = '<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M7 7l10 10M17 7L7 17"/></svg>';
   function placeHeads() {
     const key = dims.horiz + '|' + tracks.map(t => `${t.id}:${t.pos.toFixed(1)}:${t.size.toFixed(1)}`).join(',') + '|' +
-      Store.project.tracks.map(t => +t.mute + '' + +!!t.hidden + +!Store.project.clips.some(c => c.trackId === t.id)).join('');
+      Store.project.tracks.map(t => +t.mute + '' + +!!t.hidden).join('');
     if (key === headsKey) return;
     headsKey = key;
     const rs = ruler(), hs = head(), s = heads.style;
@@ -2400,28 +2413,13 @@ const Timeline = (() => {
       const [x, y, w, h] = R(0, tr.pos - rs, hs, tr.size);
       Object.assign(el.style, { left: x + 'px', top: y + 'px', width: w + 'px', height: h + 'px' });
       const name = document.createElement('span'); name.textContent = tr.id;
+      if (tr.phantom) { el.classList.add('tl-head-new'); name.textContent = 'New'; el.append(name); frag.appendChild(el); continue; }
       const btns = document.createElement('span'); btns.className = 'tl-head-btns';
       const mute = document.createElement('button');
       mute.type = 'button'; mute.className = 'tl-hbtn'; mute.innerHTML = ICON_MUTE;
       mute.setAttribute('aria-pressed', String(t.mute)); mute.setAttribute('aria-label', `Mute ${tr.id}`); mute.title = `Mute ${tr.id}`;
       mute.onclick = () => { const x = Store.track(tr.id); x.mute = !x.mute; Store.commit('Mute ' + tr.id); };
       btns.appendChild(mute);
-      if (tr.kind === 'audio') {
-        // Audio tracks (§1.1): + after the last one (up to MAX_AUDIO_TRACKS), x on an empty extra track.
-        const audio = tracks.filter(x => x.kind === 'audio'), i = audio.findIndex(x => x.id === tr.id);
-        const hbtn = (icon, label, fn) => {
-          const b = document.createElement('button');
-          b.type = 'button'; b.className = 'tl-hbtn'; b.innerHTML = icon;
-          b.setAttribute('aria-label', label); b.title = label; b.onclick = fn;
-          btns.appendChild(b);
-        };
-        if (i >= 2 && !Store.project.clips.some(c => c.trackId === tr.id)) {
-          hbtn(ICON_X, `Remove ${tr.id}`, () => { if (Ops.removeAudioTrack(Store.project, tr.id)) Store.commit('Remove audio track'); });
-        }
-        if (i === audio.length - 1 && audio.length < MAX_AUDIO_TRACKS) {
-          hbtn(ICON_ADD, 'Add audio track', () => { if (Ops.addAudioTrack(Store.project)) Store.commit('Add audio track'); });
-        }
-      }
       if (tr.kind === 'video') {
         const hide = document.createElement('button');
         hide.type = 'button'; hide.className = 'tl-hbtn'; hide.innerHTML = ICON_EYE;
@@ -2623,7 +2621,7 @@ const Timeline = (() => {
           if (s) { start = Store.snapTime(start + s.delta); snapLine = s.at; }
         }
         const r = Ops.resolveFree(Ops.onTrack(p, tr.id, clip.id), start, d, fps);
-        gest.target = { trackId: tr.id, start: r.ok ? r.start : Math.max(0, start), ok: r.ok };
+        gest.target = { trackId: tr.id, start: r.ok ? r.start : Math.max(0, start), ok: r.ok, phantom: tr.phantom };
         if (r.ok && r.start !== start) snapLine = null;
       }
       invalidate();
@@ -2633,6 +2631,7 @@ const Timeline = (() => {
       const t = g.target;
       if (!cancel && t && t.ok) {
         const before = JSON.stringify(Store.project.clips);
+        if (t.phantom && !Ops.addAudioTrack(Store.project)) { invalidate(); return; }   // new track for the drop
         Ops.move(Store.project, g.clipId, t);
         if (JSON.stringify(Store.project.clips) !== before) Store.commit('Move');
       }
@@ -2713,13 +2712,21 @@ const Timeline = (() => {
   async function importFiles(files) {
     const fps = Store.fps();
     const wasEmpty = Store.projectEnd() === 0;
+    const playhead = Engine.time;
     let first = null;
     for (const f of files) {
       let m;
       try { m = await Media.add(f); } catch (e) { Env.notice(e.message); continue; }
-      const trackId = m.kind === 'audio' ? 'A1' : 'V1';
-      const start = Store.trackEnd(trackId);
       const dur = m.kind === 'image' ? 5 : Math.max(1, Math.floor(m.duration * fps + 1e-6)) / fps;
+      // Video and images: end of V1 (§3.5). Audio: at the playhead, on the first audio track that is free
+      // there, a new track if none is (user decision).
+      let trackId = 'V1', start = Store.trackEnd('V1');
+      if (m.kind === 'audio') {
+        start = playhead;
+        const tr = Ops.audioTrackFor(Store.project, start, start + dur);
+        if (!tr) { Env.notice(`No free audio track at the playhead for ${m.name}.`); continue; }
+        trackId = tr.id;
+      }
       const clip = Store.makeClip({ type: m.kind, trackId, mediaId: m.id, start, inPoint: 0, outPoint: dur });
       Store.addClip(clip);
       if (first === null) first = clip.start;
@@ -2743,6 +2750,7 @@ const Timeline = (() => {
     empty = card.querySelector('.tl-empty');
     plus.addEventListener('click', () => { Engine.unlock(); input.value = ''; input.click(); });
     input.addEventListener('change', () => { const f = [...input.files]; if (f.length) importFiles(f); });
+    Store.setNormalize(Ops.pruneAudioTracks);     // empty audio tracks go away at each commit
     Store.on(invalidate);
     Media.on((kind, m) => { if (kind === 'remove') Thumbs.drop(m.id); invalidate(); });
     Engine.on(({ time }) => { if (!interacting) viewTime = time; invalidate(); });
@@ -3527,24 +3535,30 @@ const Tests = (() => {
     Store.reset(); Media.clear(); Engine.setTime(0);
     document.getElementById('notice').hidden = true;
     // ---- v0.3.0 ----
+    // Track layout with 2 audio tracks (they exist only when used).
+    const order4 = [{ id: 'V2', kind: 'video' }, { id: 'V1', kind: 'video' }, { id: 'A1', kind: 'audio' }, { id: 'A2', kind: 'audio' }];
     test('Timeline: track order is top layer first', () => {
+      Store.reset();
+      eq(Timeline.trackOrder().map(t => t.id).join(','), 'V2,V1', 'new project: video tracks only');
+      Timeline.ops.addAudioTrack(Store.project); Timeline.ops.addAudioTrack(Store.project);
       eq(Timeline.trackOrder().map(t => t.id).join(','), 'V2,V1,A1,A2');
+      Store.reset();
     });
     test('Timeline: track sizes, horizontal, room to spare', () => {
-      const s = Timeline.trackSizes(Timeline.trackOrder(), 400, true);
+      const s = Timeline.trackSizes(order4, 400, true);
       eq(s.map(t => t.size).join(','), '56,56,36,36');
       eq(s[1].pos, 2 + 56 + 2);
     });
     test('Timeline: track sizes shrink to fit (horizontal, 100 px)', () => {
-      const s = Timeline.trackSizes(Timeline.trackOrder(), 100, true);
+      const s = Timeline.trackSizes(order4, 100, true);
       const last = s[s.length - 1];
       near(last.pos + last.size + 2, 100, 1e-9, 'fills exactly');
       near(s[0].size / s[2].size, 56 / 36, 1e-9, 'ratio kept');
     });
     test('Timeline: track sizes, vertical: equal split, min 40, shrink when narrow', () => {
-      let s = Timeline.trackSizes(Timeline.trackOrder(), 210, false);
+      let s = Timeline.trackSizes(order4, 210, false);
       near(s[0].size, 50, 1e-9); near(s[3].size, 50, 1e-9);
-      s = Timeline.trackSizes(Timeline.trackOrder(), 120, false);
+      s = Timeline.trackSizes(order4, 120, false);
       near(s[3].pos + s[3].size + 2, 120, 1e-9, 'fits');
       near(s[0].size, s[3].size, 1e-9, 'equal');
     });
@@ -3584,6 +3598,8 @@ const Tests = (() => {
     function mk(spec) {
       Store.reset(); Media.clear();
       const p = Store.project;
+      const nA = Math.max(0, ...spec.map(x => /^A(\d)$/.test(x[1]) ? +x[1][1] : 0));
+      for (let i = 0; i < nA; i++) Timeline.ops.addAudioTrack(p);     // audio tracks exist only when used
       for (const [id, trackId, start, len, type = 'image', inPoint = 0] of spec) {
         const c = Store.makeClip({ type, trackId, start, inPoint, outPoint: inPoint + len });
         c.id = id; p.clips.push(c);
@@ -3734,15 +3750,31 @@ const Tests = (() => {
       const id2 = O.detachAudio(p2, 'v');
       eq(p2.clips.find(c => c.id === id2).trackId, 'A1', 'first free track');
     });
-    test('Audio: add and remove tracks (max 4, renumber)', () => {
+    test('Audio: tracks exist only when used (made on demand, max 4, pruned and renumbered)', () => {
       const p = mk([]);
-      ok(O.addAudioTrack(p) && O.addAudioTrack(p), 'A3, A4'); eq(O.addAudioTrack(p), null, 'max 4');
-      p.clips.push(Object.assign(Store.makeClip({ type: 'audio', trackId: 'A4', start: 0, outPoint: 1 }), { id: 'x' }));
-      eq(O.removeAudioTrack(p, 'A2'), false, 'first two stay');
-      eq(O.removeAudioTrack(p, 'A4'), false, 'not empty');
-      ok(O.removeAudioTrack(p, 'A3'), 'empty extra track');
-      eq(p.tracks.map(t => t.id).join(','), 'V1,V2,A1,A2,A3', 'renumbered');
-      eq(p.clips[0].trackId, 'A3', 'its clips follow');
+      eq(p.tracks.map(t => t.id).join(','), 'V1,V2', 'no audio tracks in a new project');
+      eq(O.audioTrackFor(p, 0, 2).id, 'A1', 'made on demand');
+      p.clips.push(Object.assign(Store.makeClip({ type: 'audio', trackId: 'A1', start: 0, outPoint: 2 }), { id: 'x' }));
+      eq(O.audioTrackFor(p, 1, 3).id, 'A2', 'busy: next track');
+      eq(O.audioTrackFor(p, 2, 3).id, 'A1', 'free after the clip');
+      eq(p.tracks.filter(t => t.kind === 'audio').length, 2, 'an existing free track first: no new one');
+      for (const id of ['A2', 'A3', 'A4']) {
+        eq(O.audioTrackFor(p, 0, 1).id, id);
+        p.clips.push(Object.assign(Store.makeClip({ type: 'audio', trackId: id, start: 0, outPoint: 1 }), { id: 'z' + id }));
+      }
+      eq(O.audioTrackFor(p, 0, 1), null, 'all 4 busy: none');
+    });
+    test('Audio: commit removes empty audio tracks and renumbers', () => {
+      const p = mk([['a', 'A1', 0, 1, 'audio'], ['b', 'A3', 0, 1, 'audio']]);
+      Store.track('A3').mute = true;
+      Store.commit('setup');
+      eq(Store.project.tracks.map(t => t.id).join(','), 'V1,V2,A1,A2', 'empty A2 removed');
+      eq(Store.project.clips.find(c => c.id === 'b').trackId, 'A2', 'A3 became A2');
+      ok(Store.track('A2').mute, 'its settings follow');
+      O.remove(Store.project, 'a'); Store.commit('Delete');
+      eq(Store.project.tracks.map(t => t.id).join(','), 'V1,V2,A1');
+      Store.undo();
+      eq(Store.project.tracks.map(t => t.id).join(','), 'V1,V2,A1,A2', 'undo restores the tracks');
     });
     test('Audio: gain = volume (keyed) x fades; mutes', () => {
       const p = mk([['a', 'A1', 10, 4, 'audio']]);
@@ -3758,6 +3790,28 @@ const Tests = (() => {
       const v = Store.makeClip({ type: 'video', trackId: 'V1', start: 0, outPoint: 2 });
       v.audioDetached = true; eq(Engine.gainAt(v, 1), 0, 'detached video is silent');
       ok(!Drawer.visiblePanels('video', true).includes('audio') && Drawer.visiblePanels('video').includes('audio'), 'Audio panel hides for detached video');
+    });
+    await testAsync('Import: audio goes to the playhead, on a free audio track', async () => {
+      Store.reset(); Media.clear(); Engine.setTime(0);
+      const buf = new AudioBuffer({ length: 48000, numberOfChannels: 1, sampleRate: 48000 });
+      // A 1 s WAV file.
+      const wav = (() => {
+        const n = buf.length, b = new DataView(new ArrayBuffer(44 + n * 2)), w = (o, str) => [...str].forEach((ch, i) => b.setUint8(o + i, ch.charCodeAt(0)));
+        w(0, 'RIFF'); b.setUint32(4, 36 + n * 2, true); w(8, 'WAVEfmt '); b.setUint32(16, 16, true); b.setUint16(20, 1, true); b.setUint16(22, 1, true);
+        b.setUint32(24, 48000, true); b.setUint32(28, 96000, true); b.setUint16(32, 2, true); b.setUint16(34, 16, true); w(36, 'data'); b.setUint32(40, n * 2, true);
+        for (let i = 0; i < n; i++) b.setInt16(44 + i * 2, Math.round(8000 * Math.sin(i / 10)), true);
+        return () => new File([b.buffer], 'a.wav', { type: 'audio/wav' });
+      })();
+      await Timeline.importFiles([await pngFile('i.png', 8, 8, '#fff'), await pngFile('j.png', 8, 8, '#fff')]);
+      Engine.setTime(2);
+      await Timeline.importFiles([wav(), wav()]);
+      const a = Store.project.clips.filter(c => c.type === 'audio');
+      eq(a.map(c => `${c.trackId}@${c.start}`).join(' '), 'A1@2 A2@2', 'both at the playhead, second on a new track');
+      Engine.setTime(5);
+      await Timeline.importFiles([wav()]);
+      eq(Store.project.clips.filter(c => c.type === 'audio').pop().trackId, 'A1', 'A1 is free at 5 s');
+      eq(Store.project.tracks.map(t => t.id).join(','), 'V1,V2,A1,A2');
+      Store.reset(); Media.clear(); Engine.setTime(0);
     });
     await testAsync('Keys: the compositor uses keyed values', async () => {
       Store.reset(); Media.clear(); Engine.setTime(0);

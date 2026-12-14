@@ -151,8 +151,8 @@ if (+version.split('.')[1] >= 3) {
     await p.waitForTimeout(300);
     const box = await p.locator('#timeline .card').boundingBox();
     const horiz = w > h;
-    // Drag on an empty track (A2): a mouse drag on a clip moves the clip (v0.4.0+).
-    const a2 = await p.evaluate(() => Timeline.tracks.find(t => t.id === 'A2'));
+    // Drag on an empty track (V2): a mouse drag on a clip moves the clip (v0.4.0+).
+    const a2 = await p.evaluate(() => Timeline.tracks.find(t => t.id === 'V2'));
     const cx = horiz ? box.x + box.width / 2 : box.x + a2.pos + a2.size / 2;
     const cy = horiz ? box.y + a2.pos + a2.size / 2 : box.y + box.height / 2;
     const pxps = await p.evaluate(() => Timeline.pxPerSec);
@@ -265,7 +265,7 @@ if (+version.split('.')[1] >= 4) {
     // 1. Tap selects; tap on empty space clears.
     await tap(ctr(await rect(B)));
     if (await sel() !== B) fail(`${tag}: tap did not select B`);
-    const a2 = await lane('A2');
+    const a2 = await lane('V2');
     await tap(ctr(a2));
     if (await sel() !== null) fail(`${tag}: tap on empty did not clear`);
     // 2. Trim the end of B by +1 s (ripples C), then undo.
@@ -615,19 +615,42 @@ if (+version.split('.')[1] >= 7) {
     if (await p.locator('[data-param="fadeIn"] .sl-keys').isVisible()) fail(`${tag}: fades must not have keyframe buttons`);
     await p.click('[data-panel="audio"] .dp-btn:text-is("Mute")');
     if (await p.evaluate(() => Store.selectedClip().mute) !== true) fail(`${tag}: clip mute`);
-    // Audio tracks: + adds A3 (up to 4), x removes an empty extra track.
-    await p.click('[aria-label="Add audio track"]'); await p.click('[aria-label="Add audio track"]');
-    await p.waitForTimeout(100);     // headers are redrawn on the next frame
-    const tr = await p.evaluate(() => Store.project.tracks.map(t => t.id).join(','));
-    if (tr !== 'V1,V2,A1,A2,A3,A4') fail(`${tag}: add tracks ${tr}`);
-    if (await p.locator('[aria-label="Add audio track"]').count()) fail(`${tag}: + shown at the maximum`);
-    await p.click('[aria-label="Remove A3"]');
-    await p.waitForTimeout(100);
+    // Audio tracks exist only when used: a new audio file at the playhead goes to a new track (A1, A2 busy).
+    await p.evaluate(async () => {
+      const ac = new AudioContext(), o = ac.createOscillator(), d = ac.createMediaStreamDestination(); o.connect(d); o.start();
+      const r = new MediaRecorder(d.stream, { mimeType: 'audio/webm;codecs=opus' }), parts = []; r.ondataavailable = e => parts.push(e.data);
+      r.start(250); await new Promise(x => setTimeout(x, 1500)); r.stop(); await new Promise(x => r.onstop = x); o.stop(); ac.close();
+      Engine.setTime(1);
+      await Timeline.importFiles([new File(parts, 'voice.webm', { type: 'audio/webm' })]);
+    });
+    const tr = await p.evaluate(() => { const c = Store.project.clips[Store.project.clips.length - 1]; return `${c.trackId}@${c.start} ` + Store.project.tracks.map(t => t.id).join(','); });
+    if (tr !== 'A3@1 V1,V2,A1,A2,A3') fail(`${tag}: audio import at the playhead ${tr}`);
+    await p.click('[data-action="undo"]');
     const tr2 = await p.evaluate(() => Store.project.tracks.map(t => t.id).join(','));
-    if (tr2 !== 'V1,V2,A1,A2,A3') fail(`${tag}: remove track ${tr2}`);
+    if (tr2 !== 'V1,V2,A1,A2') fail(`${tag}: undo import removes the track ${tr2}`);
+    // Drag the A1 clip onto the "New" lane that shows during an audio move: A1 empties and is removed,
+    // so the clips swap tracks (A1: detached tone, A2: music).
+    await p.waitForTimeout(100);
+    const music = await p.evaluate(() => Store.project.clips.find(c => c.trackId === 'A1').id);
+    const mr = await p.evaluate(id => Timeline.clientRect(id), music);
+    const x0 = mr.x + Math.min(mr.w / 2, 60), y0 = mr.y + Math.min(mr.h / 2, 60);
+    await p.mouse.move(x0, y0); await p.mouse.down();
+    await p.mouse.move(x0 + 3, y0 + 3); await p.mouse.move(x0 + 6, y0 + 6);
+    await p.waitForTimeout(100);
+    const nl = await p.evaluate(() => { const t = Timeline.tracks.find(x => x.phantom); return t && { id: t.id, r: Timeline.laneRect(t.id) }; });
+    if (!nl || nl.id !== 'A3') fail(`${tag}: new-track lane during an audio move ${JSON.stringify(nl)}`);
+    if (nl) {
+      const horiz = w > h;
+      const tx = horiz ? x0 + 6 : nl.r.x + nl.r.w / 2, ty = horiz ? nl.r.y + nl.r.h / 2 : y0 + 6;
+      for (let i = 1; i <= 8; i++) await p.mouse.move(x0 + 6 + (tx - x0 - 6) * i / 8, y0 + 6 + (ty - y0 - 6) * i / 8);
+    }
+    await p.mouse.up();
+    await p.waitForTimeout(100);
+    const sw = await p.evaluate(m => `${Store.project.clips.find(c => c.id === m).trackId} ` + Store.project.tracks.map(t => t.id).join(',') + ' ' + Timeline.tracks.some(t => t.phantom), music);
+    if (sw !== 'A2 V1,V2,A1,A2 false') fail(`${tag}: drop on the new lane ${sw}`);
     if (shots) await p.screenshot({ path: `${shots}/v${version}-audio-${w}x${h}.png` });
     if (errors.length) fail(`${tag} errors: ` + errors.join(' | '));
-    console.log(`${tag}: mix rms ${mixed.toFixed(3)}, one tone ${r.rms.toFixed(3)}, drift ${r.drift.toFixed(3)} s, fades ${f}`);
+    console.log(`${tag}: mix rms ${mixed.toFixed(3)}, one tone ${r.rms.toFixed(3)}, drift ${r.drift.toFixed(3)} s, fades ${f}, tracks ${sw}`);
     await ctx.close();
   }
 }

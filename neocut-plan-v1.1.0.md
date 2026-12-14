@@ -2,7 +2,7 @@
 
 Changes from v1.0.0: in-app AAC-LC encoder as a fallback (§8.7), pitch toggle with in-app time stretch (§10), autosave to IndexedDB (§11.4), new phases (§15). No on-preview handles. No proxies. All open questions are closed.
 
-Amendments during the build (user decisions): minimum panel sizes (§2.2), `Preview` module (§1.1), + button moved to phase v0.2.0 (§15), tracks shrink to fit the timeline (§3.2), memory limits for images, thumbnails and waveforms (§7.1), streamed waveforms for large files in phase v0.9.0 (§15), clip mute field and audio track buttons (§1.2, §3.2), detach audio placement (§4.2).
+Amendments during the build (user decisions): minimum panel sizes (§2.2), `Preview` module (§1.1), + button moved to phase v0.2.0 (§15), tracks shrink to fit the timeline (§3.2), memory limits for images, thumbnails and waveforms (§7.1), streamed waveforms for large files in phase v0.9.0 (§15), clip mute field (§1.2), audio tracks only when used and audio import at the playhead (§1.1, §3.2, §3.5), detach audio placement (§4.2).
 
 Language: ASD-STE100 Simplified Technical English.
 Audience: an LLM coding agent (Claude Code) that builds the app phase by phase.
@@ -24,7 +24,7 @@ neocut is a minimal, timeline-based video editor. It is one HTML file. It has no
 | Libraries | None in the app. Dev tools (minifier) are permitted in the build script only |
 | Browsers | Chromium only: Chrome, Edge, Opera. Show an error screen on other browsers |
 | Video tracks | 2 (V1, V2). Use constant `MAX_VIDEO_TRACKS = 2`. Test 3 in phase 12 |
-| Audio tracks | Audio-only tracks above the video tracks' audio. Start with 2. Max 4 (`MAX_AUDIO_TRACKS`) |
+| Audio tracks | Audio-only tracks. They exist only while they hold clips (user decision): a new project has none, a track is made when audio needs one, an empty track is removed. Max 4 (`MAX_AUDIO_TRACKS`) |
 | Export | Always MP4, H.264 video, AAC audio |
 | Project file | `.neocut`. Embeds all media (and derived media such as reversed copies) |
 | Preview box | Always 16:9. Projects of other ratios show bars |
@@ -87,9 +87,8 @@ project = {
               sampleRate: 48000, background: '#000000' },
   tracks: [
     { id: 'V1', kind: 'video', magnetic: true,  mute: false, hidden: false },
-    { id: 'V2', kind: 'video', magnetic: false, mute: false, hidden: false },
-    { id: 'A1', kind: 'audio', magnetic: false, mute: false },
-    { id: 'A2', kind: 'audio', magnetic: false, mute: false }
+    { id: 'V2', kind: 'video', magnetic: false, mute: false, hidden: false }
+    // audio tracks { id: 'A1'…'A4', kind: 'audio', magnetic: false, mute: false } are added when used
   ],
   clips: [ Clip ],
   transitions: [ Transition ],
@@ -191,7 +190,8 @@ Top layer first. Horizontal (top to bottom) and vertical (left to right) use the
 `V2, V1, A1, A2 …`
 
 - A narrow track header strip shows track names, mute, and hide toggles.
-- Audio tracks: the last audio track header has a + button (add a track, up to `MAX_AUDIO_TRACKS`). An empty track after A2 has an × button (remove it; later tracks are renumbered).
+- Audio tracks exist only while they hold clips. Before each undo step is saved, empty audio tracks are removed and the rest are renumbered (A1, A2 …, in order). There are no add/remove track buttons.
+- While an audio clip is moved, an empty lane labelled "New" shows after the last audio track (if there are fewer than 4). A drop there makes a new track.
 - The clip size on the cross axis: video tracks 56 px, audio tracks 36 px (horizontal mode). In vertical mode, split the panel width between the tracks. Minimum 40 px for each track.
 - If the tracks do not fit on the cross axis (for example a phone in landscape, where the timeline can be 120 px), scale all track sizes down by the same factor so that all tracks fit (user decision). There is no scroll on the cross axis.
 
@@ -215,7 +215,7 @@ Top layer first. Horizontal (top to bottom) and vertical (left to right) use the
 - Show the + button directly after the last clip on V1 (at time 0 if V1 is empty).
 - Tap opens a file picker: `accept="video/*,image/*,audio/*"`, `multiple`.
 - Video and image files go to the end of V1, in selection order.
-- Audio-only files go to the end of A1 (the end of the last clip on A1, or time 0).
+- Audio-only files go to the playhead, on the first audio track that is free for the whole clip, or on a new audio track if none is (user decision). If all 4 are busy there, show a notice and skip the file.
 - After import, scroll so the new clip start is at the playhead.
 
 ### 3.6 Track rules
@@ -282,7 +282,7 @@ Top layer first. Horizontal (top to bottom) and vertical (left to right) use the
 | Color | Exposure, brightness, contrast, saturation, temperature, tint, hue, reset | video, image |
 | Audio | Volume, pan, fade in, fade out, mute | video (unless detached), audio |
 
-Detach audio: a new audio clip (same media, times, speed, volume/pan keys) goes on the first audio track that is free for the whole clip range, or on a new audio track if none is free. The video clip stays and is silent. If 4 audio tracks are full, show a notice.
+Detach audio: a new audio clip (same media, times, speed, volume/pan keys) goes on the first audio track that is free for the whole clip range, or on a new audio track if none is free (the same rule as audio import). The video clip stays and is silent. If 4 audio tracks are full, show a notice.
 | Transition | Type, duration, delete | selected transition, or the cut at the playhead |
 | Project | Resolution, frame rate, background color, project name | always |
 | File | Save project, open project, export, new project | always |
