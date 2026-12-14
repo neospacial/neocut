@@ -49,6 +49,20 @@ function stripModule(text, name) {
   return out;
 }
 
+// GLSL in template literals (`#version 300 es ...`): drop comments and blank lines, collapse spaces.
+// Preprocessor lines (#version, #define) keep their own line.
+function minifyGlsl(js) {
+  return js.replace(/`(#version 300 es[^`]*)`/g, (_, src) => {
+    if (src.includes('${')) return '`' + src + '`';
+    const lines = src.replace(/\/\*[\s\S]*?\*\//g, '').split('\n')
+      .map(l => l.replace(/\/\/.*$/, '').replace(/\s+/g, ' ').trim()).filter(Boolean);
+    let out = '';
+    for (const l of lines) out += l.startsWith('#') ? (out && !out.endsWith('\n') ? '\n' : '') + l + '\n' : l + ' ';
+    out = out.replace(/ ?([{}();,=+\-*\/<>?:&|!]) ?/g, '$1');
+    return '`' + out.trim() + '`';
+  });
+}
+
 function minifyHtml(html) {
   // Minify each <style> and <script> block, then collapse whitespace in the markup.
   const blocks = [];
@@ -56,7 +70,7 @@ function minifyHtml(html) {
   html = html.replace(/<style>([\s\S]*?)<\/style>/g, (_, css) =>
     keep('<style>' + transformSync(css, { loader: 'css', minify: true }).code.trim() + '</style>'));
   html = html.replace(/<script>([\s\S]*?)<\/script>/g, (_, js) =>
-    keep('<script>' + transformSync(js, { loader: 'js', minify: true, target: 'chrome110', legalComments: 'none' }).code.trim().replace(/<\/script/gi, '<\\/script') + '</script>'));
+    keep('<script>' + transformSync(minifyGlsl(js), { loader: 'js', minify: true, target: 'chrome110', legalComments: 'none' }).code.trim().replace(/<\/script/gi, '<\\/script') + '</script>'));
   html = html
     .replace(/<!--[\s\S]*?-->/g, '')
     .replace(/>\s+</g, '><')
