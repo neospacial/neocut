@@ -110,7 +110,7 @@ if (atLeast(2)) {
     const { p, ctx, errors } = await page(full, { width: w, height: h });
     const b64 = await makeWebm(p);
     const chooser = p.waitForEvent('filechooser');
-    await p.click('#tl-plus'); await p.click('#tl-menu [data-add="media"]');
+    await p.click('#tl-here'); await p.click('#tl-menu [data-add="media"]');
     await (await chooser).setFiles({ name: 'test.webm', mimeType: 'video/webm', buffer: Buffer.from(b64, 'base64') });
     await p.waitForFunction(() => Store.project.clips.length === 1, null, { timeout: 15000 });
     const clip = await p.evaluate(() => { const c = Store.project.clips[0]; const m = Media.get(c.mediaId); return { ...c, dur: m.duration, mw: m.width }; });
@@ -154,7 +154,7 @@ if (atLeast(3)) {
     const { p, ctx, errors } = await page(full, { width: w, height: h });
     const b64 = await makeWebm(p, 4);
     const chooser = p.waitForEvent('filechooser');
-    await p.click('#tl-plus'); await p.click('#tl-menu [data-add="media"]');
+    await p.click('#tl-here'); await p.click('#tl-menu [data-add="media"]');
     await (await chooser).setFiles({ name: 'test.webm', mimeType: 'video/webm', buffer: Buffer.from(b64, 'base64') });
     await p.waitForFunction(() => Store.project.clips.length === 1, null, { timeout: 15000 });
     await p.waitForTimeout(300);
@@ -320,19 +320,28 @@ if (atLeast(4)) {
     await drag(b6, to6, { lift: true });
     o = await order();
     if (o !== `${B}@0 ${A}@5`) fail(`${tag}: invalid drop not cancelled ${o}`);
-    // 7. Split B at 2 s with the Clip panel; duplicate; delete; ripple delete.
+    // 7. Split B at 2 s with the clip menu (right click, or a tap on the selected clip); duplicate; delete.
+    async function clipMenu(id, item) {
+      const r = await rect(id), [x, y] = ctr(r);
+      if (input === 'mouse') { await p.mouse.click(x, y, { button: 'right' }); await p.waitForTimeout(80); }
+      else { if (await sel() !== id) await tap([x, y]); await tap([x, y]); }
+      const open = await p.evaluate(() => Timeline.clipMenuFor);
+      if (open !== id) { fail(`${tag}: clip menu for ${id}: ${open}`); return; }
+      await p.click(`#clip-menu [data-cm="${item}"]`);
+      if (await p.evaluate(() => !document.getElementById('clip-menu').hidden)) fail(`${tag}: clip menu stays open after ${item}`);
+    }
     const rb7 = await rect(B);
     const s7 = await sel();
     await tap(ctr(rb7));
     if (await sel() !== B) fail(`${tag}: tap B before split: rect ${JSON.stringify(rb7)} sel before ${s7} after ${await sel()} ` + JSON.stringify(await p.evaluate(() => [Timeline.viewTime, Timeline.tracks])));
     await p.evaluate(() => Engine.setTime(2));
-    await p.click('[data-act="split"]');
+    await clipMenu(B, 'split');
     let n = await p.evaluate(() => Store.project.clips.length);
     if (n !== 4) fail(`${tag}: split (${n} clips) ` + JSON.stringify(await p.evaluate(() => ({ t: Engine.time, sel: Store.project.selection, clips: Store.project.clips.map(c => [c.id, c.trackId, c.start, c.inPoint, c.outPoint]) }))));
-    await p.click('[data-act="duplicate"]');
+    await clipMenu(await sel(), 'duplicate');
     n = await p.evaluate(() => Store.project.clips.length);
     if (n !== 5) fail(`${tag}: duplicate (${n} clips)`);
-    await p.click('[data-act="remove"]');
+    await clipMenu(await sel(), 'delete');
     n = await p.evaluate(() => [Store.project.clips.length, Store.projectEnd()]);
     if (n[0] !== 4 || n[1] !== 10) fail(`${tag}: delete ${n}`);
     // 8. Undo all the way, then redo once.
@@ -601,8 +610,8 @@ if (atLeast(7)) {
     if (r.rms > 0.002) fail(`${tag}: muted tracks not silent ${r.rms}`);
     await p.click('[data-action="undo"]'); await p.click('[data-action="undo"]');
     // Detach audio from the video (A1 is busy: goes to A2), then the video itself is silent.
-    await p.evaluate(() => Store.select(Store.project.clips[0].id));
-    await p.click('.dp-btn[data-act="detachAudio"]');
+    await p.evaluate(() => { const c = Store.project.clips[0], r = Timeline.clientRect(c.id); Store.select(c.id); Timeline.openClipMenu(c, r.x + 10, r.y + 10); });
+    await p.click('#clip-menu [data-cm="detach"]');
     const det = await p.evaluate(() => { const c = Store.selectedClip(); return `${c.type}@${c.trackId} video detached ${Store.project.clips[0].audioDetached} panel ${!document.querySelector('[data-panel="audio"]').hidden}`; });
     if (det !== 'audio@A2 video detached true panel true') fail(`${tag}: detach ${det}`);
     if (await p.evaluate(() => Engine.gainAt(Store.project.clips[0], 1)) !== 0) fail(`${tag}: detached video not silent`);
@@ -618,8 +627,9 @@ if (atLeast(7)) {
       await p.locator(`[data-param="${param}"]`).scrollIntoViewIfNeeded();
       await p.click(`[data-param="${param}"] .sl-val`); await p.fill('.sl-edit', v); await p.keyboard.press('Enter');
     }
-    const f = await p.evaluate(() => { const c = Store.selectedClip(); return [c.fadeIn, c.fadeOut, c.params.volume, Engine.gainAt(c, 0.5)].join(','); });
-    const want = await p.evaluate(() => { const c = Store.selectedClip(); return [1, +(Store.clipEnd(c) - c.start - 1).toFixed(2), 50, 0.25].join(','); });
+    // Values within 0.01 (the field shows 2 decimals; the fade out is then limited to the frame-snapped length).
+    const f = await p.evaluate(() => { const c = Store.selectedClip(); return [c.fadeIn, c.fadeOut, c.params.volume, Engine.gainAt(c, 0.5)].map(x => +x.toFixed(2)).join(','); });
+    const want = await p.evaluate(() => { const c = Store.selectedClip(); return [1, Store.clipEnd(c) - c.start - 1, 50, 0.25].map(x => +x.toFixed(2)).join(','); });
     if (f !== want) fail(`${tag}: fades ${f} (fade out limited to the clip length minus the fade in)`);
     if (await p.locator('[data-param="fadeIn"] .sl-keys').isVisible()) fail(`${tag}: fades must not have keyframe buttons`);
     await p.click('[data-panel="audio"] .dp-btn:text-is("Mute")');
@@ -682,8 +692,9 @@ if (atLeast(8)) {
     const near = (a, b, tol = 6) => a.every((v, i) => Math.abs(v - b[i]) <= tol);
     const text = () => p.evaluate(() => { const c = Store.selectedClip(); return c && c.text && { ...c.text, type: c.type, track: c.trackId }; });
     // T button: a text clip on V2 at the playhead, selected, Text panel open.
-    // Add menu: the + at the end and the + above the track headers open it; Escape and a tap outside close it.
-    await p.click('#tl-plus');
+    // Add menu: the + above the track headers opens it (the only +, v1.1); Escape and a tap outside close it.
+    if (await p.locator('#tl-plus').count()) fail(`${tag}: the + at the end of V1 is still there`);
+    await p.click('#tl-here');
     if (await p.isHidden('#tl-menu')) fail(`${tag}: + does not open the menu`);
     await p.keyboard.press('Escape');
     if (!(await p.isHidden('#tl-menu'))) fail(`${tag}: Escape does not close the menu`);
@@ -697,15 +708,15 @@ if (atLeast(8)) {
     await p.click('#tl-here'); await p.click('#tl-menu [data-add="text"]');
     let t = await text();
     if (!t || t.type !== 'text' || t.track !== 'V2' || t.font !== 'Montserrat') fail(`${tag}: add text ${JSON.stringify(t)}`);
-    // + at the end, Text: a text clip at the end of V1.
-    await p.click('#tl-plus'); await p.click('#tl-menu [data-add="text"]');
-    const t2 = await p.evaluate(() => { const c = Store.selectedClip(); return { track: c.trackId, start: c.start, n: Store.project.clips.length }; });
-    if (t2.track !== 'V1' || t2.start !== 0 || t2.n !== 2) fail(`${tag}: text at the end ${JSON.stringify(t2)}`);
-    await p.evaluate(() => { Store.undo(); Store.select(Store.project.clips[0].id); });
-    if (await p.getAttribute('[data-panel="text"]', 'data-open') === null) fail(`${tag}: Text panel not open`);
+    await p.evaluate(() => Store.select(Store.project.clips[0].id));
+    // Panels start closed for a newly selected clip; Project, File and App hide while a clip is selected.
+    if (await p.getAttribute('[data-panel="text"]', 'data-open') !== null) fail(`${tag}: Text panel open for a new selection`);
+    for (const id of ['project', 'file', 'app']) if (!(await p.isHidden(`[data-panel="${id}"]`))) fail(`${tag}: ${id} shown with a clip selected`);
+    await p.click('#dp-head-text');
+    if (await p.getAttribute('[data-panel="text"]', 'data-open') === null) fail(`${tag}: Text panel does not open`);
     // Typing is one undo step.
     await p.locator('.dp-textarea').fill('Hi there');
-    await p.locator('.dp-info').click();
+    await p.evaluate(() => document.activeElement.blur());
     t = await text();
     if (t.content !== 'Hi there') fail(`${tag}: text content ${t.content}`);
     await p.evaluate(() => Store.undo());
@@ -717,7 +728,7 @@ if (atLeast(8)) {
     if (t.font !== 'Oswald' || !t.shadow) fail(`${tag}: font/shadow ${JSON.stringify(t)}`);
     // Background box only (a space): the preview shows the box color at 60 %.
     await p.locator('.dp-textarea').fill(' ');
-    await p.locator('.dp-info').click();
+    await p.evaluate(() => document.activeElement.blur());
     await p.locator('[data-panel="text"] .dp-btn', { hasText: 'Background box' }).click();
     await p.fill('input[aria-label="Box color"]', '#ff0000');
     await p.evaluate(() => Engine.setTime(1));
@@ -755,6 +766,8 @@ if (atLeast(8)) {
     await p.locator('[data-panel="transition"] .dp-btn', { hasText: 'Add at end' }).click();
     const tr = await p.evaluate(() => ({ list: Store.project.transitions, sel: Store.project.selection }));
     if (tr.list.length !== 1 || tr.list[0].duration !== 0.5 || tr.sel.kind !== 'transition') fail(`${tag}: add transition ${JSON.stringify(tr)}`);
+    if (await p.getAttribute('[data-panel="transition"]', 'data-open') !== null) fail(`${tag}: Transition panel open for a new selection`);
+    await p.click('#dp-head-transition');
     await p.selectOption('[aria-label="Transition type"]', 'wipeR');
     await p.click('[data-panel="transition"] .sl-val');
     await p.keyboard.type('1'); await p.keyboard.press('Enter');
@@ -785,6 +798,7 @@ if (atLeast(8)) {
     await p.waitForTimeout(100);
     const sel = await p.evaluate(() => Store.project.selection);
     if (!sel || sel.kind !== 'transition') fail(`${tag}: bow-tie tap ${JSON.stringify(sel)}`);
+    if (await p.getAttribute('[data-panel="transition"]', 'data-open') === null) await p.click('#dp-head-transition');
     await p.locator('.dp-btn', { hasText: 'Delete transition' }).click();
     if (await p.evaluate(() => Store.project.transitions.length) !== 0) fail(`${tag}: delete transition`);
     await p.click('[data-action="undo"]');
@@ -963,6 +977,7 @@ if (atLeast(9)) {
     await p.evaluate(async () => {
       const f = await __gen({ secs: 2 });
       await Timeline.importFiles([f]); await Media.whenPeaksDone();
+      Store.select(null);
     });
     const tag = `export dialog ${w}x${h}`;
     const head = p.locator('#drawer .dp-head', { hasText: 'File' });
@@ -979,7 +994,8 @@ if (atLeast(9)) {
     if (d.suggestedFilename() !== 'untitled.mp4' || bytes.toString('latin1', 4, 8) !== 'ftyp' || !/Done in/.test(done)) fail(`${tag}: ${d.suggestedFilename()} ${bytes.length} ${done}`);
     await p.locator('#job [data-job="close"]').click();
     // Cancel: a longer project at 1080p, cancelled after it starts.
-    await p.evaluate(async () => { const c = Store.project.clips[0]; for (let i = 0; i < 4; i++) { Store.select(c.id); Timeline.actions.duplicate(); } });
+    await p.evaluate(async () => { const c = Store.project.clips[0]; for (let i = 0; i < 4; i++) { Store.select(c.id); Timeline.actions.duplicate(); } Store.select(null); });
+    if (await head.getAttribute('aria-expanded') !== 'true') await head.click();
     await p.locator('[data-act="export"]').click();
     await p.locator('#job [data-job="export"]').click();
     await p.waitForFunction(() => /frame \d+/.test(document.querySelector('#job .job-what').textContent));
@@ -1068,7 +1084,8 @@ if (atLeast(11)) {
       await Timeline.importFiles([await __gen({ secs: 3 })]); await Media.whenPeaksDone();
       Store.project.selection = { kind: 'clip', id: Store.project.clips[0].id }; Store.commit('sel');
     });
-    const btn = p.locator('[data-panel="clip"] [data-act="reverse"]');
+    await p.evaluate(() => Drawer.setOpen('speed', true));
+    const btn = p.locator('[data-panel="speed"] [data-act="reverse"]');
     await btn.scrollIntoViewIfNeeded(); await btn.click();
     await p.waitForSelector('#job:not([hidden]) .job-bar', { timeout: 5000 });
     await p.waitForFunction(() => document.getElementById('job').hidden, null, { timeout: 30000 });
@@ -1077,7 +1094,7 @@ if (atLeast(11)) {
     await btn.click(); await p.waitForTimeout(100);
     const b = await p.evaluate(() => [Store.project.clips[0].reversed, Media.all().length, document.getElementById('job').hidden]);
     const ur = await p.evaluate(() => { document.querySelector('[aria-label="Undo"]').click(); const x = Store.project.clips[0].reversed; document.querySelector('[aria-label="Redo"]').click(); return [x, Store.project.clips[0].reversed]; });
-    await p.locator('[data-panel="clip"] .sl[data-param="speed"] .sl-val').click();
+    await p.locator('[data-panel="speed"] .sl[data-param="speed"] .sl-val').click();
     await p.keyboard.press('Control+A'); await p.keyboard.type('2'); await p.keyboard.press('Enter');
     const sp = await p.evaluate(() => { const c = Store.project.clips[0]; return [c.speed, +(Store.clipEnd(c) - c.start).toFixed(4), !document.querySelector('[data-act="keepPitch"]').closest('.dp-seg').hidden]; });
     await p.locator('[data-act="keepPitch"]').click();
@@ -1132,7 +1149,7 @@ if (atLeast(12)) {
   });
   const s1 = await state(p);
   // Save through the File panel (download).
-  await p.evaluate(() => Drawer.setOpen('file', true)); await p.waitForTimeout(400);
+  await p.evaluate(() => { Store.select(null); Drawer.setOpen('file', true); }); await p.waitForTimeout(400);
   await p.locator('[data-panel="file"] [data-act="saveProject"]').scrollIntoViewIfNeeded();
   await p.locator('[data-panel="file"] [data-act="saveProject"]').click();
   const [dl] = await Promise.all([p.waitForEvent('download'), p.locator('#job [data-job="save"]').click()]);
@@ -1189,6 +1206,116 @@ if (atLeast(12)) {
     const r2 = await p2.evaluate(() => [Autosave.status, document.getElementById('notice').textContent]);
     if (r2[0] !== 'unavailable' || !/Autosave is not available/.test(r2[1])) fail('no IndexedDB: ' + r2); else console.log('no IndexedDB: notice ok');
     await c2.close();
+  }
+}
+
+// Grid generator (v1.3): drag the tile onto V1/V2 (mouse and touch), tap to add at the playhead, the
+// Grid panel, the preview, playback of a changing set, and export.
+if (+version.split('.')[0] > 1 || (+version.split('.')[0] === 1 && +version.split('.')[1] >= 3)) {
+  for (const [w, h, input] of [[1280, 720, 'mouse'], [390, 844, 'touch']]) {
+    const tag = `grid ${w}x${h} ${input}`;
+    const ctx = await browser.newContext({ viewport: { width: w, height: h }, hasTouch: input === 'touch' });
+    const p = await ctx.newPage();
+    const errors = []; p.on('pageerror', e => errors.push(e.message));
+    await p.goto(full); await p.waitForTimeout(300);
+    const cdp = await ctx.newCDPSession(p);
+    const tp = (type, x, y) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: type === 'touchEnd' ? [] : [{ x, y }] });
+    await p.evaluate(() => { Store.reset(); Object.assign(Store.project.settings, { width: 640, height: 360, background: '#ffffff' }); Store.commit('x');
+      for (let i = 0; i < 2; i++) Store.project.clips.push(Store.makeClip({ type: 'text', trackId: 'V1', start: i * 5, outPoint: 5 }));
+      Store.commit('two'); Store.select(null); Engine.setTime(1); Drawer.setOpen('generators', true); });
+    await p.waitForTimeout(400);
+    const tile = p.locator('.gen-tile[data-gen="grid"]');
+    await tile.scrollIntoViewIfNeeded();
+    const tb = await tile.boundingBox(), t0 = [tb.x + tb.width / 2, tb.y + tb.height / 2];
+    async function dragTo([x1, y1]) {
+      const [x0, y0] = t0, steps = 10;
+      if (input === 'mouse') { await p.mouse.move(x0, y0); await p.mouse.down(); for (let i = 1; i <= steps; i++) await p.mouse.move(x0 + (x1 - x0) * i / steps, y0 + (y1 - y0) * i / steps); await p.mouse.up(); }
+      else { await tp('touchStart', x0, y0); for (let i = 1; i <= steps; i++) await tp('touchMove', x0 + (x1 - x0) * i / steps, y0 + (y1 - y0) * i / steps); await tp('touchEnd'); }
+      await p.waitForTimeout(150);
+    }
+    const gens = () => p.evaluate(() => Store.project.clips.filter(c => c.type === 'generator').map(c => ({ track: c.trackId, start: +c.start.toFixed(3), id: c.id })));
+    // Drop on V2 at the point under the finger.
+    const l2 = await p.evaluate(() => Timeline.laneRect('V2'));
+    const target = { x: l2.x + l2.w * 0.5, y: l2.y + l2.h * 0.5 };
+    const want = await p.evaluate(([x, y]) => Timeline.dropPoint(x, y), [target.x, target.y]);
+    await dragTo([target.x, target.y]);
+    let g = await gens();
+    if (g.length !== 1 || g[0].track !== 'V2' || Math.abs(g[0].start - want.time) > 0.05) fail(`${tag}: drop on V2 ${JSON.stringify(g)} want ${JSON.stringify(want)}`);
+    if (await p.evaluate(() => Drawer.selectionKind) !== 'gen:grid') fail(`${tag}: dropped clip not selected`);
+    if (await p.isHidden('[data-panel="grid"]')) fail(`${tag}: Grid panel hidden`);
+    // Drop on V1 between the two text clips (at their cut).
+    await p.evaluate(() => { Store.select(null); Drawer.setOpen('generators', true); });
+    await tile.scrollIntoViewIfNeeded();
+    const l1 = await p.evaluate(() => Timeline.laneRect('V1'));
+    const cut = await p.evaluate(() => { const r = Timeline.clientRect(Store.project.clips[1].id); return r; });
+    const horiz = l1.w > l1.h;
+    await dragTo(horiz ? [cut.x + 2, l1.y + l1.h / 2] : [l1.x + l1.w / 2, cut.y + 2]);
+    const v1 = await p.evaluate(() => Timeline.ops.onTrack(Store.project, 'V1').map(c => c.type).join(','));
+    if (v1 !== 'text,generator,text') fail(`${tag}: drop on V1 ${v1}`);
+    // Tap: at the playhead on V2 (the nearest free place).
+    await p.evaluate(() => { Store.undo(); Store.undo(); Store.select(null); Engine.setTime(0.5); Drawer.setOpen('generators', true); });
+    await tile.scrollIntoViewIfNeeded();
+    const tb2 = await tile.boundingBox();
+    if (input === 'mouse') await p.mouse.click(tb2.x + tb2.width / 2, tb2.y + tb2.height / 2);
+    else { await tp('touchStart', tb2.x + tb2.width / 2, tb2.y + tb2.height / 2); await tp('touchEnd'); }
+    await p.waitForTimeout(150);
+    g = await gens();
+    if (g.length !== 1 || g[0].track !== 'V2' || g[0].start !== 0.5) fail(`${tag}: tap ${JSON.stringify(g)}`);
+    // Grid panel: red dots 100 px apart; the preview shows a dot at the center on the white background.
+    await p.click('#dp-head-grid');
+    await p.locator('[data-panel="grid"] input[aria-label="Character color"]').fill('#ff0000');
+    for (const [param, v] of [['gridSpacing', '100']]) { await p.click(`[data-param="${param}"] .sl-val`); await p.fill('.sl-edit', v); await p.keyboard.press('Enter'); }
+    if (!(await p.isHidden('[data-param="gridInterval"]'))) fail(`${tag}: Change every shown for dots`);
+    await p.evaluate(() => Engine.setTime(1)); await p.waitForTimeout(300);
+    const pix = async (fx, fy) => {
+      const box = await p.locator('#preview-canvas').boundingBox();
+      const png = await p.screenshot({ clip: { x: box.x + box.width * fx - 0.5, y: box.y + box.height * fy - 0.5, width: 1, height: 1 } });
+      return p.evaluate(async b => { const bm = await createImageBitmap(new Blob([Uint8Array.from(atob(b), c => c.charCodeAt(0))])); const c = new OffscreenCanvas(1, 1), g = c.getContext('2d'); g.drawImage(bm, 0, 0); return [...g.getImageData(0, 0, 1, 1).data].slice(0, 3); }, png.toString('base64'));
+    };
+    const center = await pix(0.5, 0.5), between = await pix(0.5 + 50 / 640, 0.5 + 50 / 360);
+    if (!(center[0] > 200 && center[1] < 80) || !(between[0] > 200 && between[1] > 200)) fail(`${tag}: preview dot ${center} between ${between}`);
+    // Numeric: Change every shows; playback keeps up; the picture changes over time.
+    await p.selectOption('[aria-label="Characters"]', 'numeric');
+    if (await p.isHidden('[data-param="gridInterval"]')) fail(`${tag}: Change every hidden for numeric`);
+    // Font and size from the panel.
+    await p.selectOption('[data-panel="grid"] [aria-label="Font"]', 'Oswald');
+    await p.click('[data-param="gridSize"] .sl-val'); await p.fill('.sl-edit', '150'); await p.keyboard.press('Enter');
+    const fs = await p.evaluate(() => { const c = Store.selectedClip(); return c.gen.font + ' ' + c.gen.size; });
+    if (fs !== 'Oswald 150') fail(`${tag}: font/size ${fs}`);
+    const f0 = await p.evaluate(() => Engine.stats.frames);
+    await p.evaluate(() => Engine.setTime(0.5)); await p.click('[data-action="play"]'); await p.waitForTimeout(1500); await p.click('[data-action="play"]');
+    const st = await p.evaluate(f0 => ({ t: Engine.time, frames: Engine.stats.frames - f0 }), f0);
+    if (st.t < 1.6 || st.frames < 15) fail(`${tag}: playback ${JSON.stringify(st)}`);
+    else console.log(`${tag}: drops, tap, panel, preview ok; play ${st.frames} frames in 1.5 s`);
+    if (shots) await p.screenshot({ path: `${shots}/v${version}-grid-${w}x${h}.png` });
+    // Export (once): frame 0 shows the dot grid; frames in different 100 ms steps differ.
+    if (input === 'mouse') {
+      const ex = await p.evaluate(async () => {
+        const c = Store.project.clips.find(x => x.type === 'generator');
+        Store.project.clips = [c]; c.start = 0; c.gen.charset = 'dots'; Store.commit('only grid');
+        const r1 = await Export.run({ cancelled: false, progress() {} }, { bitrate: 4e6 });
+        c.gen.charset = 'numeric'; c.gen.charColor = '#000000'; c.gen.spacing = 30; Store.commit('numeric');
+        const r2 = await Export.run({ cancelled: false, progress() {} }, { bitrate: 4e6 });
+        async function frames(blob, idx) {
+          const d = await Mp4.demux(blob), v = d.video, out = [];
+          const dec = new VideoDecoder({ output: f => { const cv = new OffscreenCanvas(640, 360); cv.getContext('2d', { willReadFrequently: true }).drawImage(f, 0, 0); out.push({ ts: f.timestamp, cv }); f.close(); }, error: () => {} });
+          dec.configure({ codec: v.codec, codedWidth: v.width, codedHeight: v.height, description: v.description });
+          for (let i = 0; i < v.n; i++) dec.decode(new EncodedVideoChunk({ type: v.key[i] ? 'key' : 'delta', timestamp: Math.round(Mp4.pts(v, i) * 1e6), data: new Uint8Array(await blob.slice(v.offset[i], v.offset[i] + v.size[i]).arrayBuffer()) }));
+          await dec.flush();
+          out.sort((a, b) => a.ts - b.ts);
+          return idx.map(i => out[i].cv);
+        }
+        const [a] = await frames(r1.blob, [0]);
+        const px = (cv, x, y) => [...cv.getContext('2d').getImageData(x, y, 1, 1).data].slice(0, 3);
+        const [n0, n1, n2] = await frames(r2.blob, [0, 1, 4]);
+        const diff = (x, y) => { const A = x.getContext('2d').getImageData(0, 0, 640, 360).data, B = y.getContext('2d').getImageData(0, 0, 640, 360).data; let d = 0; for (let i = 0; i < A.length; i += 4) d += Math.abs(A[i] - B[i]); return d / (A.length / 4); };
+        return { frames: r1.frames, dot: px(a, 320, 180), bg: px(a, 370, 230), same: diff(n0, n1), changed: diff(n0, n2) };
+      });
+      if (!(ex.dot[0] > 200 && ex.dot[1] < 80 && ex.bg[1] > 200 && ex.same < 2 && ex.changed > 4)) fail(`grid export ${JSON.stringify(ex)}`);
+      else console.log(`grid export: ${ex.frames} frames, dot ${ex.dot}, step change ${ex.changed.toFixed(1)} (same step ${ex.same.toFixed(2)})`);
+    }
+    if (errors.length) fail(`${tag}: errors ${errors.join(' | ')}`);
+    await ctx.close();
   }
 }
 
