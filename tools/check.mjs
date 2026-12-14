@@ -1277,6 +1277,11 @@ if (+version.split('.')[0] > 1 || (+version.split('.')[0] === 1 && +version.spli
     // Numeric: Change every shows; playback keeps up; the picture changes over time.
     await p.selectOption('[aria-label="Characters"]', 'numeric');
     if (await p.isHidden('[data-param="gridInterval"]')) fail(`${tag}: Change every hidden for numeric`);
+    // Font and size from the panel.
+    await p.selectOption('[data-panel="grid"] [aria-label="Font"]', 'Oswald');
+    await p.click('[data-param="gridSize"] .sl-val'); await p.fill('.sl-edit', '150'); await p.keyboard.press('Enter');
+    const fs = await p.evaluate(() => { const c = Store.selectedClip(); return c.gen.font + ' ' + c.gen.size; });
+    if (fs !== 'Oswald 150') fail(`${tag}: font/size ${fs}`);
     const f0 = await p.evaluate(() => Engine.stats.frames);
     await p.evaluate(() => Engine.setTime(0.5)); await p.click('[data-action="play"]'); await p.waitForTimeout(1500); await p.click('[data-action="play"]');
     const st = await p.evaluate(f0 => ({ t: Engine.time, frames: Engine.stats.frames - f0 }), f0);

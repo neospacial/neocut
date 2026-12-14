@@ -304,7 +304,7 @@ Top layer first. Horizontal (top to bottom) and vertical (left to right) use the
 
 Detach audio: a new audio clip (same media, times, speed, volume/pan keys) goes on the first audio track that is free for the whole clip range, or on a new audio track if none is free (the same rule as audio import). The video clip stays and is silent. If 4 audio tracks are full, show a notice.
 | Transition | Type, duration, delete. For a selected V1 clip: Add at start, Add at end (or select the transition that is there) | selected transition, V1 clips |
-| Grid | Settings of a selected Grid generator clip (§6.7): Characters (Fixed dots, Numeric, Alphanumeric, ASCII, Symbols), Change every (only for the changing sets), character color, spacing, background color, background opacity. Each generator kind has its own panel, first in the list like Text | Grid generator clips |
+| Grid | Settings of a selected Grid generator clip (§6.7): Characters (Fixed dots, Numeric, Alphanumeric, ASCII, Symbols), Change every and Font with Load font… (only for the changing sets), character color, size, spacing, background color, background opacity. Each generator kind has its own panel, first in the list like Text | Grid generator clips |
 | Generators | A tile per generator (v1.3: Grid). Generators make video and are added to the timeline as clips that can be any length. Drag a tile onto V1 (inserted between clips) or V2 (at the drop point, the nearest free place); a tap adds it at the playhead on V2. The panel stays visible while a clip is selected (user decision, v1.2) | always |
 | Project | Resolution, frame rate, background color, project name | nothing selected |
 | File | Save project, open project, export, new project (one button per row, text on one line) | nothing selected |
@@ -477,8 +477,9 @@ Normal, multiply, screen, overlay, soft light, add, darken, lighten, difference.
 - The picture depends only on the settings, a per-clip seed and the clip time `(t - start) + inPoint`, so preview and export match, and a split clip continues without a jump.
 - **Grid**: a grid of characters, counted from the frame center (a cell keeps its character when the spacing changes).
   - Defaults: Fixed dots, black (`#000000`), spacing 40 project px (8–400), background `#000000` at 0 % opacity (fully see-through).
-  - Fixed dots: a filled circle per cell (radius 8 % of the spacing). Never changes.
-  - Numeric (0–9), Alphanumeric (A–Z, a–z, 0–9), ASCII (printable, `!` to `~`), Symbols (ASCII punctuation): each cell shows a random character of the set, changed every `interval` ms (default 100, 16–2000; "Change every"). Character size 80 % of the spacing, in Roboto Mono (built in). Drawn from a glyph atlas (each character once, then copied).
+  - Size (10–400 %, default 100 %) scales the dots and the characters.
+  - Fixed dots: a filled circle per cell (radius 8 % of the spacing × size). Never changes.
+  - Numeric (0–9), Alphanumeric (A–Z, a–z, 0–9), ASCII (printable, `!` to `~`), Symbols (ASCII punctuation): each cell shows a random character of the set, changed every `interval` ms (default 100, 16–2000; "Change every"). Character size 80 % of the spacing × size. Font: any font of the Text panel's list (built-in, loaded, device), default Roboto Mono; a font that is still loading is drawn with the fallback, then again when it is ready. Drawn from a glyph atlas (each character once, then copied).
   - The character in a cell is a hash of (cell, time step, seed): deterministic.
 
 ---

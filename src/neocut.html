@@ -625,7 +625,7 @@ const Store = (() => {
   // grid: a grid of characters. charset 'dots' is fixed; the other sets change each cell to a random
   // character of the set every `interval` ms. Spacing is project px; the background is see-through by default.
   const DEFAULT_GEN = {
-    grid: { charset: 'dots', charColor: '#000000', bgColor: '#000000', bgOpacity: 0, spacing: 40, interval: 100 }
+    grid: { charset: 'dots', charColor: '#000000', bgColor: '#000000', bgOpacity: 0, spacing: 40, interval: 100, size: 100, font: 'Roboto Mono' }
   };
 
   // §4.4 defaults.
@@ -2935,9 +2935,9 @@ void main() { o = texture(u_t, gl_FragCoord.xy / u_size); }`;
     ['ascii', 'ASCII', Array.from({ length: 94 }, (_, i) => String.fromCharCode(33 + i)).join('')],
     ['symbols', 'Symbols', '!"#$%&\'()*+,-./:;<=>?@[\\]^_`{|}~']
   ];
-  const GRID_FONT = 'Roboto Mono';
   const GEN_CACHE = 8;
   const genCache = new Map();     // clip id -> { canvas, ver }
+  let fontsSeen = 0;              // fonts that finished loading while a grid waited for them
   // Integer hash of a cell and a time step: the character shown there.
   function cellHash(i, j, step, seed) {
     let h = (seed ^ Math.imul(i, 0x27d4eb2d) ^ Math.imul(j, 0x165667b1) ^ Math.imul(step, 0x9e3779b1)) | 0;
@@ -2948,16 +2948,17 @@ void main() { o = texture(u_t, gl_FragCoord.xy / u_size); }`;
   function gridStep(gen, tl) { return gen.charset === 'dots' ? 0 : Math.max(0, Math.floor(tl * 1000 / Math.max(1, gen.interval) + 1e-6)); }
   // Glyph atlas: each character of the set drawn once, then copied into the cells (much faster than text).
   let atlas = null;
-  function glyphAtlas(chars, size, color) {
-    const key = chars + '|' + size + '|' + color;
+  function glyphAtlas(chars, size, color, font) {
+    const key = chars + '|' + size + '|' + color + '|' + font;
     if (atlas && atlas.key === key) return atlas;
     const cs = Math.max(2, Math.ceil(size * 1.25));
     const cv = new OffscreenCanvas(cs * chars.length, cs), g = cv.getContext('2d');
-    g.font = `500 ${size}px "${GRID_FONT}", monospace`;
+    g.font = gridFont(font, size);
     g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillStyle = color;
     for (let k = 0; k < chars.length; k++) g.fillText(chars[k], k * cs + cs / 2, cs / 2);
     return (atlas = { key, cv, cs });
   }
+  const gridFont = (font, size) => `500 ${size}px ${cssFamily(font)}, monospace`;
   function drawGrid(g, gen, W, H, step) {
     g.clearRect(0, 0, W, H);
     if (gen.bgOpacity > 0) {
@@ -2968,7 +2969,7 @@ void main() { o = texture(u_t, gl_FragCoord.xy / u_size); }`;
     const ni = Math.ceil(W / 2 / sp) + 1, nj = Math.ceil(H / 2 / sp) + 1, cx = W / 2, cy = H / 2;
     const set = CHARSETS.find(c => c[0] === gen.charset) || CHARSETS[0];
     if (!set[2]) {
-      const r = Math.max(0.75, sp * 0.08);
+      const r = Math.max(0.5, sp * 0.08 * gen.size / 100);
       g.fillStyle = gen.charColor;
       g.beginPath();
       for (let j = -nj; j <= nj; j++) for (let i = -ni; i <= ni; i++) {
@@ -2979,7 +2980,7 @@ void main() { o = texture(u_t, gl_FragCoord.xy / u_size); }`;
       g.fill();
       return;
     }
-    const chars = set[2], A = glyphAtlas(chars, Math.max(4, Math.round(sp * 0.8)), gen.charColor), cs = A.cs, h = cs / 2;
+    const chars = set[2], A = glyphAtlas(chars, Math.max(2, Math.round(sp * 0.8 * gen.size / 100)), gen.charColor, gen.font), cs = A.cs, h = cs / 2;
     for (let j = -nj; j <= nj; j++) for (let i = -ni; i <= ni; i++) {
       const x = cx + i * sp, y = cy + j * sp;
       if (x < -h || x > W + h || y < -h || y > H + h) continue;
@@ -2990,12 +2991,13 @@ void main() { o = texture(u_t, gl_FragCoord.xy / u_size); }`;
   // The canvas of generator clip c at clip time tl (s), for a W×H project.
   function genCanvas(c, tl, W, H) {
     const gen = c.gen;
-    const ver = JSON.stringify(gen) + '|' + W + 'x' + H + '|' + gridStep(gen, tl);
+    const ver = JSON.stringify(gen) + '|' + W + 'x' + H + '|' + gridStep(gen, tl) + '|' + fontsSeen;
     let e = genCache.get(c.id);
     if (e) { genCache.delete(c.id); genCache.set(c.id, e); }     // most recent last
     if (e && e.ver === ver) return e;
-    if (gen.charset !== 'dots' && document.fonts && !document.fonts.check(`20px "${GRID_FONT}"`)) {
-      document.fonts.load(`20px "${GRID_FONT}"`).then(() => { atlas = null; for (const x of genCache.values()) x.ver = ''; if (typeof Engine !== 'undefined') Engine.invalidate(); }, () => {});
+    if (gen.charset !== 'dots' && document.fonts && !document.fonts.check(gridFont(gen.font, 20))) {
+      // When it is ready, draw again; the new version uploads the texture again.
+      document.fonts.load(gridFont(gen.font, 20)).then(() => { atlas = null; fontsSeen++; if (typeof Engine !== 'undefined') Engine.invalidate(); }, () => {});
     }
     if (!e || e.canvas.width !== W || e.canvas.height !== H) e = { canvas: new OffscreenCanvas(W, H), ver: '' };
     drawGrid(e.canvas.getContext('2d'), gen, W, H, gridStep(gen, tl));
@@ -3212,7 +3214,7 @@ void main() { o = texture(u_t, gl_FragCoord.xy / u_size); }`;
   let preview = null;
   return {
     BLEND_MODES, TRANSITIONS, BUILTIN_FONTS, DEVICE_FONTS, fontList, fontString, textLayout, textCanvas,
-    GENERATORS, CHARSETS, genCanvas, gridStep, cellHash,
+    GENERATORS, CHARSETS, genCanvas, gridStep, cellHash, gridFont,
     create, hexToRgb, fitScale, layerAffine, applyAffine, layerMatrix, cropRect,
     init(c) { preview = create(c, { onRestore: () => Engine.invalidate() }); return !!preview; },
     drawFrame(layers, frame) { if (preview) preview.render(layers, frame, Store.project.settings); },
@@ -5409,6 +5411,7 @@ const Drawer = (() => {
     textBoxOpacity: textDef('Box opacity', 'boxOpacity', { min: 0, max: 100, unit: '%', dec: 0 }),
     // Grid generator (v1.3): clip.gen fields, not keyframeable.
     gridSpacing: genDef('Spacing', 'spacing', { min: 8, max: 400, unit: ' px', dec: 0, curve: 'log' }),
+    gridSize: genDef('Size', 'size', { min: 10, max: 400, unit: '%', dec: 0, curve: 'log' }),
     gridBgOpacity: genDef('Background opacity', 'bgOpacity', { min: 0, max: 100, unit: '%', dec: 0 }),
     gridInterval: genDef('Change every', 'interval', { min: 16, max: 2000, unit: ' ms', dec: 0, curve: 'log' }),
     // Transition duration (§6.5): 2 frames to 3 s, limited to the media beyond the cut.
@@ -5619,7 +5622,37 @@ const Drawer = (() => {
     const p = Store.project, c = Store.selectedClip();
     p.fonts.push({ mediaId: m.id, family: m.family, label: m.label });
     if (c && c.type === 'text') c.text.font = m.family;
+    if (c && c.type === 'generator' && c.gen) c.gen.font = m.family;
     Store.commit('Load font');
+  }
+  // Font row (built-in, loaded, device fonts) and Load font…, for clip.text or clip.gen (§6.6, §6.7).
+  function fontPicker(obj) {
+    const row = document.createElement('div'); row.className = 'dp-field';
+    const ft = document.createElement('span'); ft.textContent = 'Font';
+    const sel = document.createElement('select'); sel.className = 'dp-select'; sel.setAttribute('aria-label', 'Font');
+    sel.onchange = () => edit(c => { c[obj].font = sel.value; }, 'Font');
+    row.append(ft, sel);
+    const load = buttonRow([['Load font…', () => { const i = document.getElementById('font-input'); i.value = ''; i.click(); }]]);
+    let fontsKey = '';
+    const update = c => {
+      if (!c || !c[obj]) return;
+      const list = Gfx.fontList(Store.project);
+      if (!list.some(f => f.family === c[obj].font)) list.push({ family: c[obj].font, label: c[obj].font, group: 'Device' });
+      const key = JSON.stringify(list);
+      if (key !== fontsKey) {
+        fontsKey = key;
+        const groups = new Map();
+        for (const f of list) {
+          if (!groups.has(f.group)) { const g = document.createElement('optgroup'); g.label = f.group; groups.set(f.group, g); }
+          const o = document.createElement('option'); o.value = f.family; o.textContent = f.label;
+          if (f.group !== 'Device') o.style.fontFamily = `"${f.family}"`;
+          groups.get(f.group).appendChild(o);
+        }
+        sel.replaceChildren(...groups.values());
+      }
+      if (sel.value !== c[obj].font) sel.value = c[obj].font;
+    };
+    return { row, load, update };
   }
   const builders = {
     // Grid generator (v1.3): characters, colors, spacing; "Change every" only for the changing sets.
@@ -5633,15 +5666,18 @@ const Drawer = (() => {
       const rate = slider('gridInterval');
       const charColor = colorField('Character color', 'charColor', 'gen');
       const bgColor = colorField('Background color', 'bgColor', 'gen');
-      const bgOp = slider('gridBgOpacity'), spacing = slider('gridSpacing');
+      const bgOp = slider('gridBgOpacity'), spacing = slider('gridSpacing'), size = slider('gridSize');
+      const fp = fontPicker('gen');
       return {
-        els: [wrap, rate.el, charColor.el, spacing.el, bgColor.el, bgOp.el],
+        els: [wrap, rate.el, fp.row, fp.load, charColor.el, size.el, spacing.el, bgColor.el, bgOp.el],
         update: () => {
           const c = Store.selectedClip();
           if (!c || !c.gen) return;
           if (sel.value !== c.gen.charset) sel.value = c.gen.charset;
-          rate.el.hidden = c.gen.charset === 'dots';
-          rate.update(); spacing.update(); bgOp.update();
+          const dots = c.gen.charset === 'dots';
+          rate.el.hidden = dots; fp.row.hidden = dots; fp.load.hidden = dots;    // dots have no font
+          fp.update(c);
+          rate.update(); spacing.update(); size.update(); bgOp.update();
           charColor.update(c); bgColor.update(c);
         }
       };
@@ -5669,28 +5705,7 @@ const Drawer = (() => {
       ta.setAttribute('aria-label', 'Text'); ta.spellcheck = false;
       ta.addEventListener('input', () => edit(c => { c.text.content = ta.value; }, 'Text', false));
       ta.addEventListener('change', () => Store.commit('Edit text'));
-      const fontRow = document.createElement('div'); fontRow.className = 'dp-field';
-      const ft = document.createElement('span'); ft.textContent = 'Font';
-      const sel = document.createElement('select'); sel.className = 'dp-select'; sel.setAttribute('aria-label', 'Font');
-      sel.onchange = () => edit(c => { c.text.font = sel.value; }, 'Font');
-      fontRow.append(ft, sel);
-      const load = buttonRow([['Load font…', () => { const i = document.getElementById('font-input'); i.value = ''; i.click(); }]]);
-      let fontsKey = '';
-      const fillFonts = c => {
-        const list = Gfx.fontList(Store.project);
-        if (!list.some(f => f.family === c.text.font)) list.push({ family: c.text.font, label: c.text.font, group: 'Device' });
-        const key = JSON.stringify(list);
-        if (key === fontsKey) return;
-        fontsKey = key;
-        const groups = new Map();
-        for (const f of list) {
-          if (!groups.has(f.group)) { const g = document.createElement('optgroup'); g.label = f.group; groups.set(f.group, g); }
-          const o = document.createElement('option'); o.value = f.family; o.textContent = f.label;
-          if (f.group !== 'Device') o.style.fontFamily = `"${f.family}"`;
-          groups.get(f.group).appendChild(o);
-        }
-        sel.replaceChildren(...groups.values());
-      };
+      const fp = fontPicker('text'), fontRow = fp.row, load = fp.load;
       const sl = ['textSize', 'textWeight'].map(slider);
       const color = colorField('Color', 'color');
       const align = buttonRow([
@@ -5711,8 +5726,7 @@ const Drawer = (() => {
           const c = Store.selectedClip();
           if (!c || !c.text) return;
           if (document.activeElement !== ta && ta.value !== c.text.content) ta.value = c.text.content;
-          fillFonts(c);
-          if (sel.value !== c.text.font) sel.value = c.text.font;
+          fp.update(c);
           sl.forEach(s => s.update()); outline.update(); boxOp.update();
           [color, outlineColor, boxColor].forEach(x => x.update(c));
           pressState([align, toggles]);
@@ -6281,7 +6295,7 @@ const Export = (() => {
     if (!cfg) throw new Error(`This browser cannot encode H.264 at ${s.width}×${s.height}.`);
     // Fonts of text clips are loaded before the first frame.
     await Promise.all(p.clips.filter(c => c.type === 'text' && c.text).map(c => document.fonts.load(Gfx.fontString(c.text), c.text.content).catch(() => {})));
-    if (p.clips.some(c => c.type === 'generator')) await document.fonts.load('20px "Roboto Mono"').catch(() => {});
+    await Promise.all(p.clips.filter(c => c.type === 'generator' && c.gen && c.gen.font).map(c => document.fonts.load(Gfx.gridFont(c.gen.font, 20)).catch(() => {})));
     // Video timescale: whole frames (30000/1001 -> 30000, 1001; 30 -> 30000, 1000).
     const vts = s.fpsDen === 1 ? s.fpsNum * 1000 : s.fpsNum, vdur = s.fpsDen === 1 ? 1000 : s.fpsDen;
     const vSink = new Mp4.Sink(), aSink = new Mp4.Sink();
@@ -7102,7 +7116,8 @@ const Tests = (() => {
       ok(Timeline.actions.addText('here') && !Drawer.isOpen('text'), 'a new text clip: Text panel closed');
       Store.reset();
     });
-    test('Grid generator: defaults, panels, dots and characters (v1.3)', () => {
+    await testAsync('Grid generator: defaults, panels, dots and characters (v1.3)', async () => {
+      await Promise.all(['Roboto Mono', 'Permanent Marker'].map(f => document.fonts.load(Gfx.gridFont(f, 20), 'Ag')));
       const c = Store.makeClip({ type: 'generator', trackId: 'V2', start: 0, outPoint: 5 });
       eq(c.gen.kind, 'grid'); eq(c.gen.charset, 'dots'); eq(c.gen.bgOpacity, 0); eq(c.gen.charColor, '#000000');
       eq(Drawer.visiblePanels('gen:grid').join(','), 'grid,transform,compositing,color,effects,generators');
@@ -7116,6 +7131,10 @@ const Tests = (() => {
       eq(px(e.canvas, 200, 90)[3], 255, 'next dot one spacing away');
       const v0 = e.ver;
       eq(Gfx.genCanvas(c, 3, W, H).ver, v0, 'dots do not change over time');
+      eq(px(Gfx.genCanvas(c, 0, W, H).canvas, 168, 90)[3], 0, 'default dot radius about 3 px');
+      c.gen.size = 300;
+      eq(px(Gfx.genCanvas(c, 0, W, H).canvas, 168, 90)[3], 255, 'Size 300 %: a bigger dot');
+      c.gen.size = 100;
       c.gen.bgOpacity = 100; c.gen.bgColor = '#ffffff';
       e = Gfx.genCanvas(c, 0, W, H);
       eq(px(e.canvas, 180, 110).join(','), '255,255,255,255', 'background color and opacity');
@@ -7129,6 +7148,15 @@ const Tests = (() => {
       for (let i = 0; i < 50; i++) if (Gfx.cellHash(i, 0, 1, c.gen.seed) % 10 !== Gfx.cellHash(i, 0, 2, c.gen.seed) % 10) diff++;
       ok(diff > 30, 'most cells change between steps: ' + diff);
       eq(Gfx.cellHash(3, 4, 5, 6), Gfx.cellHash(3, 4, 5, 6), 'deterministic');
+      // Font and size change the characters.
+      const ink = cv => { const d = cv.getContext('2d').getImageData(0, 0, W, H).data; let n = 0; for (let i = 3; i < d.length; i += 4) n += d[i]; return n; };
+      c.gen.charset = 'alnum'; c.gen.spacing = 30;
+      const mono = ink(Gfx.genCanvas(c, 0, W, H).canvas);
+      c.gen.font = 'Permanent Marker';
+      const marker = ink(Gfx.genCanvas(c, 0, W, H).canvas);
+      ok(Math.abs(marker - mono) > mono * 0.05, `font changes the glyphs: ${mono} ${marker}`);
+      c.gen.size = 200;
+      ok(ink(Gfx.genCanvas(c, 0, W, H).canvas) > marker * 2, 'Size 200 %: more ink');
       for (const [id, , chars] of Gfx.CHARSETS) if (id !== 'dots') ok(chars.length > 5 && !/\s/.test(chars), 'set ' + id);
     });
     test('Grid generator: added at the playhead on V2, dropped onto V1 between clips; Grid panel (v1.3)', () => {
@@ -7145,9 +7173,15 @@ const Tests = (() => {
       Drawer.setOpen('grid', true);
       const rate = document.querySelector('[data-panel="grid"] .sl[data-param="gridInterval"]');
       ok(rate.hidden, 'no Change every for dots');
+      const fontSel = document.querySelector('[data-panel="grid"] [aria-label="Font"]');
+      ok(fontSel.closest('.dp-field').hidden, 'no font for dots');
+      ok(document.querySelector('[data-panel="grid"] .sl[data-param="gridSize"]'), 'Size control');
       const sel = document.querySelector('[aria-label="Characters"]');
       sel.value = 'alnum'; sel.dispatchEvent(new Event('change'));
       eq(g.gen.charset, 'alnum'); ok(!rate.hidden, 'Change every for changing sets');
+      ok(!fontSel.closest('.dp-field').hidden, 'font for characters'); eq(fontSel.value, 'Roboto Mono');
+      fontSel.value = 'Oswald'; fontSel.dispatchEvent(new Event('change'));
+      eq(Store.project.clips.find(c => c.id === id).gen.font, 'Oswald'); Store.undo();
       Store.undo(); eq(Store.project.clips.find(c => c.id === id).gen.charset, 'dots', 'one undo step');
       const id2 = Timeline.actions.addGenerator('grid', { trackId: 'V1', time: 6 });
       const v1 = Timeline.ops.onTrack(Store.project, 'V1');
