@@ -2,6 +2,8 @@
 
 Changes from v1.0.0: in-app AAC-LC encoder as a fallback (§8.7), pitch toggle with in-app time stretch (§10), autosave to IndexedDB (§11.4), new phases (§15). No on-preview handles. No proxies. All open questions are closed.
 
+Amendments during the build (user decisions): minimum panel sizes (§2.2), `Preview` module (§1.1), + button moved to phase v0.2.0 (§15), tracks shrink to fit the timeline (§3.2), memory limits for images, thumbnails and waveforms (§7.1), streamed waveforms for large files in phase v0.9.0 (§15), clip mute field (§1.2), audio tracks only when used and audio import at the playhead (§1.1, §3.2, §3.5), detach audio placement (§4.2), built-in fonts and font files (§6.6), add menu and second + button (§3.5), transition details with audio crossfade and blend modes (§6.5), preview zoom in the transport bar (§2.3, §4.1).
+
 Language: ASD-STE100 Simplified Technical English.
 Audience: an LLM coding agent (Claude Code) that builds the app phase by phase.
 
@@ -22,7 +24,7 @@ neocut is a minimal, timeline-based video editor. It is one HTML file. It has no
 | Libraries | None in the app. Dev tools (minifier) are permitted in the build script only |
 | Browsers | Chromium only: Chrome, Edge, Opera. Show an error screen on other browsers |
 | Video tracks | 2 (V1, V2). Use constant `MAX_VIDEO_TRACKS = 2`. Test 3 in phase 12 |
-| Audio tracks | Audio-only tracks above the video tracks' audio. Start with 2. Max 4 (`MAX_AUDIO_TRACKS`) |
+| Audio tracks | Audio-only tracks. They exist only while they hold clips (user decision): a new project has none, a track is made when audio needs one, an empty track is removed. Max 4 (`MAX_AUDIO_TRACKS`) |
 | Export | Always MP4, H.264 video, AAC audio |
 | Project file | `.neocut`. Embeds all media (and derived media such as reversed copies) |
 | Preview box | Always 16:9. Projects of other ratios show bars |
@@ -60,6 +62,7 @@ Write each module as an object or closure in its own clearly marked section. Use
 | `Layout` | Orientation detection, panel geometry, resize handling |
 | `Timeline` | Track rendering, scroll, zoom, gestures, clip editing |
 | `Drawer` | Collapsible panels, sliders, keyframe buttons |
+| `Preview` | Preview panel: 16:9 canvas sizing at device pixel ratio, preview zoom and pan, overlay controls (§2.3) |
 | `Engine` | Preview playback: clock, video element pool, audio graph |
 | `Gfx` | WebGL2 compositor: layers, transforms, color, blends, transitions, text |
 | `Keys` | Keyframe evaluation |
@@ -84,13 +87,13 @@ project = {
               sampleRate: 48000, background: '#000000' },
   tracks: [
     { id: 'V1', kind: 'video', magnetic: true,  mute: false, hidden: false },
-    { id: 'V2', kind: 'video', magnetic: false, mute: false, hidden: false },
-    { id: 'A1', kind: 'audio', magnetic: false, mute: false },
-    { id: 'A2', kind: 'audio', magnetic: false, mute: false }
+    { id: 'V2', kind: 'video', magnetic: false, mute: false, hidden: false }
+    // audio tracks { id: 'A1'…'A4', kind: 'audio', magnetic: false, mute: false } are added when used
   ],
   clips: [ Clip ],
   transitions: [ Transition ],
-  selection: null            // not in undo history
+  fonts: [ { mediaId, family, label } ],   // fonts loaded from files (§6.6)
+  selection: null            // not in undo history: { kind: 'clip' | 'transition', id }
 }
 
 Clip = {
@@ -102,13 +105,14 @@ Clip = {
   fit: 'fit' | 'fill' | 'native',
   blend: 'normal',
   flipH: false, flipV: false,
-  fadeIn: 0, fadeOut: 0,     // audio fades, seconds
+  fadeIn: 0, fadeOut: 0,     // audio fades, seconds (linear gain; fadeIn + fadeOut <= clip length)
+  mute: false,               // clip mute (Audio panel)
   params: { x, y, scale, rotation, opacity, cropL, cropR, cropT, cropB,
             exposure, brightness, contrast, saturation, temperature, tint, hue,
             volume, pan },
   keys: { paramName: [ { t, v } ] },   // t is seconds from clip start
   text: { content, font, size, weight, color, align, outline, outlineColor,
-          shadow, box, boxColor }      // text clips only
+          shadow, box, boxColor, boxOpacity }   // text clips only; sizes in project px
 }
 
 Transition = { id, trackId: 'V1', leftClipId, rightClipId,
@@ -157,15 +161,19 @@ Rules:
 | Timeline (2) | 0.5·W | 0.5625·W | 0.5·W | H − 0.5625·W |
 
 - Apply safe-area insets (`env(safe-area-inset-*)`) as padding inside panels, not as panel offsets.
-- If the timeline height in horizontal mode is less than 96 px, still use the layout. Do not change it (user decision).
+- Minimum panel sizes (user decision, replaces the v1.1.0 rule "do not change the layout below 96 px"). At common aspect ratios (4:3 to 21:9) no minimum applies and the geometry above is exact. At odd sizes:
+  - Horizontal: timeline height ≥ 120 px and drawer width ≥ 260 px (the preview gets smaller, it stays 16:9). Preview width ≥ 160 px.
+  - Vertical: drawer and timeline height ≥ 200 px (the preview panel gets shorter; the canvas shows bars). Preview height ≥ 90 px.
+  - At very small viewports a minimum gives way so that all three panels still show. Constants: `Layout.MIN`.
 
 ### 2.3 Preview panel
 
 - One `<canvas>` (WebGL2) fills the 16:9 box at device pixel ratio.
 - The project frame is fit into the box with bars. Bar color is a neutral dark gray, not the project background.
-- Overlay controls (bottom-right corner, small): zoom % readout, zoom slider (10–400%), Fit button.
+- Zoom controls: Fit button, zoom slider (10–400%), zoom % readout. They are in the drawer transport bar, not over the preview (user decision):
+  - Horizontal mode: to the left of the play buttons, in the same row.
+  - Vertical mode: in their own row above the play buttons.
 - When zoom > fit: two-finger drag pans. Mouse: drag with middle button or Space + drag.
-- Overlay control fades to 30% opacity after 2 s without input.
 
 ---
 
@@ -184,7 +192,10 @@ Top layer first. Horizontal (top to bottom) and vertical (left to right) use the
 `V2, V1, A1, A2 …`
 
 - A narrow track header strip shows track names, mute, and hide toggles.
+- Audio tracks exist only while they hold clips. Before each undo step is saved, empty audio tracks are removed and the rest are renumbered (A1, A2 …, in order). There are no add/remove track buttons.
+- While an audio clip is moved, an empty lane labelled "New" shows after the last audio track (if there are fewer than 4). A drop there makes a new track.
 - The clip size on the cross axis: video tracks 56 px, audio tracks 36 px (horizontal mode). In vertical mode, split the panel width between the tracks. Minimum 40 px for each track.
+- If the tracks do not fit on the cross axis (for example a phone in landscape, where the timeline can be 120 px), scale all track sizes down by the same factor so that all tracks fit (user decision). There is no scroll on the cross axis.
 
 ### 3.3 Playhead and scroll
 
@@ -204,9 +215,14 @@ Top layer first. Horizontal (top to bottom) and vertical (left to right) use the
 ### 3.5 The + button
 
 - Show the + button directly after the last clip on V1 (at time 0 if V1 is empty).
-- Tap opens a file picker: `accept="video/*,image/*,audio/*"`, `multiple`.
+- A second + button fills the empty corner above the track headers (user decision).
+- Tap on either + opens an add menu (user decision): **Media** and **Text**. More items can be added later. Tap outside or Escape closes it.
+  - Media opens a file picker: `accept="video/*,image/*,audio/*"`, `multiple`.
+  - Text adds a 5 s text clip. It is selected and the Text panel opens.
+- The + at the end of V1 adds at the end: media as in the rules below; text at the end of V1.
+- The + above the track headers adds at the playhead on another layer: video, images and text on V2, at the nearest free place (several files one after the other); audio as in the rules below.
 - Video and image files go to the end of V1, in selection order.
-- Audio-only files go to the end of A1 (the end of the last clip on A1, or time 0).
+- Audio-only files go to the playhead, on the first audio track that is free for the whole clip, or on a new audio track if none is (user decision). If all 4 are busy there, show a notice and skip the file.
 - After import, scroll so the new clip start is at the playhead.
 
 ### 3.6 Track rules
@@ -256,8 +272,8 @@ Top layer first. Horizontal (top to bottom) and vertical (left to right) use the
 ### 4.1 Structure
 
 1. **Transport bar** (sticky at the top of the drawer, always visible):
-   go to first frame, step back 1 frame, play/pause, step forward 1 frame, go to last frame. Timecode `HH:MM:SS:FF`. Undo, redo, snap toggle.
-   If the bar does not fit in one row (vertical mode on a phone), use two rows.
+   preview zoom (§2.3), go to first frame, step back 1 frame, play/pause, step forward 1 frame, go to last frame. Timecode `HH:MM:SS:FF`. Undo, redo, snap toggle.
+   If the bar does not fit in one row (vertical mode on a phone), use two rows for the play buttons, timecode and edit buttons (plus the zoom row in vertical mode).
 2. **Scrolling area** with collapsible panels. Each panel has a header row. Tap the header to open or close it. Keep the open/closed state per panel.
 3. Panels that need a selected clip show "Select a clip" when nothing is selected.
 4. Show only the panels that apply to the selection type (for example, no Color panel for an audio clip).
@@ -267,12 +283,14 @@ Top layer first. Horizontal (top to bottom) and vertical (left to right) use the
 | Panel | Controls | Applies to |
 |---|---|---|
 | Clip | Split at playhead, duplicate, delete, ripple delete, detach audio, speed (0.25×–4×), reverse toggle | all clips |
-| Text | Text field, font (system list), size, weight, color, alignment, outline, shadow, background box | text |
+| Text | Text field, font (built-in, loaded, device), Load font…, size, weight, color, alignment, outline + color, shadow, background box + color + opacity | text |
 | Transform | Fit / Fill / 100% buttons, scale, position X, position Y, rotation, flip H, flip V, crop L/R/T/B, reset | video, image, text |
 | Compositing | Opacity, blend mode | video, image, text |
 | Color | Exposure, brightness, contrast, saturation, temperature, tint, hue, reset | video, image |
 | Audio | Volume, pan, fade in, fade out, mute | video (unless detached), audio |
-| Transition | Type, duration, delete | selected transition, or the cut at the playhead |
+
+Detach audio: a new audio clip (same media, times, speed, volume/pan keys) goes on the first audio track that is free for the whole clip range, or on a new audio track if none is free (the same rule as audio import). The video clip stays and is silent. If 4 audio tracks are full, show a notice.
+| Transition | Type, duration, delete. For a selected V1 clip: Add at start, Add at end (or select the transition that is there) | selected transition, V1 clips |
 | Project | Resolution, frame rate, background color, project name | always |
 | File | Save project, open project, export, new project | always |
 
@@ -406,12 +424,24 @@ Normal, multiply, screen, overlay, soft light, add, darken, lighten, difference.
 - Images and text clips have unlimited handles.
 - Default duration: 0.5 s. Range: 2 frames to 3 s.
 - Add from the drawer: select a clip, open the Transition panel, choose "Add at start" or "Add at end".
+- Duration is on a 2-frame grid (half of it is whole frames). It is also at most the length of each of the two clips.
+- In the transition, the outgoing clip continues past its out-point and the incoming clip starts before its in-point.
+- Audio (user decision): for every transition type, the audio of the two clips crossfades over the whole transition with equal-power curves (outgoing `cos`, incoming `sin` of `p·π/2`). Clip fades and volume keys hold their value past the cut.
+- Blend modes (user decision): each clip is composited with its own blend mode over the layers below, then the transition mixes the two results.
+- Before each undo step is saved: remove transitions whose two clips no longer meet at a cut on V1, and limit each duration to the handles again (a trim can shorten it).
+- A split moves the end transition to the right part. A duplicate on V1 moves it to the copy.
+- Delete with a transition selected removes the transition.
 
 ### 6.6 Text
 
 - Draw text to an offscreen 2D canvas at project resolution scale, then upload it as a texture.
 - Re-render the text canvas only when text properties change.
-- Fonts: system fonts only (`system-ui`, `serif`, `sans-serif`, `monospace`, plus common local names). No web fonts.
+- The text canvas is sized to the text block (plus box, outline and shadow), not the whole frame. A new text clip uses fit mode `native` and sits at the frame center.
+- Fonts (user decision), in three groups:
+  - Built-in: Montserrat, Playfair Display, Oswald, Nunito, Dancing Script, Permanent Marker, Roboto Mono. Open-licence fonts (SIL OFL 1.1; Permanent Marker: Apache 2.0) from the Fontsource packages, Latin and Latin Extended, upright only, variable weight where available. They are in `src/fonts/` and the build script embeds them as base64 WOFF2 `@font-face` rules, with the licence texts in a comment. No network.
+  - Loaded: "Load font…" picks a .ttf, .otf, .woff or .woff2 file. It is registered with `FontFace` under a unique family name and kept as media (kind `font`), so it is saved with the project (`.neocut` and autosave) and listed in `project.fonts`.
+  - Device: `system-ui`, `sans-serif`, `serif`, `monospace`.
+- If a font is not loaded yet, draw with the fallback, then again when it is ready.
 
 ---
 
@@ -423,7 +453,12 @@ Normal, multiply, screen, overlay, soft light, add, darken, lighten, difference.
 - Read metadata with a hidden `<video>` (duration, size).
 - For MP4/MOV files, also parse with `Mp4.demux` (codec, keyframe index, timescale). Check `VideoDecoder.isConfigSupported`. Mark media that export cannot decode (see §8.4 slow path).
 - Audio peaks: `decodeAudioData` on the file, compute min/max per 256 samples, then build 2 coarser levels. Keep the peaks. Release the `AudioBuffer`.
+  - Decode at 12 kHz and scale the block size (64 samples = 256 at 48 kHz), so the time resolution is the same and the decoded buffer is 4x smaller.
+  - Files over 512 MB: no `decodeAudioData` (the whole file and its decoded audio would have to be in memory). Until v0.9.0 they have no waveform. From v0.9.0, their peaks are computed in pieces: demux the audio track with `Mp4.demux`, decode a few seconds at a time with `AudioDecoder`, add to the peaks and release each piece. Peak memory stays small whatever the file size. This path can also be used for every MP4/MOV file.
 - Images: `createImageBitmap`. Store the original Blob.
+  - The decoded bitmap is at most 4096 px on the long side (RAM, and the GPU texture limit of most phones). `width`/`height` keep the original size.
+  - A bitmap that no clip uses is released and decoded again from the Blob when needed (for example after undo).
+- Thumbnails: at most 600 cached bitmaps in all (least recently used out, never one on screen). Hidden decoder elements are freed after 4 s idle.
 
 ### 7.2 Derived media
 
@@ -473,7 +508,7 @@ At startup and before export, check:
    - If `speed ≠ 1` and `keepPitch = true`: run `Stretch.process(buffer, speed)` (§10.2). Use the result with `playbackRate = 1`.
    - If the clip is reversed: use the audio of the reversed media.
    Create `AudioBufferSourceNode` and start it at `clip.start`.
-3. Volume and pan: build automation from keyframes with `linearRampToValueAtTime`. Apply fades the same way.
+3. Volume and pan: build automation from keyframes with `linearRampToValueAtTime`. Apply fades the same way. Apply the transition audio crossfade (§6.5): the clip ranges include the transition handles.
 4. Render. Cut the result into 1024-frame blocks. Encode with `AudioEncoder` (`native` path) or `Aac.encode` (`builtin` path). Both paths give raw AAC frames and one AudioSpecificConfig for the `esds` box.
 5. Long projects: if the project is longer than 10 minutes, render audio in 60 s segments to limit memory.
 
@@ -647,7 +682,7 @@ Manifest:
 
 ### 14.1 Build script (dev only)
 
-- `build.mjs` (Node). Inputs: `src/neocut.html`. Outputs:
+- `build.mjs` (Node). Inputs: `src/neocut.html`, `src/fonts/` (built-in fonts, §6.6). Outputs:
   - `dist/neocut-vX.Y.Z.html`: full file, with self-tests.
   - `dist/neocut-vX.Y.Z.min.html`: remove the `Tests` module (between its markers), then minify JS, CSS and HTML.
 - Read the version from one constant `APP_VERSION` in the source.
@@ -666,14 +701,14 @@ Each phase delivers `neocut-vX.Y.Z.html` and `neocut-vX.Y.Z.min.html`. Each phas
 | Version | Phase | Contents | Done when |
 |---|---|---|---|
 | v0.1.0 | Shell | Env check, error screen, both layouts, panel geometry, drawer with collapsible panels (empty), transport bar (inert), CSS tokens | Rotate a device or resize a window: the layout switches and the sizes are correct |
-| v0.2.0 | Media + preview | Import, media registry, one clip preview, play/pause, preview zoom/Fit | One imported video plays in the preview |
-| v0.3.0 | Timeline core | Axis model, tracks, ruler, center playhead, custom scroll + inertia, pinch zoom, + button, thumbnails, waveforms, scrub | Scroll scrubs the preview in both modes |
+| v0.2.0 | Media + preview | + button and import (§3.5), media registry, one clip preview, play/pause, preview zoom/Fit | One imported video plays in the preview |
+| v0.3.0 | Timeline core | Axis model, tracks, ruler, center playhead, custom scroll + inertia, pinch zoom, thumbnails, waveforms, scrub | Scroll scrubs the preview in both modes |
 | v0.4.0 | Editing | Select, trim, long-press move, cross-track move, V1 ripple, free-track overlap rules, snapping, split, duplicate, delete, ripple delete, undo/redo | All edits work with touch and mouse |
 | v0.5.0 | Compositor | WebGL2 pipeline, 2 video layers, transform, fit/fill/100%, crop, opacity, blend modes, color, image clips, Transform/Compositing/Color panels | Two stacked clips composite correctly in real time |
 | v0.6.0 | Keyframes | Keyframe model, slider rows with ◀ ◆/+ ▶, auto-key rule, keyframe dots on clips, trim shift rule | Animated parameters interpolate and hold correctly |
 | v0.7.0 | Audio | Web Audio graph, volume/pan/fades with keyframes, audio tracks, detach audio, mute | Mixed audio plays in sync with video |
 | v0.8.0 | Text + transitions | Text clips and panel, all transition types, handle rules | Text and transitions show in the preview |
-| v0.9.0 | Codec core + export | MP4 demuxer, decoder streams, MP4 muxer, encoders, export dialog, slow path | Exported MP4 plays in Chrome and in a desktop player, frame accurate |
+| v0.9.0 | Codec core + export | MP4 demuxer, decoder streams, MP4 muxer, encoders, export dialog, slow path, waveforms for large files read in pieces (§7.1) | Exported MP4 plays in Chrome and in a desktop player, frame accurate |
 | v0.10.0 | Built-in AAC | `Aac` module in a Worker, AAC path selection, `edts/elst` priming | Forced builtin path gives a playable MP4 with correct audio sync |
 | v0.11.0 | Speed + reverse | Speed control, Keep pitch toggle, `Stretch` module, reverse job with progress bar, derived media | Stretched audio keeps pitch; reversed clips scrub fast and export correctly |
 | v0.12.0 | Project files + autosave | `.neocut` save/load, derived media, version check, IndexedDB autosave and restore | Save, reload, open: identical project. Close the tab, reopen: restore works |

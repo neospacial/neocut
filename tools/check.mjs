@@ -1,0 +1,839 @@
+// Dev check (Playwright): runs self-tests and layout checks on the dist build.
+// Usage: node tools/check.mjs [version]   Screenshots go to $SHOTS (optional).
+import { createRequire } from 'node:module';
+const { chromium } = createRequire(import.meta.url)('playwright');
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+
+const version = process.argv[2] || /APP_VERSION\s*=\s*'([\d.]+)'/.exec(readFileSync('src/neocut.html', 'utf8'))[1];
+const full = 'file://' + resolve(`dist/neocut-v${version}.html`);
+const min = 'file://' + resolve(`dist/neocut-v${version}.min.html`);
+const shots = process.env.SHOTS;
+const browser = await chromium.launch({ args: ['--enable-unsafe-swiftshader', '--use-angle=swiftshader', '--autoplay-policy=no-user-gesture-required'] });
+let failed = 0;
+const fail = m => { failed++; console.log('FAIL', m); };
+
+async function page(url, viewport) {
+  const ctx = await browser.newContext({ viewport, deviceScaleFactor: 2 });
+  const p = await ctx.newPage();
+  const errors = [];
+  p.on('pageerror', e => errors.push(e.message));
+  p.on('console', m => { if (m.type() === 'error') errors.push(m.text()); });
+  await p.goto(url);
+  await p.waitForTimeout(300);
+  return { p, ctx, errors };
+}
+
+// Self-tests in the full build.
+{
+  const { p, ctx, errors } = await page(full + '#test', { width: 1280, height: 800 });
+  await p.waitForFunction(() => window.__neocutTests, null, { timeout: 10000 });
+  const t = await p.evaluate(() => window.__neocutTests);
+  console.log(`self-tests: ${t.pass}/${t.total}`);
+  for (const r of t.results) if (!r.ok) fail(`${r.name}: ${r.msg}`);
+  if (errors.length) fail('errors: ' + errors.join(' | '));
+  await ctx.close();
+}
+
+// Layout in both modes, both builds; and resize switching.
+const sizes = [[1920, 1080], [844, 390], [390, 844], [1024, 1366], [1600, 300], [300, 320]];
+const odd = ([w, h]) => (w > h ? h < 0.3164 * w + 120 || 0.4375 * w < 260 : h - 0.5625 * w < 200);
+for (const url of [full, min]) {
+  for (const [w, h] of sizes) {
+    const { p, ctx, errors } = await page(url, { width: w, height: h });
+    const r = await p.evaluate(() => {
+      const rect = id => { const b = document.getElementById(id).getBoundingClientRect(); return [b.left, b.top, b.width, b.height]; };
+      return { mode: document.getElementById('app').dataset.mode, preview: rect('preview'), drawer: rect('drawer'), timeline: rect('timeline'),
+        canvas: rect('preview-canvas'), zoom: rect('pv-ctl'), play: rect('transport').length && (b => [b.left, b.top, b.width, b.height])(document.querySelector('#transport .tp-nav').getBoundingClientRect()),
+        tpRows: new Set([...document.querySelectorAll('#transport .tp-btn, #timecode')].map(e => (b => Math.round(b.top + b.height / 2))(e.getBoundingClientRect()))).size,
+        hasTests: typeof Tests !== 'undefined' };
+    });
+    const expMode = w > h ? 'horizontal' : 'vertical';
+    if (r.mode !== expMode) fail(`${w}x${h} mode ${r.mode}`);
+    const pw = expMode === 'horizontal' ? 0.5625 * w : w;
+    for (const n of ['preview', 'drawer', 'timeline']) if (r[n][2] < 40 || r[n][3] < 40) fail(`${w}x${h} ${n} collapsed`);
+    if (!odd([w, h]) && Math.abs(r.preview[2] - pw) > 1) fail(`${w}x${h} preview w ${r.preview[2]}`);
+    if (Math.abs(r.canvas[2] / r.canvas[3] - 16 / 9) > 0.01) fail(`${w}x${h} canvas aspect`);
+    if (r.tpRows > 2) fail(`${w}x${h} transport has ${r.tpRows} rows`);
+    // Preview zoom (user decision): horizontal, left of the play buttons in their row; vertical, a row above them.
+    const zc = r.zoom[1] + r.zoom[3] / 2, pc = r.play[1] + r.play[3] / 2;
+    if (r.zoom[2] < 100) fail(`${w}x${h} zoom control too narrow ${r.zoom}`);
+    if (expMode === 'horizontal' && !(Math.abs(zc - pc) < 4 && r.zoom[0] + r.zoom[2] <= r.play[0] + 1)) fail(`${w}x${h} zoom not left of play ${r.zoom} ${r.play}`);
+    if (expMode === 'vertical' && !(r.zoom[1] + r.zoom[3] <= r.play[1] + 1)) fail(`${w}x${h} zoom not above play ${r.zoom} ${r.play}`);
+    if (url === min && r.hasTests) fail('min build has Tests');
+    if (errors.length) fail(`${w}x${h} errors: ` + errors.join(' | '));
+    console.log(`${url === min ? 'min ' : 'full'} ${w}x${h} ${r.mode} transport rows=${r.tpRows}`);
+    if (shots && url === full) await p.screenshot({ path: `${shots}/v${version}-${w}x${h}.png` });
+    // Resize to the other orientation: the mode must switch.
+    await p.setViewportSize({ width: h, height: w });
+    await p.waitForTimeout(150);
+    const m2 = await p.evaluate(() => document.getElementById('app').dataset.mode);
+    if (m2 === r.mode && w !== h) fail(`${w}x${h} -> ${h}x${w} did not switch mode`);
+    await ctx.close();
+  }
+}
+
+
+// Import a generated video with the + button and play it (v0.2.0+).
+// Playwright's Chromium has no H.264 decoder, so the test video is WebM (VP8 + Opus) from MediaRecorder.
+async function makeWebm(p, seconds = 3) {
+  return p.evaluate(async (seconds) => {
+    const c = document.createElement('canvas'); c.width = 320; c.height = 180;
+    const g = c.getContext('2d');
+    const ac = new AudioContext(); const osc = ac.createOscillator(); const dst = ac.createMediaStreamDestination();
+    osc.frequency.value = 440; osc.connect(dst); osc.start();
+    const stream = new MediaStream([...c.captureStream(30).getVideoTracks(), ...dst.stream.getAudioTracks()]);
+    const rec = new MediaRecorder(stream, { mimeType: 'video/webm;codecs=vp8,opus' });
+    const parts = []; rec.ondataavailable = e => parts.push(e.data);
+    const t0 = performance.now();
+    let raf;
+    const draw = () => {
+      const t = (performance.now() - t0) / 1000;
+      g.fillStyle = `hsl(${(t * 120) % 360} 80% 50%)`; g.fillRect(0, 0, 320, 180);
+      g.fillStyle = '#fff'; g.font = '48px sans-serif'; g.fillText(t.toFixed(1), 100, 110);
+      raf = requestAnimationFrame(draw);
+    };
+    draw(); rec.start(250);
+    await new Promise(r => setTimeout(r, seconds * 1000));
+    rec.stop(); await new Promise(r => rec.onstop = r);
+    cancelAnimationFrame(raf); osc.stop(); ac.close();
+    const buf = new Uint8Array(await new Blob(parts, { type: 'video/webm' }).arrayBuffer());
+    let bin = ''; for (let i = 0; i < buf.length; i += 0x8000) bin += String.fromCharCode(...buf.subarray(i, i + 0x8000));
+    return btoa(bin);
+  }, seconds);
+}
+if (+version.split('.')[1] >= 2) {
+  for (const [w, h] of [[1280, 720], [390, 844]]) {
+    const { p, ctx, errors } = await page(full, { width: w, height: h });
+    const b64 = await makeWebm(p);
+    const chooser = p.waitForEvent('filechooser');
+    await p.click('#tl-plus'); await p.click('#tl-menu [data-add="media"]');
+    await (await chooser).setFiles({ name: 'test.webm', mimeType: 'video/webm', buffer: Buffer.from(b64, 'base64') });
+    await p.waitForFunction(() => Store.project.clips.length === 1, null, { timeout: 15000 });
+    const clip = await p.evaluate(() => { const c = Store.project.clips[0]; const m = Media.get(c.mediaId); return { ...c, dur: m.duration, mw: m.width }; });
+    if (clip.trackId !== 'V1' || clip.start !== 0 || !(clip.outPoint > 2)) fail(`${w}x${h} clip placement ${JSON.stringify(clip)}`);
+    const f0 = await p.evaluate(() => Engine.stats.frames);
+    await p.click('[data-action="play"]');
+    await p.waitForTimeout(1500);
+    const s = await p.evaluate(() => {
+      const e = Engine.pools.video.find(x => x.clipId);
+      return { time: Engine.time, playing: Engine.playing, frames: Engine.stats.frames, vt: e ? e.el.currentTime : -1, tc: document.getElementById('timecode').textContent };
+    });
+    if (shots) await p.screenshot({ path: `${shots}/v${version}-play-${w}x${h}.png` });
+    if (!s.playing || s.time < 1 || s.time > 2.2) fail(`${w}x${h} playback clock ${JSON.stringify(s)}`);
+    if (s.frames - f0 < 20) fail(`${w}x${h} few frames drawn: ${s.frames - f0}`);
+    if (Math.abs(s.vt - s.time) > 0.3) fail(`${w}x${h} video out of sync: video ${s.vt} clock ${s.time}`);
+    await p.click('[data-action="play"]');   // pause
+    await p.waitForTimeout(100);
+    const paused = await p.evaluate(() => ({ playing: Engine.playing, t: Engine.time }));
+    if (paused.playing) fail(`${w}x${h} pause`);
+    await p.waitForFunction(() => Media.all()[0].hasAudio !== null, null, { timeout: 15000 });
+    const media = await p.evaluate(() => { const m = Media.all()[0]; return { hasAudio: m.hasAudio, peaks: m.peaks && m.peaks.levels[0].data.length }; });
+    if (!media.hasAudio || !media.peaks) fail(`${w}x${h} audio peaks ${JSON.stringify(media)}`);
+    // Step and jump.
+    await p.click('[data-action="first"]');
+    await p.click('[data-action="fwd"]');
+    const t1 = await p.evaluate(() => Engine.time);
+    if (Math.abs(t1 - 1 / 30) > 1e-9) fail(`${w}x${h} step forward ${t1}`);
+    await p.click('[data-action="last"]');
+    const t2 = await p.evaluate(() => [Engine.time, Engine.lastFrameTime()]);
+    if (t2[0] !== t2[1]) fail(`${w}x${h} go to last ${t2}`);
+    if (errors.length) fail(`${w}x${h} errors: ` + errors.join(' | '));
+    console.log(`play ${w}x${h}: t=${s.time.toFixed(2)} video=${s.vt.toFixed(2)} frames=${s.frames - f0} audio=${media.hasAudio}`);
+    await ctx.close();
+  }
+}
+
+
+// Scroll scrubs the preview in both modes (v0.3.0+).
+if (+version.split('.')[1] >= 3) {
+  for (const [w, h] of [[1280, 720], [390, 844], [844, 390]]) {
+    const { p, ctx, errors } = await page(full, { width: w, height: h });
+    const b64 = await makeWebm(p, 4);
+    const chooser = p.waitForEvent('filechooser');
+    await p.click('#tl-plus'); await p.click('#tl-menu [data-add="media"]');
+    await (await chooser).setFiles({ name: 'test.webm', mimeType: 'video/webm', buffer: Buffer.from(b64, 'base64') });
+    await p.waitForFunction(() => Store.project.clips.length === 1, null, { timeout: 15000 });
+    await p.waitForTimeout(300);
+    const box = await p.locator('#timeline .card').boundingBox();
+    const horiz = w > h;
+    // Drag on an empty track (V2): a mouse drag on a clip moves the clip (v0.4.0+).
+    const a2 = await p.evaluate(() => Timeline.tracks.find(t => t.id === 'V2'));
+    const cx = horiz ? box.x + box.width / 2 : box.x + a2.pos + a2.size / 2;
+    const cy = horiz ? box.y + a2.pos + a2.size / 2 : box.y + box.height / 2;
+    const pxps = await p.evaluate(() => Timeline.pxPerSec);
+    // Drag 60 px toward the start of the main axis: time moves forward by 60 / pxps.
+    await p.mouse.move(cx, cy);
+    await p.mouse.down();
+    for (let i = 1; i <= 12; i++) await p.mouse.move(cx - (horiz ? 5 * i : 0), cy - (horiz ? 0 : 5 * i));
+    await p.waitForTimeout(150);   // let velocity decay: no inertia
+    await p.mouse.up();
+    await p.waitForTimeout(400);
+    const r = await p.evaluate(() => {
+      const e = Engine.pools.video.find(x => x.clipId);
+      return { t: Engine.time, vt: e ? e.el.currentTime : -1, thumbs: Timeline.thumbCount(), frames: Engine.stats.frames };
+    });
+    const exp = Math.round(60 / pxps * 30) / 30;
+    if (Math.abs(r.t - exp) > 2 / 30) fail(`${w}x${h} scrub time ${r.t}, expected ${exp}`);
+    if (Math.abs(r.vt - r.t) > 0.05) fail(`${w}x${h} preview not at scrub time: video ${r.vt} vs ${r.t}`);
+    if (r.thumbs < 1) fail(`${w}x${h} no thumbnails`);
+    // Flick: inertia carries the time further after release.
+    await p.mouse.move(cx, cy); await p.mouse.down();
+    for (let i = 1; i <= 4; i++) await p.mouse.move(cx - (horiz ? 15 * i : 0), cy - (horiz ? 0 : 15 * i));
+    await p.mouse.up();
+    const [tUp, fUp] = await p.evaluate(() => [Engine.time, Engine.stats.frames]);
+    await p.waitForTimeout(600);
+    const [tAfter, fAfter] = await p.evaluate(() => [Engine.time, Engine.stats.frames]);
+    if (fAfter - fUp < 3) fail(`${w}x${h} preview did not update during inertia scrub (${fAfter - fUp} frames)`);
+    await p.waitForTimeout(1500);
+    if (!(tAfter > tUp)) fail(`${w}x${h} no inertia (${tUp} -> ${tAfter})`);
+    // Ctrl + wheel zooms the timeline.
+    await p.mouse.move(cx, cy);
+    await p.keyboard.down('Control'); await p.mouse.wheel(0, -200); await p.keyboard.up('Control');
+    await p.waitForTimeout(100);
+    const px2 = await p.evaluate(() => Timeline.pxPerSec);
+    if (!(px2 > pxps)) fail(`${w}x${h} ctrl+wheel zoom ${pxps} -> ${px2}`);
+    // Play, then scroll: playback pauses.
+    await p.click('[data-action="first"]');
+    await p.click('[data-action="play"]');
+    await p.waitForTimeout(300);
+    await p.mouse.move(cx, cy); await p.mouse.down(); await p.mouse.move(cx - (horiz ? 20 : 0), cy - (horiz ? 0 : 20)); await p.mouse.up();
+    if (await p.evaluate(() => Engine.playing)) fail(`${w}x${h} scroll during play did not pause`);
+    await p.waitForTimeout(2000);
+    await p.evaluate(() => Timeline.setView(1.2));
+    await p.waitForTimeout(800);
+    if (shots) await p.screenshot({ path: `${shots}/v${version}-scrub-${w}x${h}.png` });
+    await p.click('[aria-label="Mute V1"]');
+    await p.waitForTimeout(100);
+    const muted = await p.evaluate(() => [Store.track('V1').mute, Engine.pools.video.find(x => x.clipId)?.gain.gain.value]);
+    if (!muted[0] || muted[1] !== 0) fail(`${w}x${h} mute V1 ${muted}`);
+    await p.click('[aria-label="Mute V1"]');
+    if (errors.length) fail(`${w}x${h} errors: ` + errors.join(' | '));
+    console.log(`scrub ${w}x${h}: t=${r.t.toFixed(3)} (exp ${exp.toFixed(3)}) video=${r.vt.toFixed(3)} thumbs=${r.thumbs} inertia ${tUp.toFixed(2)}->${tAfter.toFixed(2)} (${fAfter - fUp} preview frames) zoom ${pxps.toFixed(0)}->${px2.toFixed(0)}`);
+    await ctx.close();
+  }
+}
+
+
+// Editing with mouse and with touch, both layouts (v0.4.0+).
+if (+version.split('.')[1] >= 4) {
+  for (const input of ['mouse', 'touch']) for (const [w, h] of [[1280, 720], [390, 844]]) {
+    const ctx = await browser.newContext({ viewport: { width: w, height: h }, deviceScaleFactor: 1, hasTouch: input === 'touch' });
+    const p = await ctx.newPage();
+    const errors = [];
+    p.on('pageerror', e => errors.push(e.message));
+    await p.goto(full);
+    const cdp = await ctx.newCDPSession(p);
+    const horiz = w > h;
+    const tag = `edit ${input} ${w}x${h}`;
+    await p.evaluate(async () => {
+      const files = [];
+      for (const [n, col] of [['A', '#c33'], ['B', '#3c3'], ['C', '#33c']]) {
+        const c = new OffscreenCanvas(160, 90), g = c.getContext('2d');
+        g.fillStyle = col; g.fillRect(0, 0, 160, 90); g.fillStyle = '#fff'; g.font = '60px sans-serif'; g.fillText(n, 60, 70);
+        files.push(new File([await c.convertToBlob()], n + '.png', { type: 'image/png' }));
+      }
+      await Timeline.importFiles(files);
+    });
+    // Zoom so the 15 s project fills about 80 % of the panel, centered.
+    await p.evaluate(h => { const r = document.querySelector('#timeline .card').getBoundingClientRect(); Timeline.setZoom((h ? r.width : r.height) * 0.8 / 15); Timeline.setView(7.5); }, horiz);
+    await p.waitForTimeout(100);
+    const ids = await p.evaluate(() => Store.project.clips.map(c => c.id));
+    const [A, B, C] = ids;
+    const rect = id => p.evaluate(id => Timeline.clientRect(id), id);
+    const lane = id => p.evaluate(id => Timeline.laneRect(id), id);
+    const order = () => p.evaluate(() => Timeline.ops.onTrack(Store.project, 'V1').map(c => c.id + '@' + +c.start.toFixed(3)).join(' '));
+    const ctr = r => [r.x + r.w / 2, r.y + r.h / 2];
+    const along = (x, y, d) => horiz ? [x + d, y] : [x, y + d];   // move d px on the time axis
+    const tp = (type, x, y) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: type === 'touchEnd' ? [] : [{ x, y }] });
+    async function tap([x, y]) {
+      if (input === 'mouse') await p.mouse.click(x, y);
+      else { await tp('touchStart', x, y); await tp('touchEnd'); }
+      await p.waitForTimeout(80);
+    }
+    async function drag([x0, y0], [x1, y1], { lift = false } = {}) {
+      const steps = 12;
+      if (input === 'mouse') {
+        await p.mouse.move(x0, y0); await p.mouse.down();
+        for (let i = 1; i <= steps; i++) await p.mouse.move(x0 + (x1 - x0) * i / steps, y0 + (y1 - y0) * i / steps);
+        await p.waitForTimeout(150); await p.mouse.up();
+      } else {
+        await tp('touchStart', x0, y0);
+        if (lift) await p.waitForTimeout(500);       // long press
+        for (let i = 1; i <= steps; i++) await tp('touchMove', x0 + (x1 - x0) * i / steps, y0 + (y1 - y0) * i / steps);
+        await p.waitForTimeout(150); await tp('touchEnd');
+      }
+      await p.waitForTimeout(100);
+    }
+    const sel = () => p.evaluate(() => Store.project.selection && Store.project.selection.id);
+    const pxps = await p.evaluate(() => Timeline.pxPerSec);
+
+    // 1. Tap selects; tap on empty space clears.
+    await tap(ctr(await rect(B)));
+    if (await sel() !== B) fail(`${tag}: tap did not select B`);
+    const a2 = await lane('V2');
+    await tap(ctr(a2));
+    if (await sel() !== null) fail(`${tag}: tap on empty did not clear`);
+    // 2. Trim the end of B by +1 s (ripples C), then undo.
+    await tap(ctr(await rect(B)));
+    let r = await rect(B);
+    const endPt = horiz ? [r.x + r.w - 4, r.y + r.h / 2] : [r.x + r.w / 2, r.y + r.h - 4];
+    await drag(endPt, along(...endPt, pxps * 1));
+    let o = await order();
+    if (o !== `${A}@0 ${B}@5 ${C}@11`) fail(`${tag}: trim end ${o}`);
+    await p.click('[data-action="undo"]');
+    o = await order();
+    if (o !== `${A}@0 ${B}@5 ${C}@10`) fail(`${tag}: undo trim ${o}`);
+    // 3. Trim start of B by +1 s (V1: start stays, length shrinks).
+    r = await rect(B);
+    const startPt = horiz ? [r.x + 4, r.y + r.h / 2] : [r.x + r.w / 2, r.y + 4];
+    await drag(startPt, along(...startPt, pxps * 1));
+    o = await order();
+    const inB = await p.evaluate(id => Store.project.clips.find(c => c.id === id).inPoint, B);
+    if (o !== `${A}@0 ${B}@5 ${C}@9` || inB !== 0) fail(`${tag}: trim start ${o} in=${inB} ` + JSON.stringify(await p.evaluate(() => [Timeline.viewTime, Timeline.pxPerSec])) + ' pxps0=' + pxps);   // image: outPoint shrinks
+    await p.click('[data-action="undo"]');
+    // 4. Move A after C (touch: long press first).
+    const ca = ctr(await rect(A));
+    const cc = await rect(C);
+    const target = horiz ? [cc.x + cc.w * 0.8, ca[1]] : [ca[0], cc.y + cc.h * 0.8];
+    if (input === 'mouse') { await p.mouse.move(...ca); await p.mouse.down(); for (let i = 1; i <= 12; i++) await p.mouse.move(ca[0] + (target[0] - ca[0]) * i / 12, ca[1] + (target[1] - ca[1]) * i / 12); }
+    else { await tp('touchStart', ...ca); await p.waitForTimeout(500); for (let i = 1; i <= 12; i++) await tp('touchMove', ca[0] + (target[0] - ca[0]) * i / 12, ca[1] + (target[1] - ca[1]) * i / 12); }
+    await p.waitForTimeout(150);
+    if (shots && input === 'mouse') await p.screenshot({ path: `${shots}/v${version}-move-${w}x${h}.png` });
+    if (input === 'mouse') await p.mouse.up(); else await tp('touchEnd');
+    await p.waitForTimeout(100);
+    o = await order();
+    if (o !== `${B}@0 ${C}@5 ${A}@10`) fail(`${tag}: move on V1 ${o}`);
+    // 5. Move C to V2 (cross-track); V1 closes the gap.
+    const c5 = ctr(await rect(C)), v2 = await lane('V2');
+    const to = horiz ? [c5[0], v2.y + v2.h / 2] : [v2.x + v2.w / 2, c5[1]];
+    await drag(c5, to, { lift: true });
+    o = await order();
+    const cOn = await p.evaluate(id => { const c = Store.project.clips.find(x => x.id === id); return c.trackId + '@' + c.start; }, C);
+    if (o !== `${B}@0 ${A}@5` || cOn !== 'V2@5') fail(`${tag}: cross-track ${o} / C ${cOn}`);
+    // 6. A drop onto an occupied free-track place more than 1 s from a free place is cancelled.
+    const b6 = ctr(await rect(B)), c6 = await rect(C);
+    const to6 = horiz ? [c6.x + c6.w / 2, c6.y + c6.h / 2] : [c6.x + c6.w / 2, c6.y + c6.h / 2];
+    await drag(b6, to6, { lift: true });
+    o = await order();
+    if (o !== `${B}@0 ${A}@5`) fail(`${tag}: invalid drop not cancelled ${o}`);
+    // 7. Split B at 2 s with the Clip panel; duplicate; delete; ripple delete.
+    const rb7 = await rect(B);
+    const s7 = await sel();
+    await tap(ctr(rb7));
+    if (await sel() !== B) fail(`${tag}: tap B before split: rect ${JSON.stringify(rb7)} sel before ${s7} after ${await sel()} ` + JSON.stringify(await p.evaluate(() => [Timeline.viewTime, Timeline.tracks])));
+    await p.evaluate(() => Engine.setTime(2));
+    await p.click('[data-act="split"]');
+    let n = await p.evaluate(() => Store.project.clips.length);
+    if (n !== 4) fail(`${tag}: split (${n} clips) ` + JSON.stringify(await p.evaluate(() => ({ t: Engine.time, sel: Store.project.selection, clips: Store.project.clips.map(c => [c.id, c.trackId, c.start, c.inPoint, c.outPoint]) }))));
+    await p.click('[data-act="duplicate"]');
+    n = await p.evaluate(() => Store.project.clips.length);
+    if (n !== 5) fail(`${tag}: duplicate (${n} clips)`);
+    await p.click('[data-act="remove"]');
+    n = await p.evaluate(() => [Store.project.clips.length, Store.projectEnd()]);
+    if (n[0] !== 4 || n[1] !== 10) fail(`${tag}: delete ${n}`);
+    // 8. Undo all the way, then redo once.
+    for (let i = 0; i < 5; i++) await p.click('[data-action="undo"]');   // delete, duplicate, split, 2 moves
+    o = await order();
+    if (o !== `${A}@0 ${B}@5 ${C}@10`) fail(`${tag}: undo to start ${o}`);
+    await p.click('[data-action="undo"]');                                   // the import
+    if (await order() !== '' || !(await p.isDisabled('[data-action="undo"]'))) fail(`${tag}: undo import`);
+    await p.click('[data-action="redo"]');
+    if (await order() !== `${A}@0 ${B}@5 ${C}@10`) fail(`${tag}: redo import`);
+    if (errors.length) fail(`${tag} errors: ` + errors.join(' | '));
+    console.log(`${tag}: done`);
+    await ctx.close();
+  }
+}
+
+
+// Two stacked clips composite in real time; Transform/Compositing/Color panels drive them (v0.5.0+).
+if (+version.split('.')[1] >= 5) {
+  for (const [w, h] of [[1280, 720], [390, 844]]) {
+    const { p, ctx, errors } = await page(full, { width: w, height: h });
+    const tag = `composite ${w}x${h}`;
+    const b64 = await makeWebm(p, 3);
+    // V1: video. V2: image, left half opaque red, right half transparent.
+    await p.evaluate(async (b64) => {
+      const bin = atob(b64), u = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i);
+      const oc = new OffscreenCanvas(320, 180), g = oc.getContext('2d');
+      g.fillStyle = '#ff0000'; g.fillRect(0, 0, 160, 180);
+      await Timeline.importFiles([new File([u], 'v.webm', { type: 'video/webm' }), new File([await oc.convertToBlob()], 'over.png', { type: 'image/png' })]);
+      const img = Store.project.clips[1];
+      Timeline.ops.move(Store.project, img.id, { trackId: 'V2', start: 0 });
+      Store.commit('Move');
+      Store.select(img.id);
+      Engine.setTime(1);
+    }, b64);
+    for (const id of ['transform', 'compositing', 'color']) {
+      const open = await p.getAttribute(`[data-panel="${id}"]`, 'data-open');
+      if (open === null) await p.click(`#dp-head-${id}`);
+    }
+    await p.waitForTimeout(300);
+    // Read a preview pixel from a screenshot (the WebGL canvas does not keep its buffer).
+    async function pixel(fx, fy) {
+      const box = await p.locator('#preview-canvas').boundingBox();
+      const png = await p.screenshot({ clip: { x: box.x + box.width * fx - 1, y: box.y + box.height * fy - 1, width: 3, height: 3 } });
+      return p.evaluate(async b => {
+        const bin = atob(b), u = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i);
+        const bm = await createImageBitmap(new Blob([u], { type: 'image/png' }));
+        const c = new OffscreenCanvas(bm.width, bm.height), g = c.getContext('2d'); g.drawImage(bm, 0, 0);
+        return [...g.getImageData(1, 1, 1, 1).data.slice(0, 3)];
+      }, png.toString('base64'));
+    }
+    const vid = await pixel(0.75, 0.5);        // right half: video shows through the transparent part
+    const over = await pixel(0.25, 0.5);       // left half: red image over the video
+    if (!(over[0] > 200 && over[1] < 40 && over[2] < 40)) fail(`${tag}: red overlay ${over}`);
+    if (vid[0] > 200 && vid[1] < 40) fail(`${tag}: transparent half is red ${vid}`);
+    // Blend mode multiply via the select: red * video color.
+    await p.selectOption('.dp-select', 'multiply');
+    await p.waitForTimeout(150);
+    const mul = await pixel(0.25, 0.5);
+    const blend = await p.evaluate(() => Store.selectedClip().blend);
+    if (blend !== 'multiply' || mul[1] > 30 || mul[2] > 30) fail(`${tag}: multiply ${blend} ${mul}`);
+    // Opacity slider drag: one undo step.
+    const undoBefore = await p.evaluate(() => Store.canUndo);
+    const sl = p.locator('[data-param="opacity"] .sl-range');
+    const sb = await sl.boundingBox();
+    await sl.scrollIntoViewIfNeeded();
+    const sb2 = await sl.boundingBox();
+    await p.mouse.move(sb2.x + sb2.width - 10, sb2.y + sb2.height / 2); await p.mouse.down();
+    for (let i = 1; i <= 8; i++) await p.mouse.move(sb2.x + sb2.width - 10 - i * (sb2.width * 0.5 - 10) / 8, sb2.y + sb2.height / 2);
+    await p.mouse.up();
+    const op = await p.evaluate(() => Store.selectedClip().params.opacity);
+    if (!(op > 40 && op < 60)) fail(`${tag}: opacity drag ${op}`);
+    await p.click('[data-action="undo"]');
+    const opU = await p.evaluate(() => Store.selectedClip().params.opacity);
+    if (opU !== 100) fail(`${tag}: one undo restores opacity (${opU})`);
+    // Type an exact value: scale 50.
+    await p.click('[data-param="scale"] .sl-val');
+    await p.fill('.sl-edit', '50'); await p.keyboard.press('Enter');
+    const sc = await p.evaluate(() => Store.selectedClip().params.scale);
+    if (sc !== 50) fail(`${tag}: typed scale ${sc}`);
+    // Double-tap the label resets.
+    await p.click('[data-param="scale"] .sl-label'); await p.click('[data-param="scale"] .sl-label');
+    const sc2 = await p.evaluate(() => Store.selectedClip().params.scale);
+    if (sc2 !== 100) fail(`${tag}: double-tap reset ${sc2}`);
+    // Fill and flip buttons.
+    await p.click('.dp-btn:text-is("Fill")');
+    await p.click('.dp-btn:text-is("Flip H")');
+    const tr = await p.evaluate(() => { const c = Store.selectedClip(); return c.fit + ',' + c.flipH; });
+    if (tr !== 'fill,true') fail(`${tag}: fit/flip ${tr}`);
+    // Flip H moves the red half to the right.
+    await p.selectOption('.dp-select', 'normal');
+    await p.waitForTimeout(150);
+    const flipped = await pixel(0.75, 0.5);
+    if (!(flipped[0] > 200 && flipped[1] < 40)) fail(`${tag}: flip H ${flipped}`);
+    // Real time: play with two layers.
+    await p.click('[data-action="first"]');
+    const f0 = await p.evaluate(() => { window.__raf = 0; (function c() { window.__raf++; requestAnimationFrame(c); })(); return Engine.stats.frames; });
+    await p.click('[data-action="play"]');
+    await p.waitForTimeout(1500);
+    const f1 = await p.evaluate(() => Engine.stats.frames);
+    const raf = await p.evaluate(() => window.__raf), played = await p.evaluate(() => Engine.time);
+    if (shots) await p.screenshot({ path: `${shots}/v${version}-composite-${w}x${h}.png` });
+    await p.click('[data-action="play"]');
+    // The renderer must keep up with every frame the browser offers, and the clock must keep real time.
+    // (The absolute rate here is bounded by software GL at DPR 2; it is logged, not asserted.)
+    if (f1 - f0 < 0.75 * raf) fail(`${tag}: drew ${f1 - f0} of ${raf} browser frames with 2 layers`);
+    if (played < 1.35) fail(`${tag}: clock advanced ${played.toFixed(2)} s in 1.5 s`);
+    if (errors.length) fail(`${tag} errors: ` + errors.join(' | '));
+    console.log(`${tag}: overlay ${over} video ${vid} multiply ${mul} opacity ${op} frames/1.5s ${f1 - f0} of ${raf}`);
+    await ctx.close();
+  }
+}
+
+
+// Keyframes: slider row buttons, auto-key, interpolation in the preview and during playback (v0.6.0+).
+if (+version.split('.')[1] >= 6) {
+  for (const [w, h] of [[1280, 720], [390, 844]]) {
+    const { p, ctx, errors } = await page(full, { width: w, height: h });
+    const tag = `keys ${w}x${h}`;
+    await p.evaluate(async () => {
+      const oc = new OffscreenCanvas(320, 180), g = oc.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, 320, 180);
+      await Timeline.importFiles([new File([await oc.convertToBlob()], 'white.png', { type: 'image/png' })]);
+      Store.select(Store.project.clips[0].id); Engine.setTime(0);
+    });
+    if (await p.getAttribute('[data-panel="compositing"]', 'data-open') === null) await p.click('#dp-head-compositing');
+    const row = '[data-param="opacity"]';
+    await p.locator(row).scrollIntoViewIfNeeded();
+    const keysOf = () => p.evaluate(() => JSON.stringify((Store.selectedClip().keys.opacity || []).map(k => [+k.t.toFixed(3), +k.v.toFixed(1)])));
+    const st = () => p.evaluate(r => { const q = s => document.querySelector(r + ' ' + s); return [q('.sl-key').getAttribute('aria-pressed'), q('.sl-prev').hidden, q('.sl-prev').disabled, q('.sl-next').disabled, q('.sl-val').textContent].join(','); }, row);
+    if (await st() !== 'false,true,true,true,100%') fail(`${tag}: initial row ${await st()}`);
+    // + at t=0: first key.
+    await p.click(`${row} .sl-key`);
+    if (await keysOf() !== '[[0,100]]') fail(`${tag}: add key ${await keysOf()}`);
+    if (await st() !== 'true,false,true,true,100%') fail(`${tag}: on key ${await st()}`);
+    // Move to t=2 and drag the slider to the left end: auto-key.
+    await p.evaluate(() => Engine.setTime(2));
+    await p.waitForTimeout(50);
+    if (!(await st()).startsWith('false,false,false,true')) fail(`${tag}: off key ${await st()}`);
+    const sl = p.locator(`${row} .sl-range`), sb = await sl.boundingBox();
+    await p.mouse.move(sb.x + sb.width * 0.6, sb.y + sb.height / 2); await p.mouse.down();
+    for (let i = 1; i <= 6; i++) await p.mouse.move(sb.x + sb.width * (0.6 - i * 0.12), sb.y + sb.height / 2);
+    await p.mouse.up();
+    if (await keysOf() !== '[[0,100],[2,0]]') fail(`${tag}: auto-key ${await keysOf()}`);
+    await p.click('[data-action="undo"]');
+    if (await keysOf() !== '[[0,100]]') fail(`${tag}: one undo removes the auto-key ${await keysOf()}`);
+    await p.click('[data-action="redo"]');
+    // Between keys: value and preview follow the playhead.
+    await p.evaluate(() => Engine.setTime(1));
+    await p.waitForTimeout(200);
+    const v1 = (await st()).split(',')[4];
+    if (v1 !== '50%') fail(`${tag}: value at t=1 ${v1}`);
+    const box = await p.locator('#preview-canvas').boundingBox();
+    const png = await p.screenshot({ clip: { x: box.x + box.width / 2, y: box.y + box.height / 2, width: 1, height: 1 } });
+    const px = await p.evaluate(async b64 => { const u = Uint8Array.from(atob(b64), c => c.charCodeAt(0)); const bm = await createImageBitmap(new Blob([u])); const c = new OffscreenCanvas(1, 1), g = c.getContext('2d'); g.drawImage(bm, 0, 0); return g.getImageData(0, 0, 1, 1).data[0]; }, png.toString('base64'));
+    if (Math.abs(px - 128) > 12) fail(`${tag}: preview at 50% opacity ${px}`);
+    // Type a value off a key: adds a key there.
+    await p.click(`${row} .sl-val`);
+    const eo = await p.evaluate(() => { const d = document.getElementById('drawer').getBoundingClientRect(); return [...document.querySelectorAll('#drawer .sl-top *')].filter(e => e.getBoundingClientRect().right > d.right + 0.5).map(e => e.className); });
+    if (eo.length) fail(`${tag}: value box row past the edge: ${eo}`);
+    await p.fill('.sl-edit', '80'); await p.keyboard.press('Enter');
+    if (await keysOf() !== '[[0,100],[1,80],[2,0]]') fail(`${tag}: typed key ${await keysOf()}`);
+    // Double-tap the label on a key: that key goes to the default.
+    await p.click(`${row} .sl-label`); await p.click(`${row} .sl-label`);
+    if (await keysOf() !== '[[0,100],[1,100],[2,0]]') fail(`${tag}: reset key ${await keysOf()}`);
+    // ◀ ▶ jump between keys; ◆ removes.
+    await p.click(`${row} .sl-prev`);
+    if (await p.evaluate(() => Engine.time) !== 0) fail(`${tag}: prev`);
+    await p.click(`${row} .sl-next`); await p.click(`${row} .sl-next`);
+    if (await p.evaluate(() => Engine.time) !== 2) fail(`${tag}: next twice`);
+    await p.click(`${row} .sl-key`);
+    if (await keysOf() !== '[[0,100],[1,100]]') fail(`${tag}: remove key ${await keysOf()}`);
+    await p.click('[data-action="undo"]');
+    // Nothing in the drawer may be scrolled or overflow sideways (narrow drawer in vertical mode).
+    const sx = await p.evaluate(() => {
+      const o = [];
+      for (const e of document.querySelectorAll('#drawer, #drawer *')) if (e.scrollLeft) o.push(`${e.id || e.className} scrolled ${e.scrollLeft}`);
+      const d = document.getElementById('drawer').getBoundingClientRect();
+      for (const e of document.querySelectorAll('#drawer .sl-top *')) { const r = e.getBoundingClientRect(); if (r.width && r.right > d.right + 0.5) o.push(`${e.className} past the edge`); }
+      return o;
+    });
+    if (sx.length) fail(`${tag}: drawer sideways: ${sx.slice(0, 3).join('; ')}`);
+    // Keyframe dots on the selected clip are drawn on the timeline.
+    if (shots) await p.screenshot({ path: `${shots}/v${version}-keys-${w}x${h}.png` });
+    // Playback: the drawn opacity matches the curve at every frame.
+    const bad = await p.evaluate(async () => {
+      const c = Store.selectedClip(), errs = [];
+      Engine.setTime(0); Engine.unlock(); await Engine.play();
+      await new Promise(res => {
+        const t0 = performance.now();
+        (function f() {
+          const L = Engine.layers();
+          if (L !== 'wait' && L.length) {
+            const t = Engine.time, want = t <= 1 ? 100 : t >= 2 ? 0 : 100 - 100 * (t - 1);
+            if (Math.abs(L[0].params.opacity - want) > 0.01) errs.push([t, L[0].params.opacity, want]);
+          }
+          if (performance.now() - t0 < 2500) requestAnimationFrame(f); else res();
+        })();
+      });
+      Engine.pause();
+      return errs.slice(0, 3);
+    });
+    if (bad.length) fail(`${tag}: playback curve ${JSON.stringify(bad)}`);
+    if (errors.length) fail(`${tag} errors: ` + errors.join(' | '));
+    console.log(`${tag}: keys ${await keysOf()} preview@50% ${px}`);
+    await ctx.close();
+  }
+}
+
+
+// Audio: mix of a video's audio and an audio clip, in sync; mutes, detach, fades, tracks (v0.7.0+).
+if (+version.split('.')[1] >= 7) {
+  for (const [w, h] of [[1280, 720], [390, 844]]) {
+    const { p, ctx, errors } = await page(full, { width: w, height: h });
+    const tag = `audio ${w}x${h}`;
+    await p.evaluate(async () => {
+      async function rec(sec, video, freq) {
+        const ac = new AudioContext(); const o = ac.createOscillator(); o.frequency.value = freq; const d = ac.createMediaStreamDestination(); o.connect(d); o.start();
+        let tracks = [...d.stream.getAudioTracks()], raf, c, g;
+        if (video) {
+          c = document.createElement('canvas'); c.width = 160; c.height = 90; g = c.getContext('2d'); tracks = [...c.captureStream(30).getVideoTracks(), ...tracks];
+          const t0 = performance.now(); (function f() { g.fillStyle = `hsl(${(performance.now() - t0) / 5 % 360} 70% 50%)`; g.fillRect(0, 0, 160, 90); raf = requestAnimationFrame(f); })();
+        }
+        const r = new MediaRecorder(new MediaStream(tracks), { mimeType: video ? 'video/webm;codecs=vp8,opus' : 'audio/webm;codecs=opus' });
+        const parts = []; r.ondataavailable = e => parts.push(e.data); r.start(250);
+        await new Promise(x => setTimeout(x, sec * 1000)); r.stop(); await new Promise(x => r.onstop = x); cancelAnimationFrame(raf); o.stop(); ac.close();
+        return new File(parts, video ? 'tone.webm' : 'music.webm', { type: video ? 'video/webm' : 'audio/webm' });
+      }
+      await Timeline.importFiles([await rec(4, true, 440), await rec(4, false, 880)]);
+      await Media.whenPeaksDone();
+      Engine.setTime(0);
+    });
+    // Play, check that every active element follows the clock, and measure the mix level.
+    const measure = ms => p.evaluate(async ms => {
+      Engine.unlock();
+      const { ctx, master } = Engine.audio;
+      const an = ctx.createAnalyser(); an.fftSize = 2048; master.connect(an);
+      const buf = new Float32Array(an.fftSize);
+      Engine.setTime(0); await Engine.play();
+      const t0 = performance.now(); let drift = 0, rms = 0, n = 0; const active = new Set();
+      await new Promise(res => (function f() {
+        if (performance.now() - t0 > 300) {
+          for (const pool of [Engine.pools.video, Engine.pools.audio]) for (const e of pool) {
+            if (!e.clipId || e.el.paused) continue;
+            const c = Store.project.clips.find(x => x.id === e.clipId);
+            if (!c || Engine.time < c.start || Engine.time >= Store.clipEnd(c)) continue;
+            active.add(c.trackId);
+            drift = Math.max(drift, Math.abs(e.el.currentTime - Engine.sourceTime(c, Engine.time, Media.get(c.mediaId))));
+          }
+          an.getFloatTimeDomainData(buf); let q = 0; for (const v of buf) q += v * v; rms += Math.sqrt(q / buf.length); n++;
+        }
+        if (performance.now() - t0 < ms) requestAnimationFrame(f); else res();
+      })());
+      Engine.pause(); master.disconnect(an);
+      return { drift, rms: rms / Math.max(1, n), active: [...active].sort().join(',') };
+    }, ms);
+    let r = await measure(1500);
+    if (r.active !== 'A1,V1') fail(`${tag}: active ${r.active}`);
+    if (r.drift > 0.1) fail(`${tag}: drift ${r.drift}`);
+    if (!(r.rms > 0.05)) fail(`${tag}: no audio in the mix ${r.rms}`);
+    const mixed = r.rms;
+    // Track mute on both: silence.
+    await p.click('[aria-label="Mute V1"]'); await p.click('[aria-label="Mute A1"]');
+    r = await measure(800);
+    if (r.rms > 0.002) fail(`${tag}: muted tracks not silent ${r.rms}`);
+    await p.click('[data-action="undo"]'); await p.click('[data-action="undo"]');
+    // Detach audio from the video (A1 is busy: goes to A2), then the video itself is silent.
+    await p.evaluate(() => Store.select(Store.project.clips[0].id));
+    await p.click('.dp-btn[data-act="detachAudio"]');
+    const det = await p.evaluate(() => { const c = Store.selectedClip(); return `${c.type}@${c.trackId} video detached ${Store.project.clips[0].audioDetached} panel ${!document.querySelector('[data-panel="audio"]').hidden}`; });
+    if (det !== 'audio@A2 video detached true panel true') fail(`${tag}: detach ${det}`);
+    if (await p.evaluate(() => Engine.gainAt(Store.project.clips[0], 1)) !== 0) fail(`${tag}: detached video not silent`);
+    await p.click('[aria-label="Mute A2"]');        // only the music clip on A1 is audible now
+    r = await measure(1500);
+    if (r.active !== 'A1,A2,V1') fail(`${tag}: active after detach ${r.active}`);
+    if (r.drift > 0.1) fail(`${tag}: drift after detach ${r.drift}`);
+    if (!(r.rms > 0.02 && r.rms < mixed - 0.05)) fail(`${tag}: one tone only ${r.rms} (both ${mixed})`);
+    await p.click('[data-action="undo"]');
+    // Audio panel on the detached clip: volume, fades (typed), clip mute.
+    if (await p.getAttribute('[data-panel="audio"]', 'data-open') === null) await p.click('#dp-head-audio');
+    for (const [param, v] of [['fadeIn', '1'], ['fadeOut', '9'], ['volume', '50']]) {
+      await p.locator(`[data-param="${param}"]`).scrollIntoViewIfNeeded();
+      await p.click(`[data-param="${param}"] .sl-val`); await p.fill('.sl-edit', v); await p.keyboard.press('Enter');
+    }
+    const f = await p.evaluate(() => { const c = Store.selectedClip(); return [c.fadeIn, c.fadeOut, c.params.volume, Engine.gainAt(c, 0.5)].join(','); });
+    const want = await p.evaluate(() => { const c = Store.selectedClip(); return [1, +(Store.clipEnd(c) - c.start - 1).toFixed(2), 50, 0.25].join(','); });
+    if (f !== want) fail(`${tag}: fades ${f} (fade out limited to the clip length minus the fade in)`);
+    if (await p.locator('[data-param="fadeIn"] .sl-keys').isVisible()) fail(`${tag}: fades must not have keyframe buttons`);
+    await p.click('[data-panel="audio"] .dp-btn:text-is("Mute")');
+    if (await p.evaluate(() => Store.selectedClip().mute) !== true) fail(`${tag}: clip mute`);
+    // Audio tracks exist only when used: a new audio file at the playhead goes to a new track (A1, A2 busy).
+    await p.evaluate(async () => {
+      const ac = new AudioContext(), o = ac.createOscillator(), d = ac.createMediaStreamDestination(); o.connect(d); o.start();
+      const r = new MediaRecorder(d.stream, { mimeType: 'audio/webm;codecs=opus' }), parts = []; r.ondataavailable = e => parts.push(e.data);
+      r.start(250); await new Promise(x => setTimeout(x, 1500)); r.stop(); await new Promise(x => r.onstop = x); o.stop(); ac.close();
+      Engine.setTime(1);
+      await Timeline.importFiles([new File(parts, 'voice.webm', { type: 'audio/webm' })]);
+    });
+    const tr = await p.evaluate(() => { const c = Store.project.clips[Store.project.clips.length - 1]; return `${c.trackId}@${c.start} ` + Store.project.tracks.map(t => t.id).join(','); });
+    if (tr !== 'A3@1 V1,V2,A1,A2,A3') fail(`${tag}: audio import at the playhead ${tr}`);
+    await p.click('[data-action="undo"]');
+    const tr2 = await p.evaluate(() => Store.project.tracks.map(t => t.id).join(','));
+    if (tr2 !== 'V1,V2,A1,A2') fail(`${tag}: undo import removes the track ${tr2}`);
+    // Drag the A1 clip onto the "New" lane that shows during an audio move: A1 empties and is removed,
+    // so the clips swap tracks (A1: detached tone, A2: music).
+    await p.waitForTimeout(100);
+    const music = await p.evaluate(() => Store.project.clips.find(c => c.trackId === 'A1').id);
+    const mr = await p.evaluate(id => Timeline.clientRect(id), music);
+    const x0 = mr.x + Math.min(mr.w / 2, 60), y0 = mr.y + Math.min(mr.h / 2, 60);
+    await p.mouse.move(x0, y0); await p.mouse.down();
+    await p.mouse.move(x0 + 3, y0 + 3); await p.mouse.move(x0 + 6, y0 + 6);
+    await p.waitForTimeout(100);
+    const nl = await p.evaluate(() => { const t = Timeline.tracks.find(x => x.phantom); return t && { id: t.id, r: Timeline.laneRect(t.id) }; });
+    if (!nl || nl.id !== 'A3') fail(`${tag}: new-track lane during an audio move ${JSON.stringify(nl)}`);
+    if (nl) {
+      const horiz = w > h;
+      const tx = horiz ? x0 + 6 : nl.r.x + nl.r.w / 2, ty = horiz ? nl.r.y + nl.r.h / 2 : y0 + 6;
+      for (let i = 1; i <= 8; i++) await p.mouse.move(x0 + 6 + (tx - x0 - 6) * i / 8, y0 + 6 + (ty - y0 - 6) * i / 8);
+    }
+    await p.mouse.up();
+    await p.waitForTimeout(100);
+    const sw = await p.evaluate(m => `${Store.project.clips.find(c => c.id === m).trackId} ` + Store.project.tracks.map(t => t.id).join(',') + ' ' + Timeline.tracks.some(t => t.phantom), music);
+    if (sw !== 'A2 V1,V2,A1,A2 false') fail(`${tag}: drop on the new lane ${sw}`);
+    if (shots) await p.screenshot({ path: `${shots}/v${version}-audio-${w}x${h}.png` });
+    if (errors.length) fail(`${tag} errors: ` + errors.join(' | '));
+    console.log(`${tag}: mix rms ${mixed.toFixed(3)}, one tone ${r.rms.toFixed(3)}, drift ${r.drift.toFixed(3)} s, fades ${f}, tracks ${sw}`);
+    await ctx.close();
+  }
+}
+
+// Text clips and transitions: T button, Text panel, fonts, Transition panel, bow-tie, preview (v0.8.0+).
+if (+version.split('.')[1] >= 8) {
+  for (const [w, h] of [[1280, 720], [390, 844]]) {
+    const { p, ctx, errors } = await page(full, { width: w, height: h });
+    const tag = `text+transitions ${w}x${h}`;
+    async function pixel(fx, fy) {
+      const box = await p.locator('#preview-canvas').boundingBox();
+      const png = await p.screenshot({ clip: { x: box.x + box.width * fx - 1, y: box.y + box.height * fy - 1, width: 3, height: 3 } });
+      return p.evaluate(async b => {
+        const u = Uint8Array.from(atob(b), c => c.charCodeAt(0));
+        const bm = await createImageBitmap(new Blob([u], { type: 'image/png' }));
+        const c = new OffscreenCanvas(bm.width, bm.height), g = c.getContext('2d'); g.drawImage(bm, 0, 0);
+        return [...g.getImageData(1, 1, 1, 1).data.slice(0, 3)];
+      }, png.toString('base64'));
+    }
+    const near = (a, b, tol = 6) => a.every((v, i) => Math.abs(v - b[i]) <= tol);
+    const text = () => p.evaluate(() => { const c = Store.selectedClip(); return c && c.text && { ...c.text, type: c.type, track: c.trackId }; });
+    // T button: a text clip on V2 at the playhead, selected, Text panel open.
+    // Add menu: the + at the end and the + above the track headers open it; Escape and a tap outside close it.
+    await p.click('#tl-plus');
+    if (await p.isHidden('#tl-menu')) fail(`${tag}: + does not open the menu`);
+    await p.keyboard.press('Escape');
+    if (!(await p.isHidden('#tl-menu'))) fail(`${tag}: Escape does not close the menu`);
+    await p.click('#tl-here');
+    const hb = await p.locator('#tl-here').boundingBox(), mb = await p.locator('#tl-menu').boundingBox();
+    if (hb.width < 30 || hb.height < 18) fail(`${tag}: header + too small ${JSON.stringify(hb)}`);
+    if (!mb || mb.width < 100) fail(`${tag}: menu ${JSON.stringify(mb)}`);
+    await p.mouse.click(5, 5);
+    if (!(await p.isHidden('#tl-menu'))) fail(`${tag}: tap outside does not close the menu`);
+    // + above the headers, Text: a text clip at the playhead on V2.
+    await p.click('#tl-here'); await p.click('#tl-menu [data-add="text"]');
+    let t = await text();
+    if (!t || t.type !== 'text' || t.track !== 'V2' || t.font !== 'Montserrat') fail(`${tag}: add text ${JSON.stringify(t)}`);
+    // + at the end, Text: a text clip at the end of V1.
+    await p.click('#tl-plus'); await p.click('#tl-menu [data-add="text"]');
+    const t2 = await p.evaluate(() => { const c = Store.selectedClip(); return { track: c.trackId, start: c.start, n: Store.project.clips.length }; });
+    if (t2.track !== 'V1' || t2.start !== 0 || t2.n !== 2) fail(`${tag}: text at the end ${JSON.stringify(t2)}`);
+    await p.evaluate(() => { Store.undo(); Store.select(Store.project.clips[0].id); });
+    if (await p.getAttribute('[data-panel="text"]', 'data-open') === null) fail(`${tag}: Text panel not open`);
+    // Typing is one undo step.
+    await p.locator('.dp-textarea').fill('Hi there');
+    await p.locator('.dp-info').click();
+    t = await text();
+    if (t.content !== 'Hi there') fail(`${tag}: text content ${t.content}`);
+    await p.evaluate(() => Store.undo());
+    if ((await text()).content !== 'Title') fail(`${tag}: undo text`);
+    await p.evaluate(() => Store.redo());
+    await p.selectOption('[aria-label="Font"]', 'Oswald');
+    await p.locator('[data-panel="text"] .dp-btn', { hasText: 'Shadow' }).click();
+    t = await text();
+    if (t.font !== 'Oswald' || !t.shadow) fail(`${tag}: font/shadow ${JSON.stringify(t)}`);
+    // Background box only (a space): the preview shows the box color at 60 %.
+    await p.locator('.dp-textarea').fill(' ');
+    await p.locator('.dp-info').click();
+    await p.locator('[data-panel="text"] .dp-btn', { hasText: 'Background box' }).click();
+    await p.fill('input[aria-label="Box color"]', '#ff0000');
+    await p.evaluate(() => Engine.setTime(1));
+    await p.waitForTimeout(300);
+    const boxPx = await pixel(0.5, 0.5);
+    if (!near(boxPx, [153, 0, 0])) fail(`${tag}: text box pixel ${boxPx}`);
+    // Load a font file (the embedded Nunito bytes stand in for a user file).
+    const fontB64 = await p.evaluate(async () => {
+      const rule = [...document.styleSheets[0].cssRules].find(r => r instanceof CSSFontFaceRule && /Nunito/.test(r.style.fontFamily));
+      const url = /url\("?([^")]+)"?\)/.exec(rule.style.getPropertyValue('src'))[1];
+      return url.split(',')[1];
+    });
+    const chooser = p.waitForEvent('filechooser');
+    await p.locator('.dp-btn', { hasText: 'Load font' }).click();
+    await (await chooser).setFiles({ name: 'My Font.woff2', mimeType: 'font/woff2', buffer: Buffer.from(fontB64, 'base64') });
+    await p.waitForFunction(() => Store.project.fonts.length === 1, null, { timeout: 5000 }).catch(() => {});
+    const lf = await p.evaluate(() => ({ fonts: Store.project.fonts, font: Store.selectedClip().text.font,
+      shown: document.querySelector('[aria-label="Font"]').selectedOptions[0]?.textContent }));
+    if (lf.fonts.length !== 1 || lf.font !== lf.fonts[0].family || lf.shown !== 'My Font') fail(`${tag}: load font ${JSON.stringify(lf)}`);
+    if (shots) await p.screenshot({ path: `${shots}/v${version}-text-${w}x${h}.png` });
+
+    // Transitions between two images on V1 (images have unlimited handles).
+    await p.evaluate(async () => {
+      Store.reset(); Media.clear(); Engine.setTime(0);
+      const png = async col => { const c = new OffscreenCanvas(320, 180), g = c.getContext('2d'); g.fillStyle = col; g.fillRect(0, 0, 320, 180); return new File([await c.convertToBlob()], col.slice(1) + '.png', { type: 'image/png' }); };
+      await Timeline.importFiles([await png('#ff0000'), await png('#0000ff')]);
+      Engine.setTime(2.5);
+    });
+    await p.waitForTimeout(200);
+    const r0 = await p.evaluate(() => Timeline.clientRect(Store.project.clips[0].id));
+    await p.mouse.click(r0.x + r0.w * 0.3, r0.y + r0.h / 2);
+    await p.waitForTimeout(100);
+    if (await p.isHidden('[data-panel="transition"]')) fail(`${tag}: Transition panel hidden for a V1 clip`);
+    if (await p.getAttribute('[data-panel="transition"]', 'data-open') === null) await p.click('#dp-head-transition');
+    await p.locator('[data-panel="transition"] .dp-btn', { hasText: 'Add at end' }).click();
+    const tr = await p.evaluate(() => ({ list: Store.project.transitions, sel: Store.project.selection }));
+    if (tr.list.length !== 1 || tr.list[0].duration !== 0.5 || tr.sel.kind !== 'transition') fail(`${tag}: add transition ${JSON.stringify(tr)}`);
+    await p.selectOption('[aria-label="Transition type"]', 'wipeR');
+    await p.click('[data-panel="transition"] .sl-val');
+    await p.keyboard.type('1'); await p.keyboard.press('Enter');
+    const d = await p.evaluate(() => Store.project.transitions[0]);
+    if (d.type !== 'wipeR' || d.duration !== 1) fail(`${tag}: type/duration ${JSON.stringify(d)}`);
+    await p.evaluate(() => Engine.setTime(5));
+    await p.waitForTimeout(300);
+    const L = await pixel(0.25, 0.5), Rr = await pixel(0.75, 0.5);
+    if (!near(L, [0, 0, 255]) || !near(Rr, [255, 0, 0])) fail(`${tag}: wipe right at the cut ${L} ${Rr}`);
+    if (shots) await p.screenshot({ path: `${shots}/v${version}-transition-${w}x${h}.png` });
+    // + above the headers, Media: an image at the playhead on V2.
+    {
+      await p.evaluate(() => Engine.setTime(2));
+      const chooser = p.waitForEvent('filechooser');
+      await p.click('#tl-here'); await p.click('#tl-menu [data-add="media"]');
+      const png = await p.evaluate(async () => { const c = new OffscreenCanvas(32, 32), g = c.getContext('2d'); g.fillStyle = '#0f0'; g.fillRect(0, 0, 32, 32);
+        const u = new Uint8Array(await (await c.convertToBlob()).arrayBuffer()); let b = ''; for (const x of u) b += String.fromCharCode(x); return btoa(b); });
+      await (await chooser).setFiles({ name: 'g.png', mimeType: 'image/png', buffer: Buffer.from(png, 'base64') });
+      await p.waitForFunction(() => Store.project.clips.length === 3, null, { timeout: 5000 }).catch(() => {});
+      const c = await p.evaluate(() => { const c = Store.project.clips[2]; return c && { track: c.trackId, start: c.start }; });
+      if (!c || c.track !== 'V2' || c.start !== 2) fail(`${tag}: media at the playhead ${JSON.stringify(c)}`);
+      await p.evaluate(() => { Store.undo(); Engine.setTime(5); });
+    }
+    // Tap the bow-tie selects the transition; Delete transition removes it; undo brings it back.
+    await p.keyboard.press('Escape');
+    const bt = await p.evaluate(id => Timeline.transitionPoint(id), d.id);
+    await p.mouse.click(bt.x, bt.y);
+    await p.waitForTimeout(100);
+    const sel = await p.evaluate(() => Store.project.selection);
+    if (!sel || sel.kind !== 'transition') fail(`${tag}: bow-tie tap ${JSON.stringify(sel)}`);
+    await p.locator('.dp-btn', { hasText: 'Delete transition' }).click();
+    if (await p.evaluate(() => Store.project.transitions.length) !== 0) fail(`${tag}: delete transition`);
+    await p.click('[data-action="undo"]');
+    if (await p.evaluate(() => Store.project.transitions.length) !== 1) fail(`${tag}: undo delete`);
+
+    // A crossfade between two parts of a video: both elements decode during the transition; playback runs through it.
+    if (w === 1280) {
+      const b64 = await makeWebm(p, 3);
+      const v = await p.evaluate(async b64 => {
+        Store.reset(); Media.clear(); Engine.setTime(0);
+        const u = Uint8Array.from(atob(b64), c => c.charCodeAt(0));
+        await Timeline.importFiles([new File([u], 'v.webm', { type: 'video/webm' })]);
+        const c = Store.project.clips[0];
+        Store.select(c.id);
+        Engine.setTime(1.5); Timeline.actions.split();
+        Store.select(c.id);
+        const r = Timeline.actions.addTransition('end');
+        Engine.setTime(1.5);
+        await new Promise(res => setTimeout(res, 800));
+        const ls = Engine.layers();
+        const ids = Engine.pools.video.filter(e => e.clipId).map(e => e.clipId).sort();
+        return { r, ls: ls === 'wait' ? 'wait' : ls.map(l => !!l.trans), ids, clips: Store.project.clips.map(c => c.id).sort() };
+      }, b64);
+      if (v.r.duration !== 0.5 || JSON.stringify(v.ls) !== '[true]' || JSON.stringify(v.ids) !== JSON.stringify(v.clips)) fail(`${tag}: video transition ${JSON.stringify(v)}`);
+      await p.evaluate(() => Engine.setTime(0.8));
+      const f0 = await p.evaluate(() => Engine.stats.frames);
+      await p.click('[data-action="play"]');
+      await p.waitForTimeout(1500);
+      const s = await p.evaluate(() => ({ t: Engine.time, playing: Engine.playing, frames: Engine.stats.frames }));
+      await p.click('[data-action="play"]');
+      if (!(s.t > 2) || s.frames - f0 < 15) fail(`${tag}: playback through the transition ${JSON.stringify(s)} from ${f0}`);
+      console.log(`${tag}: video crossfade ok, ${s.frames - f0} frames over 1.5 s`);
+    }
+    if (errors.length) fail(`${tag} errors: ` + errors.join(' | '));
+    console.log(`${tag}: box ${boxPx}, wipe ${L}/${Rr}, font ${lf.shown}`);
+    await ctx.close();
+  }
+}
+
+// Error screen when a feature is missing.
+{
+  const ctx = await browser.newContext();
+  await ctx.addInitScript(() => { delete window.VideoEncoder; });
+  const p = await ctx.newPage();
+  await p.goto(min);
+  const txt = await p.evaluate(() => document.getElementById('error-screen').hidden ? '' : document.getElementById('error-screen').innerText);
+  if (!/VideoEncoder/.test(txt) || !/Use Chrome, Edge or Opera/.test(txt)) fail('error screen: ' + txt);
+  else console.log('error screen ok');
+  if (shots) await p.screenshot({ path: `${shots}/v${version}-error.png` });
+  await ctx.close();
+}
+
+await browser.close();
+console.log(failed ? `${failed} failure(s)` : 'all checks passed');
+process.exit(failed ? 1 : 0);
