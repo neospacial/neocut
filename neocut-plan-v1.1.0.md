@@ -2,7 +2,7 @@
 
 Changes from v1.0.0: in-app AAC-LC encoder as a fallback (§8.7), pitch toggle with in-app time stretch (§10), autosave to IndexedDB (§11.4), new phases (§15). No on-preview handles. No proxies. All open questions are closed.
 
-Amendments during the build (user decisions): minimum panel sizes (§2.2), `Preview` module (§1.1), + button moved to phase v0.2.0 (§15), tracks shrink to fit the timeline (§3.2), memory limits for images, thumbnails and waveforms (§7.1), streamed waveforms for large files in phase v0.9.0 (§15).
+Amendments during the build (user decisions): minimum panel sizes (§2.2), `Preview` module (§1.1), + button moved to phase v0.2.0 (§15), tracks shrink to fit the timeline (§3.2), memory limits for images, thumbnails and waveforms (§7.1), streamed waveforms for large files in phase v0.9.0 (§15), clip mute field and audio track buttons (§1.2, §3.2), detach audio placement (§4.2).
 
 Language: ASD-STE100 Simplified Technical English.
 Audience: an LLM coding agent (Claude Code) that builds the app phase by phase.
@@ -105,7 +105,8 @@ Clip = {
   fit: 'fit' | 'fill' | 'native',
   blend: 'normal',
   flipH: false, flipV: false,
-  fadeIn: 0, fadeOut: 0,     // audio fades, seconds
+  fadeIn: 0, fadeOut: 0,     // audio fades, seconds (linear gain; fadeIn + fadeOut <= clip length)
+  mute: false,               // clip mute (Audio panel)
   params: { x, y, scale, rotation, opacity, cropL, cropR, cropT, cropB,
             exposure, brightness, contrast, saturation, temperature, tint, hue,
             volume, pan },
@@ -190,6 +191,7 @@ Top layer first. Horizontal (top to bottom) and vertical (left to right) use the
 `V2, V1, A1, A2 …`
 
 - A narrow track header strip shows track names, mute, and hide toggles.
+- Audio tracks: the last audio track header has a + button (add a track, up to `MAX_AUDIO_TRACKS`). An empty track after A2 has an × button (remove it; later tracks are renumbered).
 - The clip size on the cross axis: video tracks 56 px, audio tracks 36 px (horizontal mode). In vertical mode, split the panel width between the tracks. Minimum 40 px for each track.
 - If the tracks do not fit on the cross axis (for example a phone in landscape, where the timeline can be 120 px), scale all track sizes down by the same factor so that all tracks fit (user decision). There is no scroll on the cross axis.
 
@@ -279,6 +281,8 @@ Top layer first. Horizontal (top to bottom) and vertical (left to right) use the
 | Compositing | Opacity, blend mode | video, image, text |
 | Color | Exposure, brightness, contrast, saturation, temperature, tint, hue, reset | video, image |
 | Audio | Volume, pan, fade in, fade out, mute | video (unless detached), audio |
+
+Detach audio: a new audio clip (same media, times, speed, volume/pan keys) goes on the first audio track that is free for the whole clip range, or on a new audio track if none is free. The video clip stays and is silent. If 4 audio tracks are full, show a notice.
 | Transition | Type, duration, delete | selected transition, or the cut at the playhead |
 | Project | Resolution, frame rate, background color, project name | always |
 | File | Save project, open project, export, new project | always |
