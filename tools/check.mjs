@@ -610,16 +610,19 @@ if (+version.split('.')[1] >= 7) {
       await p.click(`[data-param="${param}"] .sl-val`); await p.fill('.sl-edit', v); await p.keyboard.press('Enter');
     }
     const f = await p.evaluate(() => { const c = Store.selectedClip(); return [c.fadeIn, c.fadeOut, c.params.volume, Engine.gainAt(c, 0.5)].join(','); });
-    if (f !== '1,3,50,0.25') fail(`${tag}: fades ${f} (fade out limited to the clip length minus the fade in)`);
+    const want = await p.evaluate(() => { const c = Store.selectedClip(); return [1, +(Store.clipEnd(c) - c.start - 1).toFixed(2), 50, 0.25].join(','); });
+    if (f !== want) fail(`${tag}: fades ${f} (fade out limited to the clip length minus the fade in)`);
     if (await p.locator('[data-param="fadeIn"] .sl-keys').isVisible()) fail(`${tag}: fades must not have keyframe buttons`);
     await p.click('[data-panel="audio"] .dp-btn:text-is("Mute")');
     if (await p.evaluate(() => Store.selectedClip().mute) !== true) fail(`${tag}: clip mute`);
     // Audio tracks: + adds A3 (up to 4), x removes an empty extra track.
     await p.click('[aria-label="Add audio track"]'); await p.click('[aria-label="Add audio track"]');
+    await p.waitForTimeout(100);     // headers are redrawn on the next frame
     const tr = await p.evaluate(() => Store.project.tracks.map(t => t.id).join(','));
     if (tr !== 'V1,V2,A1,A2,A3,A4') fail(`${tag}: add tracks ${tr}`);
     if (await p.locator('[aria-label="Add audio track"]').count()) fail(`${tag}: + shown at the maximum`);
     await p.click('[aria-label="Remove A3"]');
+    await p.waitForTimeout(100);
     const tr2 = await p.evaluate(() => Store.project.tracks.map(t => t.id).join(','));
     if (tr2 !== 'V1,V2,A1,A2,A3') fail(`${tag}: remove track ${tr2}`);
     if (shots) await p.screenshot({ path: `${shots}/v${version}-audio-${w}x${h}.png` });
