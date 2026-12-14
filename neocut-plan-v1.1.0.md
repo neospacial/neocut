@@ -179,6 +179,7 @@ Rules:
 - One `<canvas>` (WebGL2) fills the 16:9 box at device pixel ratio.
 - The project frame is fit into the box with bars. Bar color is a neutral dark gray, not the project background.
 - Zoom controls: Fit button, zoom slider (10–400%), zoom % readout. They are in the drawer transport bar, not over the preview (user decision):
+- Full view (user decision, v1.3): a button to the left of Fit makes the preview fill the whole browser tab, hiding the timeline and drawer. It is not the browser or device fullscreen. Esc, or a small 50%-opacity X in the top-left corner, returns to the normal layout. The zoom slider is narrowed to fit the button.
   - Horizontal mode: to the left of the play buttons, in the same row.
   - Vertical mode: in their own row above the play buttons.
 - When zoom > fit: two-finger drag pans. Mouse: drag with middle button or Space + drag.
@@ -333,6 +334,8 @@ Label                         value   [◀][◆/+][▶]
 - Label and value are above the slider. The slider uses the full panel width.
 - Tap the value to type an exact number.
 - Double-tap the label to reset that parameter to its default.
+- Double-tap the slider itself also resets it to its default (user decision, v1.3). The reset is one undo step; any value the first tap set is undone with it.
+- In the vertical layout, slider rows are spaced tighter (label sits 2 px above a 30 px slider) (user decision, v1.3).
 - Keyframe buttons: ◀ goes to the previous keyframe, ▶ goes to the next keyframe. These two show only if the parameter has keyframes.
 - The center button shows `+` when the playhead is not on a keyframe of this parameter. It shows `◆` (filled, accent color) when it is.
   - Tap `+`: add a keyframe at the playhead with the current value.

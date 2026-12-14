@@ -131,6 +131,20 @@ svg { display: block; }
 #preview { background: var(--c-preview-bar); }
 #preview .stage { position: relative; width: 100%; height: 100%; }
 #preview canvas { position: absolute; display: block; }
+/* Full view (user decision): the preview fills the tab; the timeline and the drawer are hidden.
+   Not the browser's or the device's full screen. Esc or the X returns. */
+#app[data-full] #preview {
+  left: 0 !important; top: 0 !important; width: 100% !important; height: 100% !important; z-index: 20;
+  padding: var(--sa-t) var(--sa-r) var(--sa-b) var(--sa-l);
+}
+#app[data-full] #timeline, #app[data-full] #drawer { visibility: hidden; }
+.pv-exit {
+  position: absolute; z-index: 1; top: calc(var(--sa-t) + 8px); left: calc(var(--sa-l) + 8px);
+  width: 36px; height: 36px; border-radius: 50%; display: grid; place-items: center;
+  background: rgba(0, 0, 0, .6); color: #fff; opacity: .5;
+}
+.pv-exit:hover, .pv-exit:focus-visible { opacity: .9; }
+.pv-exit svg { width: 18px; height: 18px; }
 
 /* ===== Timeline ===== */
 #timeline .card { touch-action: none; }
@@ -216,6 +230,9 @@ svg { display: block; }
 
 /* Slider rows (§4.3) */
 .sl { padding: 6px 0 2px; }
+/* Vertical (user decision): sliders closer to their labels and to each other. */
+#app[data-mode="vertical"] .sl { padding: 2px 0 0; }
+#app[data-mode="vertical"] .sl-range { height: 30px; }
 .sl-top { display: flex; flex-wrap: wrap; align-items: center; column-gap: 6px; row-gap: 8px; min-height: 24px; }   /* row-gap: room for the key buttons' hit area when wrapped */
 /* Value and keyframe buttons stay together; in a narrow drawer they move under the label, right-aligned. */
 .sl-right { display: flex; align-items: center; gap: 6px; margin-left: auto; }
@@ -356,7 +373,9 @@ svg { display: block; }
 }
 .pv-ctl button { flex: none; height: var(--btn); padding: 0 8px; border-radius: var(--radius-btn); font-weight: 600; color: var(--c-text); }
 .pv-ctl button:hover { background: var(--c-panel-3); }
-.pv-ctl input[type="range"] { flex: 1 1 88px; width: 88px; min-width: 44px; height: var(--btn); margin: 0; accent-color: var(--c-accent); }
+.pv-ctl .pv-full { padding: 0 6px; }
+.pv-ctl .pv-full svg { width: 18px; height: 18px; }
+.pv-ctl input[type="range"] { flex: 1 1 64px; width: 64px; min-width: 36px; height: var(--btn); margin: 0; accent-color: var(--c-accent); }
 .pv-ctl span { flex: none; min-width: 4.5ch; text-align: right; }
 #app[data-mode="horizontal"] .pv-ctl { padding-right: 4px; border-right: 1px solid var(--c-line); }
 #app[data-mode="vertical"] .pv-ctl { flex: 1 1 100%; }
@@ -427,6 +446,7 @@ svg { display: block; }
     <div class="stage">
       <canvas id="preview-canvas"></canvas>
     </div>
+    <button type="button" class="pv-exit" id="pv-exit" aria-label="Exit full view" title="Exit full view (Esc)" hidden><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
   </section>
   <section id="timeline" class="panel" aria-label="Timeline">
     <div class="card">
@@ -455,6 +475,7 @@ svg { display: block; }
     <div class="card">
       <div class="transport" id="transport">
         <div class="pv-ctl" id="pv-ctl">
+          <button type="button" id="pv-full" class="pv-full" aria-label="Full view" title="Full view: the preview fills the tab (Esc to return)"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg></button>
           <button type="button" id="pv-fit" aria-label="Fit preview" title="Fit preview">Fit</button>
           <input type="range" id="pv-zoom" min="10" max="400" step="1" value="100" aria-label="Preview zoom">
           <span id="pv-zoom-val">100%</span>
@@ -3337,6 +3358,20 @@ const Preview = (() => {
     stage.addEventListener('auxclick', e => { if (e.button === 1) e.preventDefault(); });
   }
 
+  // Full view: the preview fills the browser tab (user decision).
+  let full = false;
+  function setFull(on) {
+    on = !!on;
+    if (on === full) return;
+    full = on;
+    const app = document.getElementById('app');
+    app.toggleAttribute('data-full', on);
+    const x = document.getElementById('pv-exit');
+    x.hidden = !on;
+    (on ? x : document.getElementById('pv-full')).focus({ preventScroll: true, focusVisible: false });
+    resize();
+  }
+
   function init() {
     canvas = document.getElementById('preview-canvas');
     stage = canvas.parentElement;
@@ -3345,6 +3380,8 @@ const Preview = (() => {
     slider.min = String(ZOOM_MIN * 100); slider.max = String(ZOOM_MAX * 100);
     slider.addEventListener('input', () => zoomAt(+slider.value / 100));
     document.getElementById('pv-fit').addEventListener('click', setFit);
+    document.getElementById('pv-full').addEventListener('click', () => setFull(true));
+    document.getElementById('pv-exit').addEventListener('click', () => setFull(false));
     Gfx.init(canvas);
     initGestures();
     new ResizeObserver(resize).observe(stage);
@@ -3353,7 +3390,8 @@ const Preview = (() => {
   }
 
   return {
-    init, resize, frameRect, zoomAt, setFit, panBy, fitZoom, zoom, view,
+    init, resize, frameRect, zoomAt, setFit, panBy, fitZoom, zoom, view, setFull,
+    get full() { return full; },
     // Space + drag pans with the mouse. spaceUp() returns true if the Space press was used for a pan.
     spaceDown() { spaceHeld = true; spaceUsed = false; },
     spaceUp() { spaceHeld = false; return spaceUsed; },
@@ -5513,7 +5551,11 @@ const Drawer = (() => {
     }, def.label, commit, def.target);
 
     input.addEventListener('input', () => { const v = fromPos(def, +input.value); set(v, false); show(v); });
-    input.addEventListener('change', () => Store.commit(def.label));     // one undo step per drag (§1.3)
+    let tap = null;            // double-tap on the slider (below)
+    let sliding = false;       // a pointer is on the slider: do not move its thumb from the store
+    input.addEventListener('pointerdown', () => { sliding = true; });
+    for (const ev of ['pointerup', 'pointercancel', 'lostpointercapture']) input.addEventListener(ev, () => { sliding = false; });
+    input.addEventListener('change', () => { if (Store.commit(def.label) && tap) tap.commits++; });   // one undo step per drag (§1.3)
 
     keyB.addEventListener('click', () => {
       const c = Store.selectedClip();
@@ -5553,19 +5595,41 @@ const Drawer = (() => {
       val.replaceWith(box);
       box.focus(); box.select();
     });
-    // Double-tap the label to reset (pointer timing: works for touch and mouse).
+    // Double-tap the label or the slider to reset (pointer timing: works for touch and mouse).
     let lastTap = 0;
     label.addEventListener('pointerup', () => {
       const now = performance.now();
       if (now - lastTap < 350) { set(resetValue(), true); update(); lastTap = 0; }
       else lastTap = now;
     });
+    // On the slider, the taps also move the value: those steps are undone, so the reset is one step.
+    // (The range input sends 'change' around pointerup, so the reset waits one task.)
+    input.addEventListener('pointerdown', e => {
+      const now = performance.now();
+      if (tap && tap.t && now - tap.t < 350 && Math.hypot(e.clientX - tap.x, e.clientY - tap.y) < 24) { tap.second = true; return; }
+      tap = { t: 0, x: e.clientX, y: e.clientY, down: now, commits: 0, second: false };
+    });
+    input.addEventListener('pointerup', e => {
+      if (!tap) return;
+      const now = performance.now(), still = Math.hypot(e.clientX - tap.x, e.clientY - tap.y) < 24;
+      if (tap.second && still) {
+        const t = tap;
+        setTimeout(() => {
+          if (tap === t) tap = null;
+          for (let i = 0; i < Math.min(2, t.commits); i++) Store.undo();
+          set(resetValue(), true); update();
+        }, 0);
+        return;
+      }
+      // A tap, not a drag: short and in place.
+      if (!tap.second && now - tap.down < 300 && Math.hypot(e.clientX - tap.x, e.clientY - tap.y) < 12) tap.t = now; else tap = null;
+    });
 
     let shownState = '';
     function update() {
       const v = current();
       const pos = String(toPos(def, v));
-      if (document.activeElement !== input && input.value !== pos) input.value = pos;
+      if (!sliding && input.value !== pos) input.value = pos;       // not under the finger: follow the value (undo, reset)
       if (val.isConnected) show(v);
       // Keyframe buttons. Written only when their state changes (this runs every frame while playing).
       if (field) return;
@@ -7189,6 +7253,21 @@ const Tests = (() => {
       eq(v1[1].id, id2); eq(v1[1].start, 5); eq(v1[2].start, 10);
       Store.reset();
     });
+    test('Preview: full view fills the tab; Esc and the X return (v1.3)', () => {
+      const app = document.getElementById('app'), pv = document.getElementById('preview');
+      ok(!Preview.full && document.getElementById('pv-exit').hidden);
+      document.getElementById('pv-full').click();
+      ok(Preview.full && app.hasAttribute('data-full'), 'on');
+      const r = pv.getBoundingClientRect();
+      eq([r.left, r.top, Math.round(r.width), Math.round(r.height)].join(','), `0,0,${innerWidth},${innerHeight}`, 'fills the tab');
+      eq(getComputedStyle(document.getElementById('drawer')).visibility, 'hidden', 'drawer hidden');
+      ok(!document.getElementById('pv-exit').hidden, 'X shown');
+      eq(getComputedStyle(document.getElementById('pv-exit')).opacity, '0.5', 'X at 50 %');
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape' }));
+      ok(!Preview.full && !app.hasAttribute('data-full'), 'Esc returns');
+      document.getElementById('pv-full').click(); document.getElementById('pv-exit').click();
+      ok(!Preview.full, 'X returns');
+    });
     test('App panel: thumbnail and waveform settings (v1.2)', () => {
       const keep = ['thumbnails', 'waveforms'].map(k => [k, Env.pref(k)]);
       for (const k of ['thumbnails', 'waveforms']) {
@@ -8230,6 +8309,7 @@ function initKeys() {
     return !!t.closest('input, textarea, select, [contenteditable]');
   };
   window.addEventListener('keydown', e => {
+    if (e.key === 'Escape' && Preview.full && !Jobs.open) { e.preventDefault(); Preview.setFull(false); return; }
     if (typing(e)) return;
     const mod = e.ctrlKey || e.metaKey;
     if (mod && !e.altKey) {

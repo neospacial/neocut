@@ -1319,6 +1319,58 @@ if (+version.split('.')[0] > 1 || (+version.split('.')[0] === 1 && +version.spli
   }
 }
 
+// Double-tap on a slider resets it, in one undo step (v1.3); full view (mouse and touch).
+if (+version.split('.')[0] > 1 || (+version.split('.')[0] === 1 && +version.split('.')[1] >= 3)) {
+  for (const [w, h, input] of [[1280, 720, 'mouse'], [390, 844, 'touch']]) {
+    const tag = `slider reset ${w}x${h} ${input}`;
+    const ctx = await browser.newContext({ viewport: { width: w, height: h }, hasTouch: input === 'touch' });
+    const p = await ctx.newPage();
+    const errors = []; p.on('pageerror', e => errors.push(e.message));
+    await p.goto(full); await p.waitForTimeout(300);
+    const cdp = await ctx.newCDPSession(p);
+    const tp = (type, x, y) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: type === 'touchEnd' ? [] : [{ x, y }] });
+    await p.evaluate(() => { Store.reset(); const c = Store.makeClip({ type: 'text', trackId: 'V2', start: 0, outPoint: 5 }); Store.project.clips.push(c); Store.commit('t'); Store.select(c.id); });
+    await p.click('#dp-head-compositing');
+    await p.waitForTimeout(300);
+    const row = '[data-panel="compositing"] .sl[data-param="opacity"]';
+    await p.click(`${row} .sl-val`); await p.fill('.sl-edit', '50'); await p.keyboard.press('Enter');
+    const op = () => p.evaluate(() => Store.selectedClip().params.opacity);
+    if (await op() !== 50) fail(`${tag}: typed 50 -> ${await op()}`);
+    const rb = await p.locator(`${row} .sl-range`).boundingBox();
+    const x = rb.x + rb.width * 0.25, y = rb.y + rb.height / 2;
+    for (let i = 0; i < 2; i++) {
+      if (input === 'mouse') { await p.mouse.move(x, y); await p.mouse.down(); await p.mouse.up(); }
+      else { await tp('touchStart', x, y); await tp('touchEnd'); }
+      await p.waitForTimeout(90);
+    }
+    await p.waitForTimeout(200);
+    const after = await op();
+    await p.evaluate(() => Store.undo());
+    const undone = await op();
+    if (after !== 100 || undone !== 50) fail(`${tag}: after ${after}, one undo ${undone}`);
+    // A single tap still sets the value.
+    if (input === 'mouse') await p.mouse.click(x, y); else { await tp('touchStart', x, y); await tp('touchEnd'); }
+    await p.waitForTimeout(500);
+    const single = await op();
+    if (!(single > 15 && single < 35)) fail(`${tag}: single tap ${single}`);
+    // Full view: the button left of Fit; the X returns.
+    const fb = await p.locator('#pv-full').boundingBox(), fit = await p.locator('#pv-fit').boundingBox();
+    if (!(fb.x + fb.width <= fit.x + 1 && Math.abs(fb.y - fit.y) < 4)) fail(`${tag}: full button not left of Fit`);
+    if (input === 'mouse') await p.click('#pv-full'); else { await tp('touchStart', fb.x + fb.width / 2, fb.y + fb.height / 2); await tp('touchEnd'); }
+    await p.waitForTimeout(200);
+    const pr = await p.locator('#preview').boundingBox(), cv = await p.locator('#preview-canvas').boundingBox();
+    if (pr.width !== w || pr.height !== h || Math.max(cv.width / w, cv.height / h) < 0.99) fail(`${tag}: full view ${JSON.stringify(pr)} canvas ${JSON.stringify(cv)}`);
+    if (shots) await p.screenshot({ path: `${shots}/v${version}-fullview-${w}x${h}.png` });
+    const xb = await p.locator('#pv-exit').boundingBox();
+    if (input === 'mouse') await p.click('#pv-exit'); else { await tp('touchStart', xb.x + xb.width / 2, xb.y + xb.height / 2); await tp('touchEnd'); }
+    await p.waitForTimeout(200);
+    if (await p.evaluate(() => Preview.full)) fail(`${tag}: X does not return`);
+    console.log(`${tag}: double tap 50 -> ${after} (undo ${undone}), single tap ${single}, full view ok`);
+    if (errors.length) fail(`${tag}: errors ${errors.join(' | ')}`);
+    await ctx.close();
+  }
+}
+
 // Error screen when a feature is missing.
 {
   const ctx = await browser.newContext();
