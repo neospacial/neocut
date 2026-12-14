@@ -3726,7 +3726,7 @@ const Drawer = (() => {
     const m = Media.get(c.mediaId), fps = Store.fps();
     const info = document.createElement('div'); info.className = 'dp-info';
     const name = document.createElement('span');
-    name.textContent = m ? m.name : c.type === 'text' && c.text ? (c.text.content.split('\n')[0] || 'Text') : c.type;
+    name.textContent = m ? m.name : c.type === 'text' && c.text ? (c.text.content.split('\n')[0].trim() || 'Text') : c.type;
     const meta = document.createElement('span');
     meta.textContent = `${c.trackId} · ${formatTimecode(Store.clipEnd(c) - c.start, fps)}`;
     info.append(name, meta);
