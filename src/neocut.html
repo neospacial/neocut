@@ -503,7 +503,7 @@ html[data-reduce-motion] .fx-group > summary::before { transition: none; }
 
 <script>
 'use strict';
-const APP_VERSION = '1.4.0';
+const APP_VERSION = '1.5.0';
 const MAX_VIDEO_TRACKS = 2;   // §1.1
 const MAX_AUDIO_TRACKS = 4;   // §1.1: start with 2
 
@@ -3386,8 +3386,19 @@ const Fx = (() => {
       look: { tint: false, tintColors: ['#ffffff', '#ff7a00'], tintAmount: 100, ageBrightness: 1, offset: 0, offsetAngle: 0 }
     };
   }
-  const KINDS = [['timemap', 'Time Map']];
-  const DEFAULTS = { timemap: timemapDefaults };
+  // Slit Scan settings (neofx settings.js, Mode 2). Pixel numbers (rate, slit width, wave) are in source px
+  // (the clip's own picture), so the look is the same in the preview and the export. Max age in frames.
+  function slitDefaults() {
+    const t = timemapDefaults();
+    return {
+      x: 0.5, y: 0.5, angle: 90, flip: false, width: 1,
+      time: true, rateType: 'constant', rate: 1, rateEnd: 4, curve: 'easeIn', maxAge: 600, sampling: 'sharp', fill: true,
+      warp: { twist: 0, drift: 0, spread: 0, wave: 0, waveLength: 120, waveSpeed: 0 },
+      composite: t.composite, look: { tint: false, tintColors: ['#ffffff', '#ff7a00'], tintAmount: 100, ageBrightness: 1 }
+    };
+  }
+  const KINDS = [['timemap', 'Time Map'], ['slitscan', 'Slit Scan']];
+  const DEFAULTS = { timemap: timemapDefaults, slitscan: slitDefaults };
   // Effects work on pictures: video, image, text and generator clips (§17.3).
   const appliesTo = c => !!c && c.type !== 'audio';
   function make(kind, id) { return { id, kind, on: true, params: DEFAULTS[kind]() }; }
@@ -3402,6 +3413,8 @@ const Fx = (() => {
   }
   // Keyframe names of effect numbers: 'fx.' + path (§17.2). Keys.value reads the static value through base().
   const KEYED = ['maxDelay', 'composite.opacity', 'look.tintAmount', 'look.ageBrightness', 'look.offset', 'look.offsetAngle'];
+  // Slit Scan: the line and Max age are not keyed (they set the history).
+  const SLIT_KEYED = ['rate', 'rateEnd', 'warp.twist', 'warp.drift', 'warp.spread', 'warp.wave', 'composite.opacity', 'look.tintAmount', 'look.ageBrightness'];
   const isKey = name => name.startsWith('fx.');
   // The value of an effect number at timeline time t (keyframes, §4.5).
   function value(c, path, t) {
@@ -3410,6 +3423,7 @@ const Fx = (() => {
   }
   // The largest Max delay the clip can need (its keys too): the depth of the frame store.
   function maxDelayOf(c) {
+    if (c.effect.kind !== 'timemap') return 0;
     let d = c.effect.params.maxDelay;
     for (const k of (c.keys && c.keys['fx.maxDelay']) || []) d = Math.max(d, k.v);
     return Math.max(0, Math.round(d));
@@ -3463,16 +3477,82 @@ const Fx = (() => {
     ['prism', 'Prism', m1('radial', { radius: 1 }, { maxDelay: 12 }, { look: { offset: 14, offsetAngle: 0, tint: true, tintColors: ['#ffffff', '#00e5ff', '#ff2bd6'], tintAmount: 0.8 } })],
     ['exposure', 'Long exposure', m1('motion', { gain: 10, frames: 4 }, { maxDelay: 40 }, { composite: { mode: 'blend', blend: 'lighten', decay: 'exp' } })]
   ].map(([id, name, s]) => ({ id, name, s }));
+  // The 14 Slit Scan presets of neofx (its Mosh presets come with the Mosh sub-effect, v1.7.0).
+  const m2 = (slit, more = {}) => {
+    if (more.look && more.look.tintAmount != null) more.look.tintAmount *= 100;
+    return merge(structuredClone(slit), more);
+  };
+  const SLIT_PRESETS = [
+    ['smear', 'Slit smear', m2({ time: false, angle: 90, x: 0.5 })],
+    ['timeline', 'Slit timeline', m2({ time: true, rate: 1, angle: 90, x: 0.3 })],
+    ['accel', 'Accelerated scan', m2({ time: true, rateType: 'accelerate', rate: 0.5, rateEnd: 6, angle: 0, y: 0.6 }, tint(['#ffffff', '#3060ff']))],
+    ['twistscan', 'Twisted scan', m2({ time: true, rate: 2, angle: 90, x: 0.5, y: 0.5, warp: { twist: 140 } })],
+    ['ribbon', 'Wavy ribbon', m2({ time: true, rate: 1.5, angle: 90, x: 0.25, warp: { spread: 0.6, wave: 36, waveLength: 220, waveSpeed: 3 } })],
+    ['finish', 'Photo finish', m2({ time: true, rate: 2, angle: 90, x: 0.5 }, tint(['#ffffff', '#eee100'], 0.5))],
+    ['melt', 'Melt', m2({ time: true, rateType: 'decelerate', rate: 4, rateEnd: 0.5, angle: 0, y: 0.4 })],
+    ['stretch', 'Time stretch', m2({ time: true, rate: 0.25, angle: 90, x: 0.5, sampling: 'blend' })],
+    ['warpspeed', 'Warp speed', m2({ time: true, rateType: 'exponential', rate: 0.5, rateEnd: 16, angle: 90, x: 0.5, warp: { spread: 2 } }, tint(['#ffffff', '#3d7bff'], 0.6))],
+    ['spiralscan', 'Spiral scan', m2({ time: true, rate: 1, angle: 90, x: 0.5, y: 0.5, warp: { twist: 540 } })],
+    ['sidewinder', 'Sidewinder', m2({ time: true, rate: 1.5, angle: 0, y: 0.35, warp: { drift: 0.6, wave: 20, waveLength: 160, waveSpeed: 2 } })],
+    ['horizon', 'Horizon melt', m2({ time: true, rate: 1, angle: 0, y: 0.5, sampling: 'blend' }, { composite: { mode: 'blend', blend: 'normal', decay: 'linear' } })],
+    ['diagonal', 'Diagonal scan', m2({ time: true, rate: 2, angle: 45, x: 0.3, y: 0.3 }, tint(['#ffffff', '#ff7a00'], 0.5))],
+    ['frozen', 'Frozen wave', m2({ time: false, angle: 90, x: 0.6, warp: { wave: 24, waveLength: 90, waveSpeed: 4 } })]
+  ].map(([id, name, s]) => ({ id, name, s }));
+  const presetsFor = kind => kind === 'slitscan' ? SLIT_PRESETS : kind === 'timemap' ? PRESETS : [];
+  const keyedFor = kind => kind === 'slitscan' ? SLIT_KEYED : KEYED;
   // Apply preset id to effect e: defaults + the preset; Fill and the map file are kept.
   function applyPreset(e, id) {
-    const p = PRESETS.find(x => x.id === id);
+    const p = presetsFor(e.kind).find(x => x.id === id);
     if (!p) return false;
-    const keep = { fill: e.params.fill, mediaId: e.params.map.mediaId };
+    const keep = { fill: e.params.fill, mediaId: e.params.map && e.params.map.mediaId };
     e.params = merge(DEFAULTS[e.kind](), p.s);
     e.params.fill = keep.fill;
-    e.params.map.mediaId = keep.mediaId;
+    if (e.params.map) e.params.map.mediaId = keep.mediaId;
     return true;
   }
+
+  // ---------- Slit Scan geometry (neofx modes/slit.js, §17.7) ----------
+  const RATE_TYPES = [['constant', 'Constant'], ['accelerate', 'Accelerate'], ['decelerate', 'Decelerate'], ['exponential', 'Exponential'], ['curve', 'Curve']];
+  const MAX_HISTORY = 4096;
+  // The rate (px/frame) at age a of M frames. sl: { rateType, rate, rateEnd, curve }.
+  function rateAt(sl, a, M) {
+    const u = Math.min(1, Math.max(0, a / Math.max(1, M))), r0 = sl.rate, r1 = sl.rateEnd;
+    switch (sl.rateType) {
+      case 'accelerate': return r0 + (r1 - r0) * u * u;
+      case 'decelerate': return r0 + (r1 - r0) * (1 - (1 - u) * (1 - u));
+      case 'exponential': return r0 * (r1 / r0) ** u;
+      case 'curve': return r0 + (r1 - r0) * monotoneCurve(curvePoints(sl.curve))(u);
+      default: return r0;
+    }
+  }
+  // S(a): the distance a pixel moves by age a, a = 0 .. M (Float32Array of M + 1).
+  function distanceTable(sl, M) {
+    M = Math.max(1, Math.round(M));
+    const S = new Float32Array(M + 1);
+    for (let a = 1; a <= M; a++) S[a] = S[a - 1] + Math.max(1e-4, rateAt(sl, a - 0.5, M));
+    return S;
+  }
+  // The inverse of S (as the shader does it): the age at distance s, or Infinity beyond S(M).
+  function ageAt(S, s) {
+    const M = S.length - 1;
+    if (s > S[M]) return Infinity;
+    let lo = 0, hi = M;
+    while (lo < hi) { const m = (lo + hi + 1) >> 1; if (S[m] <= s) lo = m; else hi = m - 1; }
+    return lo >= M ? M : lo + (s - S[lo]) / (S[lo + 1] - S[lo]);
+  }
+  // The line in effect px: point L (a pixel centre), line direction e (90° = vertical), scan direction d
+  // (90° clockwise from e; Flip turns it). A history row has len samples; sample i is at L + (i − c) e.
+  function lineGeometry(sl, w, h, len) {
+    const a = sl.angle * Math.PI / 180;
+    const snap = v => Math.abs(v - Math.round(v)) < 1e-9 ? Math.round(v) : v;
+    const e = [snap(Math.cos(a)), snap(Math.sin(a))];
+    let d = [snap(Math.sin(a)), snap(-Math.cos(a))];
+    if (sl.flip) d = [-d[0], -d[1]];
+    const L = [Math.min(w - 1, Math.floor(sl.x * w)) + 0.5, Math.min(h - 1, Math.floor(sl.y * h)) + 0.5];
+    return { L, d, e, len, c: len >> 1 };
+  }
+  // Show line (§17.7): a view setting of the preview, per clip; not saved, not an undo step.
+  const linesShown = new Set();
 
   // Video map (§17.6): the map frame for effect frame k. end: 'loop' | 'hold' | 'pingpong'.
   function videoMapFrame(k, count, speed, offset, end) {
@@ -3786,17 +3866,13 @@ void main() {
   // Time Map (neofx timemap.frag + age.glsl + composite.glsl). Output premultiplied RGBA.
   // Before the clip's start (src < 0): Fill from previous clip (stored frames < 0), the clip's first frame
   // when there is no clip before, or transparent when Fill is off (§17.6).
-  const FS_TIMEMAP = `#version 300 es
-precision highp float;
-${STORE_GLSL}
-uniform highp sampler2D u_map, u_decayCurve;
-uniform int u_t, u_steps, u_decay, u_blendMode, u_tintN;
-uniform float u_max, u_opacity, u_decayLen, u_maxAge, u_tintAmount, u_ageBright;
-uniform bool u_frameBlend, u_fill, u_hasPrev, u_comp, u_linear, u_tintOn;
-uniform vec2 u_shift;
+  // Age look and the effect composite (neofx age.glsl + composite.glsl), shared by Time Map and Slit Scan.
+  const LOOK_GLSL = `
+uniform highp sampler2D u_decayCurve;
+uniform int u_decay, u_blendMode, u_tintN;
+uniform float u_opacity, u_decayLen, u_maxAge, u_tintAmount, u_ageBright;
+uniform bool u_comp, u_linear, u_tintOn;
 uniform vec3 u_tint[4];
-in vec2 v_uv;
-out vec4 o;
 float decayAlpha(float age) {
   float u = age / max(u_decayLen, 1e-3);
   if (u_decay == 1) return clamp(1.0 - u, 0.0, 1.0);
@@ -3868,6 +3944,18 @@ vec3 composite(vec3 cb, vec3 cs, float a) {
   vec3 r = clamp((1.0 - a) * cb + a * blendColor(cb, cs, u_blendMode), 0.0, 1.0);
   return u_linear ? toSrgb(r) : r;
 }
+`;
+  const FS_TIMEMAP = `#version 300 es
+precision highp float;
+${STORE_GLSL}
+${LOOK_GLSL}
+uniform highp sampler2D u_map;
+uniform int u_t, u_steps;
+uniform float u_max;
+uniform bool u_frameBlend, u_fill, u_hasPrev;
+uniform vec2 u_shift;
+in vec2 v_uv;
+out vec4 o;
 // Frame k, or the frame that stands for it before the clip's start. a = 0: nothing (transparent).
 vec4 frameFor(int k, vec2 uv) {
   if (k < 0) {
@@ -3898,6 +3986,123 @@ void main() {
     a = base.a;
   } else a = c.a;
   o = vec4(rgb * a, a);
+}`;
+
+  // Slit history row (neofx slitrow.frag): the pixels of the line of one store layer; Slit width: the mean
+  // of u_width pixels across the line. RGB (not premultiplied) and alpha.
+  const FS_SLITROW = `#version 300 es
+precision highp float;
+uniform highp sampler2DArray u_storeY, u_storeC, u_storeA;
+uniform bool u_hasA;
+uniform float u_layer, u_c;
+uniform vec2 u_res, u_L, u_d, u_e;
+uniform int u_width;
+out vec4 o;
+vec4 px(vec2 p) {
+  vec3 q = vec3(p / u_res, u_layer);
+  float y = texture(u_storeY, q).r;
+  vec2 c = texture(u_storeC, q).rg - 0.5;
+  vec3 rgb = clamp(vec3(y + 1.5748 * c.y, y - 0.187324 * c.x - 0.468124 * c.y, y + 1.8556 * c.x), 0.0, 1.0);
+  float a = u_hasA ? texture(u_storeA, q).r : 1.0;
+  return vec4(rgb * a, a);
+}
+void main() {
+  vec2 q = u_L + (floor(gl_FragCoord.x) - u_c) * u_e;
+  vec4 sum = vec4(0.0);
+  for (int j = 0; j < 16; j++) {
+    if (j >= u_width) break;
+    sum += px(q + u_d * (float(j) - 0.5 * float(u_width - 1)));
+  }
+  sum /= float(u_width);
+  o = vec4(sum.a > 0.0 ? sum.rgb / sum.a : vec3(0.0), sum.a);
+}`;
+  // Slit Scan (neofx slitscan.frag). s: the distance from the line along the scan direction; s < 0 shows the
+  // clip. Time off: the line of frame t. Time on: age a = A(s) (inverse of the distance table S); older than
+  // Max age shows the clip; source frame t − a < 0: Fill from previous clip (rows < 0), the first frame
+  // when there is no clip before, transparent when Fill is off. A row not in the history yet shows the
+  // clip (the preview fills it in). Show line (preview only): the line and an arrow for the scan direction.
+  const FS_SLIT = `#version 300 es
+precision highp float;
+precision highp int;
+${STORE_GLSL}
+${LOOK_GLSL}
+uniform highp sampler2D u_hist, u_S;
+uniform highp isampler2D u_rows;
+uniform vec2 u_res, u_L, u_d, u_e;
+uniform int u_t, u_H, u_M;
+uniform float u_c, u_len, u_lineW, u_arrow;
+uniform bool u_timeOn, u_sharp, u_fill, u_hasPrev, u_line;
+uniform vec4 u_warp;
+uniform vec3 u_wave, u_lineCol;
+in vec2 v_uv;
+out vec4 o;
+vec2 twist(vec2 q) {
+  float th = -u_warp.x * length(q) * u_warp.w, c = cos(th), s = sin(th);
+  return vec2(c * q.x - s * q.y, s * q.x + c * q.y);
+}
+float bend(float u, float s) {
+  u -= u_warp.y * s + u_wave.x * sin(u_wave.y * s + u_wave.z);
+  return u / max(1.0 + u_warp.z * s * u_warp.w, 0.05);
+}
+float S(int i) { return texelFetch(u_S, ivec2(i % 1024, i / 1024), 0).r; }
+float ageOf(float s) {
+  int lo = 0, hi = u_M;
+  for (int k = 0; k < 14; k++) {
+    if (lo >= hi) break;
+    int m = (lo + hi + 1) / 2;
+    if (S(m) <= s) lo = m; else hi = m - 1;
+  }
+  if (lo >= u_M) return float(u_M);
+  return float(lo) + (s - S(lo)) / (S(lo + 1) - S(lo));
+}
+// The history of frame k at x; a = -1: the row is not there yet.
+vec4 row(int k, float x) {
+  if (k < 0) {
+    if (!u_fill) return vec4(0.0);
+    if (!u_hasPrev) k = 0;
+  }
+  int r = ((k % u_H) + u_H) % u_H;
+  if (texelFetch(u_rows, ivec2(r, 0), 0).r != k) return vec4(-1.0);
+  return texture(u_hist, vec2(x, (float(r) + 0.5) / float(u_H)));
+}
+void main() {
+  vec2 uv = v_uv;
+  vec4 base = frameAt(u_t, uv);
+  vec4 res = vec4(base.rgb * base.a, base.a);
+  vec2 p0 = uv * u_res - u_L;
+  vec2 p = twist(p0);
+  float s = dot(p, u_d);
+  if (s >= -1e-3) {
+    s = max(s, 0.0);
+    float x = (bend(dot(p, u_e), s) + u_c + 0.5) / u_len;
+    float a = 0.0;
+    vec4 c = vec4(-1.0);
+    if (!u_timeOn) c = row(u_t, x);
+    else if (s <= S(u_M)) {
+      a = ageOf(s);
+      float src = float(u_t) - a;
+      if (u_sharp) c = row(int(floor(src + 0.5)), x);
+      else {
+        float k0 = floor(src), f = src - k0;
+        c = row(int(k0), x);
+        vec4 c1 = f > 0.0 ? row(int(k0) + 1, x) : c;
+        if (c.a < 0.0) c = c1;
+        else if (c1.a >= 0.0) c = mix(c, c1, f);
+      }
+    }
+    if (c.a >= 0.0) {
+      vec3 rgb = ageLook(c.rgb, a);
+      float al;
+      if (u_comp) { rgb = composite(base.rgb, rgb, u_opacity * decayAlpha(a) * c.a); al = base.a; }
+      else al = c.a;
+      res = vec4(rgb * al, al);
+    }
+  }
+  if (u_line) {
+    float along = dot(p0, u_d), across = abs(dot(p0, u_e));
+    if (abs(along) < u_lineW || (along >= 0.0 && along <= u_arrow && across <= (u_arrow - along) * 0.45)) res = vec4(u_lineCol, 1.0);
+  }
+  o = res;
 }`;
 
   // ---------- renderer (one per WebGL2 context) ----------
@@ -3933,6 +4138,12 @@ void main() {
       P = { store: program(FS_STORE), mapgen: program(FS_MAPGEN), blur: program(FS_BLUR), adjust: program(FS_ADJUST), timemap: program(FS_TIMEMAP) };
       vao = gl.createVertexArray();
       return P;
+    }
+    // The Slit Scan programs are made the first time a clip uses it.
+    function slitPrograms() {
+      const p = programs();
+      if (!p.slit) { p.slitrow = program(FS_SLITROW); p.slit = program(FS_SLIT); }
+      return p;
     }
     // Texture creation and uploads happen on a spare unit: binding there leaves the units of a pass alone.
     function scratch(fn) {
@@ -3985,6 +4196,7 @@ void main() {
       for (const f of [st.out, st.raw, st.map, st.mapTmp, st.mapAdj]) if (f) gl.deleteFramebuffer(f.fb);
       if (st.fbs) for (const f of st.fbs) gl.deleteFramebuffer(f);
       for (const s of Object.values(st.streams)) if (s && s.close) s.close();
+      if (st.slit) { for (const t of [st.slit.hist.tex, st.slit.rowsTex, st.slit.Stex]) if (t) gl.deleteTexture(t); gl.deleteFramebuffer(st.slit.hist.fb); }
       if (st.mapFrames) for (const x of st.mapFrames.values()) x.bmp.close();
       st.dead = true;
     }
@@ -3997,26 +4209,48 @@ void main() {
       const [W, H] = sizeFor(info);
       const D = maxDelayOf(c);
       const prev = c.effect.params.fill ? clipBefore(c) : null;
-      const motion = c.effect.params.map.source === 'builtin' && c.effect.params.map.type === 'motion' ? 8 : 0;
+      const slit = c.effect.kind === 'slitscan';
+      const motion = !slit && c.effect.params.map.source === 'builtin' && c.effect.params.map.type === 'motion' ? 8 : 0;
       const frameBytes = W * H * (info.alpha ? 2.5 : 1.5);
       const maxLayers = Math.min(gl.getParameter(gl.MAX_ARRAY_TEXTURE_LAYERS), STORE_MAX, Math.max(3, Math.floor(budget() / frameBytes)));
       // The delay window, 2 spare slots and AHEAD frames that playback loads before the clock.
       const N = Math.min(maxLayers, Math.max(D, motion) + 3 + AHEAD);
       const srcKey = `${c.type}:${c.mediaId}:${c.reversed}:${c.speed}:${c.inPoint}:${c.start}:${info.w}x${info.h}:${c.type === 'text' ? JSON.stringify(c.text) : c.type === 'generator' ? JSON.stringify(c.gen) : ''}`;
       const prevKey = prev ? `${prev.id}:${prev.type}:${prev.mediaId}:${prev.reversed}:${prev.speed}:${prev.inPoint}:${prev.start}:${prev.fit}:${prev.flipH}:${prev.flipV}:${JSON.stringify(Keys.params(prev, c.start - 1 / Store.fps()))}:${c.fit}:${c.flipH}:${c.flipV}:${JSON.stringify(Keys.params(c, c.start))}:${c.text ? JSON.stringify(c.text) : ''}:${prev.text ? JSON.stringify(prev.text) : ''}:${prev.gen ? JSON.stringify(prev.gen) : ''}` : '';
-      const key = `${W}x${H}:${N}:${info.alpha}:${srcKey}|${prevKey}|${Store.fps()}`;
+      // Slit Scan: the history (one row of line pixels for each frame, row = frame mod rows): the clip's frames
+      // and Max age frames before it (Fill), at most 4096 rows and a quarter of the memory budget.
+      let rows = 0, len = 0;
+      if (slit) {
+        const maxTex = gl.getParameter(gl.MAX_TEXTURE_SIZE);
+        len = Math.min(maxTex, 2 * Math.ceil(Math.hypot(W, H)) + 4);
+        const frames = Math.ceil((Store.clipEnd(c) - c.start) * Store.fps()) + (prev ? Math.round(c.effect.params.maxAge) : 0) + AHEAD + 2;
+        rows = Math.max(AHEAD + 8, Math.min(MAX_HISTORY, maxTex, Math.floor(budget() / 4 / (len * 4)), Math.ceil(frames / 256) * 256));
+      }
+      const key = `${W}x${H}:${N}:${info.alpha}:${srcKey}|${prevKey}|${Store.fps()}|${c.effect.kind}:${rows}`;
       let st = states.get(c.id);
       if (st && st.key === key) { st.used = performance.now(); return st; }
       if (st) freeState(st);
       programs();
+      // (Slit Scan: one more layer, the staging layer of frames that only write their history row.)
+      const depth = N + (slit ? 1 : 0);
       st = {
         key, W, H, N, D: Math.min(D, N - 3), alpha: info.alpha, info, prev, sw: info.w, sh: info.h,
-        Y: texArray(gl.R8, W, H, N), C: texArray(gl.RG8, W >> 1, H >> 1, N), A: info.alpha ? texArray(gl.R8, W, H, N) : null,
+        Y: texArray(gl.R8, W, H, depth), C: texArray(gl.RG8, W >> 1, H >> 1, depth), A: info.alpha ? texArray(gl.R8, W, H, depth) : null,
         frames: new Int32Array(N).fill(-0x7fffffff), layerTex: null, streams: {}, fbs: [gl.createFramebuffer(), gl.createFramebuffer(), gl.createFramebuffer()],
         out: null, map: null, mapTmp: null, mapAdj: null, mapKey: '', shownK: null, outKey: '', curve: null, curveName: '', decay: null, decayName: '',
         custom: null, customKey: '', customSize: [1, 1], srcTex: null, used: performance.now(), filling: null, want: null, lead: 6, head: null, playing: false, limited: D > N - 3,
-        bytes: frameBytes * N
+        bytes: frameBytes * depth + rows * len * 4
       };
+      if (slit) {
+        slitPrograms();
+        st.slit = {
+          len, H: rows, maxM: rows - AHEAD - 3, rowFrame: new Int32Array(rows).fill(-0x7fffffff), ver: 0,
+          hist: target(tex2D(gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, len, rows)), rowsTex: null, Stex: null,
+          geoKey: '', geo: null, width: 1, sKey: '', M: 1
+        };
+        st.slit.rowsTex = tex2D(gl.R32I, gl.RED_INTEGER, gl.INT, rows, 1, st.slit.rowFrame, gl.NEAREST);
+        st.limited = c.effect.params.time && c.effect.params.maxAge > st.slit.maxM;
+      }
       st.layerTex = tex2D(gl.R32I, gl.RED_INTEGER, gl.INT, N, 1, st.frames, gl.NEAREST);
       st.out = target(tex2D(gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, W, H));
       const [mi, mf, mt] = mapFormat();
@@ -4054,7 +4288,7 @@ void main() {
     }
     const IDENT = new Float32Array([1, 0, 0, 0, 1, 0, 0, 0, 1]);
     // Write picture pic into store frame k. map: target UV -> source UV (frames of the clip before).
-    function writeFrame(st, k, pic, map = IDENT, crop = [0, 0, 1, 1]) {
+    function writeFrame(st, k, pic, map = IDENT, crop = [0, 0, 1, 1], staging = false) {
       const p = programs();
       gl.bindVertexArray(vao);
       gl.disable(gl.BLEND); gl.disable(gl.SCISSOR_TEST);
@@ -4063,7 +4297,7 @@ void main() {
       gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, !!pic.premul);
       gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, pic.src);
       gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
-      const layer = ((k % st.N) + st.N) % st.N;
+      const layer = staging ? st.N : ((k % st.N) + st.N) % st.N;
       gl.useProgram(p.store.pr);
       gl.uniform1i(p.store.u('u_src'), 0);
       gl.uniform1i(p.store.u('u_rot'), (pic.rot || 0) / 90 | 0);
@@ -4079,16 +4313,73 @@ void main() {
       pass(st.Y, st.W, st.H, 0, st.fbs[0]);
       pass(st.C, st.W >> 1, st.H >> 1, 1, st.fbs[1]);
       if (st.A) pass(st.A, st.W, st.H, 2, st.fbs[2]);
-      st.frames[layer] = k;
-      gl.bindTexture(gl.TEXTURE_2D, st.layerTex);
-      gl.texSubImage2D(gl.TEXTURE_2D, 0, layer, 0, 1, 1, gl.RED_INTEGER, gl.INT, new Int32Array([k]));
+      if (!staging) {
+        st.frames[layer] = k;
+        gl.bindTexture(gl.TEXTURE_2D, st.layerTex);
+        gl.texSubImage2D(gl.TEXTURE_2D, 0, layer, 0, 1, 1, gl.RED_INTEGER, gl.INT, new Int32Array([k]));
+      }
+      if (st.slit && st.slit.geo) writeRow(st, k, layer);
+    }
+    // ---------- Slit Scan history (neofx gpu/slit.js) ----------
+    const hasRow = (st, k) => { const sl = st.slit; return sl.rowFrame[((k % sl.H) + sl.H) % sl.H] === k; };
+    // Write the history row of frame k from store layer `layer`.
+    function writeRow(st, k, layer) {
+      const sl = st.slit, g = sl.geo, q = slitPrograms().slitrow;
+      const r = ((k % sl.H) + sl.H) % sl.H;
+      gl.bindVertexArray(vao);
+      gl.disable(gl.BLEND); gl.disable(gl.SCISSOR_TEST);
+      gl.useProgram(q.pr);
+      gl.activeTexture(gl.TEXTURE3); gl.bindTexture(gl.TEXTURE_2D_ARRAY, st.Y);
+      gl.activeTexture(gl.TEXTURE4); gl.bindTexture(gl.TEXTURE_2D_ARRAY, st.C);
+      gl.activeTexture(gl.TEXTURE5); gl.bindTexture(gl.TEXTURE_2D_ARRAY, st.A || st.Y);
+      gl.uniform1i(q.u('u_storeY'), 3); gl.uniform1i(q.u('u_storeC'), 4); gl.uniform1i(q.u('u_storeA'), 5);
+      gl.uniform1i(q.u('u_hasA'), st.A ? 1 : 0);
+      gl.uniform1f(q.u('u_layer'), layer);
+      gl.uniform2f(q.u('u_res'), st.W, st.H);
+      gl.uniform2f(q.u('u_L'), g.L[0], g.L[1]); gl.uniform2f(q.u('u_d'), g.d[0], g.d[1]); gl.uniform2f(q.u('u_e'), g.e[0], g.e[1]);
+      gl.uniform1f(q.u('u_c'), g.c);
+      gl.uniform1i(q.u('u_width'), sl.width);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, sl.hist.fb);
+      gl.viewport(0, r, sl.len, 1);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+      sl.rowFrame[r] = k;
+      sl.ver++;
+      scratch(() => { gl.bindTexture(gl.TEXTURE_2D, sl.rowsTex); gl.texSubImage2D(gl.TEXTURE_2D, 0, r, 0, 1, 1, gl.RED_INTEGER, gl.INT, new Int32Array([k])); });
+    }
+    // The line (and slit width) of the settings: a change empties the history; the rows of the frames in
+    // the store are written again at once, the others by the fill.
+    const slitWidth = (c, st) => Math.max(1, Math.min(16, Math.round(c.effect.params.width * st.W / st.sw)));
+    const geoKeyOf = (c, st) => { const P = c.effect.params; return JSON.stringify([P.x, P.y, P.angle, P.flip, slitWidth(c, st)]); };
+    function slitSync(c, st) {
+      const P = c.effect.params, sl = st.slit;
+      const key = geoKeyOf(c, st);
+      if (key === sl.geoKey) return;
+      sl.geoKey = key; sl.width = slitWidth(c, st);
+      sl.geo = lineGeometry(P, st.W, st.H, sl.len);
+      sl.rowFrame.fill(-0x7fffffff);
+      scratch(() => { gl.bindTexture(gl.TEXTURE_2D, sl.rowsTex); gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, sl.H, 1, gl.RED_INTEGER, gl.INT, sl.rowFrame); });
+      const order = [];
+      st.frames.forEach((k, l) => { if (k > -0x7fffffff) order.push([k, l]); });
+      order.sort((a, b) => a[0] - b[0]);
+      for (const [k, l] of order) writeRow(st, k, l);
+      sl.ver++;
+    }
+    // Max age in frames, as the history allows.
+    const slitM = (c, st) => Math.max(1, Math.min(Math.round(c.effect.params.maxAge), st.slit.maxM));
+    // The frames whose history rows frame k needs (ascending), not counting k itself.
+    function slitRows(c, st, k) {
+      const P = c.effect.params, out = [];
+      if (!P.time) return out;
+      const lo = Math.max(k - slitM(c, st), st.prev ? -Infinity : 0);
+      for (let i = lo; i < k; i++) if (!hasRow(st, i)) out.push(i);
+      return out;
     }
     // Store frame k of clip c (k < 0: a frame of the clip before, at the same distance from the cut).
-    async function loadFrame(c, st, k) {
+    async function loadFrame(c, st, k, staging = false) {
       const fps = Store.fps();
       if (k >= 0) {
         const pic = await picture(st, c, c.start + k / fps, 'own');
-        if (pic && !st.dead) writeFrame(st, k, pic);
+        if (pic && !st.dead) writeFrame(st, k, pic, IDENT, [0, 0, 1, 1], staging);
         return;
       }
       const prev = st.prev;
@@ -4099,7 +4390,7 @@ void main() {
       const pic = await picture(st, prev, t, 'prev');
       if (!pic || st.dead) return;
       const pm = prevMapping(c, prev, st.info, info);
-      writeFrame(st, k, pic, pm.m, pm.crop);
+      writeFrame(st, k, pic, pm.m, pm.crop, staging);
     }
     // The frames the effect needs at frame k: k − D .. k (and the frames of the motion map).
     function needed(c, st, k) {
@@ -4115,6 +4406,14 @@ void main() {
       const st = stateFor(c);
       if (!st) return;
       const k = frameOfTime(c, t);
+      if (st.slit) {
+        // The history rows in order (the decoder goes forward), then frame k itself (the store and its row).
+        slitSync(c, st);
+        for (const i of slitRows(c, st, k)) { if (st.dead) return; await loadFrame(c, st, i, true); }
+        if (!has(st, k) || !hasRow(st, k)) await loadFrame(c, st, k);
+        st.want = k;
+        return;
+      }
       // Frames in order (the decoder goes forward); the frames before the cut come from the clip before.
       for (const i of needed(c, st, k)) { if (st.dead) return; await loadFrame(c, st, i); }
       await prepareMap(c, st, k);
@@ -4129,6 +4428,7 @@ void main() {
       st.want = k; st.playing = playing; st.onFrame = onFrame;
       if (!playing) st.lead = 6;
       if (st.filling) return;
+      if (st.slit) { pumpSlit(c, st); return; }
       // The flag is cleared after the assignment (a loop with nothing to do ends before it).
       const run = (async () => {
         try {
@@ -4163,6 +4463,45 @@ void main() {
             }
           }
         } catch (e) { console.warn('Fx fill', e); }
+      })();
+      st.filling = run;
+      run.then(() => { if (st.filling === run) st.filling = null; });
+    }
+
+    // Slit Scan preview fill. Paused: frame k first, then the history rows of its trail (oldest first).
+    // Playing: frames on from the clock (each writes its row); a playhead that falls behind jumps ahead.
+    // Rows left out by a jump are filled when playback stops.
+    function pumpSlit(c, st) {
+      const run = (async () => {
+        try {
+          for (;;) {
+            if (st.dead) return;
+            slitSync(c, st);
+            const kk = st.want, last = Math.max(0, Math.ceil((Store.clipEnd(c) - c.start) * Store.fps()) - 1);
+            if (!st.playing) {
+              st.head = null;
+              if (!has(st, kk) || !hasRow(st, kk)) { await loadFrame(c, st, kk); if (st.onFrame) st.onFrame(); continue; }
+              const list = slitRows(c, st, kk), gk = st.slit.geoKey;
+              if (!list.length) return;
+              for (const i of list) {
+                // A seek, play or a new line starts again.
+                if (st.dead || st.playing || st.want !== kk || geoKeyOf(c, st) !== gk) break;
+                await loadFrame(c, st, i, true);
+                if (st.onFrame) st.onFrame();
+              }
+              continue;
+            }
+            let target;
+            if (st.head != null && st.head >= kk && has(st, st.head)) {
+              if (st.head >= last || st.head >= kk + AHEAD - 1) { await new Promise(r => setTimeout(r, 15)); continue; }
+              target = st.head + 1;
+            } else target = Math.min(last, kk + st.lead);
+            if (!has(st, target) || !hasRow(st, target)) await loadFrame(c, st, target);
+            if (st.onFrame) st.onFrame();
+            if (st.want > target && st.head !== target - 1) st.lead = Math.min(90, st.lead * 2);
+            st.head = target;
+          }
+        } catch (e) { console.warn('Fx slit fill', e); }
       })();
       st.filling = run;
       run.then(() => { if (st.filling === run) st.filling = null; });
@@ -4304,9 +4643,97 @@ void main() {
     }
     // The effect output of clip c at timeline time t (a premultiplied RGBA texture at W×H), or null when
     // its frame is not in the store yet (the preview then keeps the last output).
+    // The age look and the effect composite (LOOK_GLSL); decay curve on unit 1. maxAge: frames.
+    function lookUniforms(q, c, st, t, maxAge) {
+      const E = c.effect.params, Cm = E.composite, Lk = E.look;
+      const dn = JSON.stringify(Cm.decayCurve);
+      if (st.decayName !== dn) { if (st.decay) gl.deleteTexture(st.decay); st.decay = curveTex(Cm.decayCurve); st.decayName = dn; }
+      gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, st.decay);
+      gl.uniform1i(q.u('u_decayCurve'), 1);
+      gl.uniform1i(q.u('u_comp'), Cm.mode === 'blend' ? 1 : 0);
+      gl.uniform1i(q.u('u_blendMode'), Math.max(0, BLENDS.findIndex(b => b[0] === Cm.blend)));
+      gl.uniform1i(q.u('u_linear'), Cm.linear ? 1 : 0);
+      gl.uniform1f(q.u('u_opacity'), Math.max(0, Math.min(1, value(c, 'composite.opacity', t) / 100)));
+      gl.uniform1i(q.u('u_decay'), Math.max(0, ['full', 'linear', 'exp', 'curve'].indexOf(Cm.decay)));
+      gl.uniform1f(q.u('u_decayLen'), Cm.decayLength > 0 ? Cm.decayLength : Math.max(1, maxAge));
+      gl.uniform1f(q.u('u_maxAge'), Math.max(1, maxAge));
+      gl.uniform1i(q.u('u_tintOn'), Lk.tint ? 1 : 0);
+      const cols = Lk.tintColors.slice(0, 4), tint = new Float32Array(12);
+      cols.forEach((h, i) => tint.set(Gfx.hexToRgb(h), i * 3));
+      gl.uniform3fv(q.u('u_tint'), tint);
+      gl.uniform1i(q.u('u_tintN'), Math.max(2, cols.length));
+      gl.uniform1f(q.u('u_tintAmount'), Math.max(0, Math.min(1, value(c, 'look.tintAmount', t) / 100)));
+      gl.uniform1f(q.u('u_ageBright'), value(c, 'look.ageBrightness', t));
+    }
+    // The distance table of the rate at time t (rates keyed: a new table when they change).
+    function slitTable(c, st, t) {
+      const P = c.effect.params, sl = st.slit, sc = st.W / st.sw, M = slitM(c, st);
+      const r0 = Math.max(1e-3, value(c, 'rate', t)) * sc, r1 = Math.max(1e-3, value(c, 'rateEnd', t)) * sc;
+      const key = JSON.stringify([P.rateType, r0, r1, P.curve, M]);
+      if (key === sl.sKey) return;
+      sl.sKey = key; sl.M = M;
+      const S = distanceTable({ rateType: P.rateType, rate: r0, rateEnd: r1, curve: P.curve }, M);
+      const rows = Math.ceil(S.length / 1024), data = new Float32Array(rows * 1024);
+      data.set(S);
+      if (sl.Stex) gl.deleteTexture(sl.Stex);
+      sl.Stex = tex2D(gl.R32F, gl.RED, gl.FLOAT, 1024, rows, data, gl.NEAREST);
+    }
+    function outputSlit(c, st, t) {
+      slitSync(c, st);
+      let k = frameOfTime(c, t);
+      if (!has(st, k)) {
+        // Not loaded yet: the newest loaded frame after the one shown, else the last output.
+        let j = k - 1;
+        const lo = st.shownK != null && st.shownK < k ? st.shownK : k - st.N;
+        while (j > lo && !has(st, j)) j--;
+        if (j <= lo || j < 0) return st.shownK != null ? st.out : null;
+        k = j; t = c.start + k / Store.fps();
+      }
+      slitTable(c, st, t);
+      const E = c.effect.params, sl = st.slit, W = E.warp, sc = st.W / st.sw;
+      const show = preview && linesShown.has(c.id);
+      const col = show ? getComputedStyle(document.documentElement).getPropertyValue('--c-accent').trim() || '#ccff00' : '';
+      const tw = value(c, 'warp.twist', t), dr = value(c, 'warp.drift', t), sp = value(c, 'warp.spread', t), wv = value(c, 'warp.wave', t) * sc;
+      const okey = JSON.stringify([E, k, sl.ver, sl.sKey, tw, dr, sp, wv, value(c, 'composite.opacity', t), value(c, 'look.tintAmount', t), value(c, 'look.ageBrightness', t), col, st.frames.join(',')]);
+      if (okey === st.outKey) return st.out;
+      const q = programs().slit, g = sl.geo;
+      gl.bindVertexArray(vao);
+      gl.disable(gl.BLEND); gl.disable(gl.SCISSOR_TEST);
+      gl.useProgram(q.pr);
+      lookUniforms(q, c, st, t, sl.M);
+      bindStore(q, st);
+      gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, sl.hist.tex);
+      gl.uniform1i(q.u('u_hist'), 0);
+      gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, sl.Stex);
+      gl.uniform1i(q.u('u_S'), 2);
+      gl.activeTexture(gl.TEXTURE8); gl.bindTexture(gl.TEXTURE_2D, sl.rowsTex);
+      gl.uniform1i(q.u('u_rows'), 8);
+      gl.uniform2f(q.u('u_res'), st.W, st.H);
+      gl.uniform2f(q.u('u_L'), g.L[0], g.L[1]); gl.uniform2f(q.u('u_d'), g.d[0], g.d[1]); gl.uniform2f(q.u('u_e'), g.e[0], g.e[1]);
+      gl.uniform1f(q.u('u_c'), g.c); gl.uniform1f(q.u('u_len'), sl.len);
+      gl.uniform1i(q.u('u_t'), k); gl.uniform1i(q.u('u_H'), sl.H); gl.uniform1i(q.u('u_M'), sl.M);
+      gl.uniform1i(q.u('u_timeOn'), E.time ? 1 : 0);
+      gl.uniform1i(q.u('u_sharp'), E.sampling === 'blend' ? 0 : 1);
+      gl.uniform1i(q.u('u_fill'), E.fill ? 1 : 0);
+      gl.uniform1i(q.u('u_hasPrev'), st.prev ? 1 : 0);
+      const wl = Math.max(1, W.waveLength * sc);
+      gl.uniform4f(q.u('u_warp'), tw * Math.PI / 180, dr, sp, 1 / Math.hypot(st.W, st.H));
+      gl.uniform3f(q.u('u_wave'), wv, 2 * Math.PI / wl, -2 * Math.PI * W.waveSpeed * sc * k / wl);
+      gl.uniform1i(q.u('u_line'), show ? 1 : 0);
+      if (show) {
+        const m = Math.min(st.W, st.H);
+        gl.uniform3fv(q.u('u_lineCol'), Gfx.hexToRgb(col));
+        gl.uniform1f(q.u('u_lineW'), Math.max(1, m / 300));
+        gl.uniform1f(q.u('u_arrow'), m * 0.08);
+      }
+      draw(st.out.fb, st.W, st.H);
+      st.outKey = okey; st.shownK = k;
+      return st.out;
+    }
     function output(c, t) {
       const st = stateFor(c);
       if (!st) return null;
+      if (st.slit) return outputSlit(c, st, t);
       let k = frameOfTime(c, t);
       if (!has(st, k) || needed(c, st, k).length) {
         // Not loaded yet: the newest complete frame after the one shown (playback that falls behind keeps
@@ -4317,7 +4744,7 @@ void main() {
         if (j <= lo || j < 0) return st.shownK != null ? st.out : null;
         k = j; t = c.start + k / Store.fps();
       }
-      const E = c.effect.params, Cm = E.composite, Lk = E.look;
+      const E = c.effect.params;
       const maxDelay = Math.min(st.D, Math.max(0, value(c, 'maxDelay', t)));
       const okey = JSON.stringify([E, k, maxDelay, value(c, 'composite.opacity', t), value(c, 'look.tintAmount', t), value(c, 'look.ageBrightness', t), value(c, 'look.offset', t), value(c, 'look.offsetAngle', t), st.frames.join(','), st.customKey]);
       if (okey === st.outKey) return st.out;
@@ -4326,33 +4753,16 @@ void main() {
       gl.bindVertexArray(vao);
       gl.disable(gl.BLEND); gl.disable(gl.SCISSOR_TEST);
       gl.useProgram(q.pr);
-      const dn = JSON.stringify(Cm.decayCurve);
-      if (st.decayName !== dn) { if (st.decay) gl.deleteTexture(st.decay); st.decay = curveTex(Cm.decayCurve); st.decayName = dn; }
+      lookUniforms(q, c, st, t, maxDelay);
       bindStore(q, st);
       gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, st.mapAdj.tex);
       gl.uniform1i(q.u('u_map'), 0);
-      gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, st.decay);
-      gl.uniform1i(q.u('u_decayCurve'), 1);
       gl.uniform1i(q.u('u_t'), k);
       gl.uniform1f(q.u('u_max'), maxDelay);
       gl.uniform1i(q.u('u_steps'), E.steps | 0);
       gl.uniform1i(q.u('u_frameBlend'), E.frameBlend ? 1 : 0);
       gl.uniform1i(q.u('u_fill'), E.fill ? 1 : 0);
       gl.uniform1i(q.u('u_hasPrev'), st.prev ? 1 : 0);
-      gl.uniform1i(q.u('u_comp'), Cm.mode === 'blend' ? 1 : 0);
-      gl.uniform1i(q.u('u_blendMode'), Math.max(0, BLENDS.findIndex(b => b[0] === Cm.blend)));
-      gl.uniform1i(q.u('u_linear'), Cm.linear ? 1 : 0);
-      gl.uniform1f(q.u('u_opacity'), Math.max(0, Math.min(1, value(c, 'composite.opacity', t) / 100)));
-      gl.uniform1i(q.u('u_decay'), Math.max(0, ['full', 'linear', 'exp', 'curve'].indexOf(Cm.decay)));
-      gl.uniform1f(q.u('u_decayLen'), Cm.decayLength > 0 ? Cm.decayLength : Math.max(1, maxDelay));
-      gl.uniform1f(q.u('u_maxAge'), Math.max(1, maxDelay));
-      gl.uniform1i(q.u('u_tintOn'), Lk.tint ? 1 : 0);
-      const cols = Lk.tintColors.slice(0, 4), tint = new Float32Array(12);
-      cols.forEach((h, i) => tint.set(Gfx.hexToRgb(h), i * 3));
-      gl.uniform3fv(q.u('u_tint'), tint);
-      gl.uniform1i(q.u('u_tintN'), Math.max(2, cols.length));
-      gl.uniform1f(q.u('u_tintAmount'), Math.max(0, Math.min(1, value(c, 'look.tintAmount', t) / 100)));
-      gl.uniform1f(q.u('u_ageBright'), value(c, 'look.ageBrightness', t));
       const off = value(c, 'look.offset', t), ang = value(c, 'look.offsetAngle', t) * Math.PI / 180;
       gl.uniform2f(q.u('u_shift'), off * Math.cos(ang) / st.sw, off * Math.sin(ang) / st.sh);
       draw(st.out.fb, st.W, st.H);
@@ -4372,20 +4782,28 @@ void main() {
       for (const [id, st] of states) if (!keep.has(id) && now - st.used > idleMs) drop(id);
     }
     function dispose() { for (const id of [...states.keys()]) drop(id); }
-    function info(c) { const st = states.get(c.id); return st ? { W: st.W, H: st.H, N: st.N, D: st.D, limited: st.limited, mb: Math.round(st.bytes / 1048576), stored: [...st.frames].filter(k => k > -0x7fffffff).length } : null; }
+    function info(c) {
+      const st = states.get(c.id);
+      if (!st) return null;
+      const o = { W: st.W, H: st.H, N: st.N, D: st.D, limited: st.limited, mb: Math.round(st.bytes / 1048576), stored: [...st.frames].filter(k => k > -0x7fffffff).length };
+      if (st.slit) Object.assign(o, { rows: st.slit.H, maxAge: st.slit.maxM, history: st.slit.rowFrame.filter(k => k > -0x7fffffff).length });
+      return o;
+    }
     // Tests: write a picture as frame k; read the output pixel at (x, y) (top-left origin), RGBA 0..255.
-    function testWrite(c, k, src) { const st = stateFor(c); if (st) writeFrame(st, k, { src, rot: 0, premul: true }); }
+    function testWrite(c, k, src) { const st = stateFor(c); if (!st) return; if (st.slit) slitSync(c, st); writeFrame(st, k, { src, rot: 0, premul: true }); }
     function testRead(c, x, y) {
       const st = states.get(c.id), px = new Uint8Array(4);
       gl.bindFramebuffer(gl.FRAMEBUFFER, st.out.fb);
       gl.readPixels(x, y, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);
       return [...px];
     }
-    return { prepare, prepareMap, pump, output, layerTexture, prune, dispose, drop, info, testWrite, testRead, get states() { return states; } };
+    function testRows(c) { const st = states.get(c.id); return st && st.slit ? [...st.slit.rowFrame].filter(k => k > -0x7fffffff).sort((a, b) => a - b) : []; }
+    return { testRows, prepare, prepareMap, pump, output, layerTexture, prune, dispose, drop, info, testWrite, testRead, get states() { return states; } };
   }
 
   return {
-    MAPS, MAP_INDEX, CURVES, BLENDS, KINDS, KEYED, PRESETS, DEFAULTS, appliesTo, make, get, set, isKey, value, mapValue, mapParam,
+    MAPS, MAP_INDEX, CURVES, BLENDS, KINDS, KEYED, SLIT_KEYED, keyedFor, PRESETS, SLIT_PRESETS, presetsFor, RATE_TYPES, MAX_HISTORY, rateAt, distanceTable, ageAt, lineGeometry,
+    lineShown: id => linesShown.has(id), setLineShown(id, on) { if (on) linesShown.add(id); else linesShown.delete(id); }, DEFAULTS, appliesTo, make, get, set, isKey, value, mapValue, mapParam,
     maxDelayOf, applyPreset, videoMapFrame, curvePoints, isLinear, fixSteps, dynamicMap, clipBefore, prevMapping, sourceInfo, renderer, curveTable, monotoneCurve
   };
 })();
@@ -7025,7 +7443,7 @@ const Drawer = (() => {
   // ---------- Effects panel (§17.11) ----------
   // One effect module per clip (§17.1). Its settings are in groups that open and close (neofx: Time, Map,
   // Adjust, Animation, Mix, Look); settings that do not apply are hidden.
-  const fxOpen = { time: true };          // the groups that are open (kept across rebuilds)
+  const fxOpen = { time: true, line: true };       // the groups that are open (kept across rebuilds)
   const fxDefault = (c, path) => Fx.get(Fx.DEFAULTS[c.effect.kind](), path);
   // A slider for an effect number. keyed: it can have keyframes ('fx.' + path, §17.2).
   function fxSlider(path, label, min, max, dec, unit = '', o = {}) {
@@ -7193,27 +7611,32 @@ const Drawer = (() => {
       note.textContent = 'One effect per clip. It works on the clip’s own picture, before Transform.';
       return { els: [n, r, note], update() {} };
     }
-    const E = c.effect, P = E.params, M = P.map;
+    const E = c.effect, P = E.params, M = P.map, slit = E.kind === 'slitscan';
     // Header: on/off, change, remove.
+    // (Two rows: the kinds get a row of their own, so the buttons fit a narrow drawer.)
     const head = buttonRow([
       ['On', () => edit(x => { x.effect.on = !x.effect.on; }, 'Effect on'), 'effect.on'],
-      ...Fx.KINDS.map(([k, label]) => [label, () => { if (k !== E.kind) setEffect(k); }, 'effect.kind:' + k]),
       ['Remove', () => setEffect(null)]
     ]);
     head.dataset.act = 'fx-head';
+    const kinds = buttonRow(Fx.KINDS.map(([k, label]) => [label, () => { if (k !== E.kind) setEffect(k); }, 'effect.kind:' + k]));
+    kinds.dataset.act = 'fx-kind';
     // Presets.
     const pr = document.createElement('label'); pr.className = 'dp-field';
     const prT = document.createElement('span'); prT.textContent = 'Preset';
     const prS = document.createElement('select'); prS.className = 'dp-select'; prS.setAttribute('aria-label', 'Preset');
     const none = document.createElement('option'); none.value = ''; none.textContent = 'Choose…'; prS.appendChild(none);
-    for (const p of Fx.PRESETS) { const o = document.createElement('option'); o.value = p.id; o.textContent = p.name; prS.appendChild(o); }
+    for (const p of Fx.presetsFor(E.kind)) { const o = document.createElement('option'); o.value = p.id; o.textContent = p.name; prS.appendChild(o); }
     prS.onchange = () => { const id = prS.value; prS.value = ''; if (id) edit(x => { Fx.applyPreset(x.effect, id); for (const k of Object.keys(x.keys)) if (Fx.isKey(k)) delete x.keys[k]; }, 'Preset'); };
     pr.append(prT, prS);
     const reset = buttonRow([['Reset to defaults', () => edit(x => { x.effect.params = Object.assign(Fx.DEFAULTS[x.effect.kind](), { fill: x.effect.params.fill }); for (const k of Object.keys(x.keys)) if (Fx.isKey(k)) delete x.keys[k]; }, 'Reset effect')]]);
     const items = [];
     const add = x => { items.push(x); return x; };
-    // Time.
     const buf = document.createElement('div'); buf.className = 'dp-note fx-buffer';
+    let kindGroups;
+    if (slit) kindGroups = slitGroups(c, P, add, buf);
+    else {
+    // Time.
     const time = fxGroup('time', 'Time', [
       add(fxSlider('maxDelay', 'Max delay', 0, 300, 0, ' frames', { keyed: true })),
       add(fxSlider('steps', 'Delay steps', 1, 64, 0, '', { int: true, get: x => Fx.fixSteps(x.effect.params.steps), put: (c, v) => Fx.fixSteps(v), reset: () => 1 })),
@@ -7266,6 +7689,8 @@ const Drawer = (() => {
       add(fxSlider(N + 'pulseAmount', 'Pulse', 0, 1, 2)), add(fxSlider(N + 'pulsePeriod', 'Pulse period', 2, 600, 0, ' frames', { int: true, curve: 'log' })),
       add(fxSlider(N + 'seedEvery', 'New seed every', 0, 300, 0, ' frames', { int: true }))
     ]) : null;
+    kindGroups = [time, map, adjust, anim];
+    }
     // Mix (the effect composite, §17.11).
     const blendItems = [add(fxSelect('Composite', 'composite.mode', [['replace', 'Replace'], ['blend', 'Blend']]))];
     if (P.composite.mode === 'blend') {
@@ -7296,28 +7721,76 @@ const Drawer = (() => {
       lookItems.push(add(fxSlider('look.tintAmount', 'Tint amount', 0, 100, 0, '%', { keyed: true })));
     }
     lookItems.push(add(fxSlider('look.ageBrightness', 'Age brightness', 0, 2, 2, '×', { keyed: true })));
-    lookItems.push(add(fxSlider('look.offset', 'Spatial offset', 0, 64, 0, ' px', { keyed: true })));
+    if (!slit) lookItems.push(add(fxSlider('look.offset', 'Spatial offset', 0, 64, 0, ' px', { keyed: true })));
     // The angle only matters with an offset (a value above 0, or keys).
-    if (offsetUsed(c)) lookItems.push(add(fxSlider('look.offsetAngle', 'Offset angle', 0, 360, 0, '°', { keyed: true })));
+    if (!slit && offsetUsed(c)) lookItems.push(add(fxSlider('look.offsetAngle', 'Offset angle', 0, 360, 0, '°', { keyed: true })));
     const look = fxGroup('look', 'Look', lookItems);
-    const groups = [time, map, adjust, anim, mix, look].filter(Boolean);
+    const groups = [...kindGroups, mix, look].filter(Boolean);
     return {
-      els: [head, pr, reset, ...groups.map(g => g.el)],
+      els: [head, kinds, pr, reset, ...groups.map(g => g.el)],
       update: () => {
         const x = Store.selectedClip();
         if (!x || !x.effect) return;
-        pressState([head]);
+        pressState([head, kinds]);
         for (const it of items) if (it.update) it.update(x);
         const info = Gfx.fx && Gfx.fx.info(x);
-        const t = info ? `Buffer: ${info.N} frames at ${info.W}×${info.H} (≈ ${info.mb} MB)` + (info.limited ? ` — Max delay limited to ${info.D} frames by memory` : '') : '';
+        const t = !info ? '' : info.rows
+          ? `History: ${info.history} of ${info.rows} frames at ${info.W}×${info.H} (≈ ${info.mb} MB)` + (info.limited ? ` — Max age limited to ${info.maxAge} frames` : '')
+          : `Buffer: ${info.N} frames at ${info.W}×${info.H} (≈ ${info.mb} MB)` + (info.limited ? ` — Max delay limited to ${info.D} frames by memory` : '');
         if (buf.textContent !== t) buf.textContent = t;
       }
     };
   };
-  const offsetUsed = c => c.effect.params.look.offset > 0 || !!(c.keys && c.keys['fx.look.offset'] && c.keys['fx.look.offset'].length);
+  // Slit Scan groups (neofx inspector, Mode 2): Line, Time, Trail shape. Pixel numbers are in source px.
+  function slitGroups(c, P, add, buf) {
+    // Show line: a view setting of the preview (not saved, not an undo step).
+    const show = buttonRow([['Show line', () => {
+      const x = Store.selectedClip();
+      if (!x) return;
+      Fx.setLineShown(x.id, !Fx.lineShown(x.id));
+      show.querySelector('button').setAttribute('aria-pressed', String(Fx.lineShown(x.id)));
+      Engine.invalidate();
+    }]]);
+    show.dataset.act = 'fx-showline';
+    const showItem = { el: show, update: x => show.querySelector('button').setAttribute('aria-pressed', String(Fx.lineShown(x.id))) };
+    const line = fxGroup('line', 'Line', [
+      add(fxSlider('x', 'Line x', 0, 1, 3)), add(fxSlider('y', 'Line y', 0, 1, 3)),
+      add(fxSlider('angle', 'Line angle', 0, 360, 1, '°')),
+      add(fxToggle('Flip direction', 'flip')),
+      add(fxSlider('width', 'Slit width', 1, 16, 0, ' px', { int: true })),
+      add(showItem)
+    ]);
+    const timeItems = [add(fxToggle('Time', 'time'))];
+    if (P.time) {
+      timeItems.push(add(fxSelect('Rate type', 'rateType', Fx.RATE_TYPES)));
+      timeItems.push(add(fxSlider('rate', P.rateType === 'constant' ? 'Rate' : 'Rate (start)', 0.05, 32, 2, ' px/f', { keyed: true, curve: 'log' })));
+      if (P.rateType !== 'constant') timeItems.push(add(fxSlider('rateEnd', 'Rate at Max age', 0.05, 32, 2, ' px/f', { keyed: true, curve: 'log' })));
+      if (P.rateType === 'curve') timeItems.push(add(fxCurve('Rate curve', 'curve')));
+      timeItems.push(add(fxSlider('maxAge', 'Max age', 1, Fx.MAX_HISTORY, 0, ' frames', { int: true, curve: 'log' })));
+      timeItems.push(add(fxSelect('Sampling', 'sampling', [['sharp', 'Sharp'], ['blend', 'Blend']])));
+      timeItems.push(add(fxToggle('Fill from previous clip', 'fill')));
+    }
+    timeItems.push({ el: buf });
+    const time = fxGroup('time', 'Time', timeItems);
+    const W = 'warp.';
+    const note = document.createElement('div'); note.className = 'dp-note';
+    note.textContent = 'Twist turns the trail about the line, more with the distance. Drift moves it along the line. Spread makes it wider with the distance. Wave bends it; Wave speed moves the wave.';
+    const warp = fxGroup('warp', 'Trail shape', [
+      add(fxSlider(W + 'twist', 'Twist', -720, 720, 0, '°', { keyed: true })),
+      add(fxSlider(W + 'drift', 'Drift', -2, 2, 2, '', { keyed: true })),
+      add(fxSlider(W + 'spread', 'Spread', -0.9, 4, 2, '', { keyed: true })),
+      add(fxSlider(W + 'wave', 'Wave', 0, 300, 0, ' px', { keyed: true })),
+      add(fxSlider(W + 'waveLength', 'Wave length', 8, 2000, 0, ' px', { int: true, curve: 'log' })),
+      add(fxSlider(W + 'waveSpeed', 'Wave speed', -40, 40, 1, ' px/f')),
+      { el: note }
+    ]);
+    return [line, time, warp];
+  }
+  const offsetUsed = c => c.effect.kind === 'timemap' && c.effect.params.look.offset > 0 || !!(c.keys && c.keys['fx.look.offset'] && c.keys['fx.look.offset'].length);
   // The panel is built again when the parts that are shown change (§17.11).
   const builderKeys = {
-    effects: c => !c.effect ? 'none' : [c.effect.kind, c.effect.params.map.source, c.effect.params.map.type, c.effect.params.composite.mode,
+    effects: c => !c.effect ? 'none' : c.effect.kind === 'slitscan' ? [c.effect.kind, c.effect.params.time, c.effect.params.rateType, c.effect.params.composite.mode,
+      c.effect.params.composite.decay, c.effect.params.look.tint, c.effect.params.look.tintColors.length].join(':') : [c.effect.kind, c.effect.params.map.source, c.effect.params.map.type, c.effect.params.composite.mode,
       c.effect.params.composite.decay, c.effect.params.look.tint, c.effect.params.look.tintColors.length, c.effect.params.map.mediaId, offsetUsed(c)].join(':')
   };
   const built = {};     // panel id -> { key, update }
@@ -9787,6 +10260,71 @@ const Tests = (() => {
       P.composite.mode = 'replace';
       Keys.set(c, 'fx.maxDelay', 1, 0, 10);
       near(at(63, 3.0)[0], 110, 'Max delay 0 (keyed): frame 10 everywhere');
+      R.fx.dispose();
+      const lose = R.gl.getExtension('WEBGL_lose_context'); if (lose) lose.loseContext();
+      Store.reset();
+    });
+    test('Fx: Slit Scan model, presets, rate and distance table, line geometry (v1.5)', () => {
+      eq(Fx.KINDS.map(k => k[0]).join(), 'timemap,slitscan');
+      eq(Fx.SLIT_PRESETS.length, 14, 'the 14 Slit Scan presets of neofx');
+      const e = Fx.make('slitscan', 'fx1');
+      eq(e.params.maxAge, 600); eq(e.params.fill, true); eq(e.params.time, true);
+      e.params.fill = false;
+      ok(Fx.applyPreset(e, 'warpspeed'));
+      eq(e.params.rateType, 'exponential'); eq(e.params.warp.spread, 2); eq(e.params.look.tintAmount, 60, 'tint in %');
+      eq(e.params.fill, false, 'a preset keeps Fill'); eq(e.params.warp.twist, 0, 'the rest is the defaults');
+      ok(!Fx.applyPreset(e, 'vortex'), 'a Time Map preset is not a Slit Scan preset');
+      const sl = { rateType: 'constant', rate: 2, rateEnd: 4, curve: 'linear' };
+      const S = Fx.distanceTable(sl, 10);
+      eq(S.length, 11); eq(S[10], 20, 'constant 2 px/f: 20 px at age 10');
+      eq(Fx.ageAt(S, 5), 2.5); eq(Fx.ageAt(S, 21), Infinity);
+      eq(Fx.rateAt({ ...sl, rateType: 'accelerate' }, 5, 10), 2.5, 'accelerate: r0 + (r1 - r0) u²');
+      eq(Fx.rateAt({ ...sl, rateType: 'exponential' }, 10, 10), 4);
+      const g = Fx.lineGeometry({ x: 0.5, y: 0.5, angle: 90, flip: false }, 64, 36, 150);
+      eq(JSON.stringify([g.L, g.e, g.d, g.c]), JSON.stringify([[32.5, 18.5], [0, 1], [1, 0], 75]), 'vertical line, scan to the right');
+      eq(JSON.stringify(Fx.lineGeometry({ x: 0.5, y: 0.5, angle: 90, flip: true }, 64, 36, 150).d), JSON.stringify([-1, 0]), 'flip');
+      eq(Fx.maxDelayOf({ effect: e, keys: {} }), 0, 'no Time Map store depth');
+    });
+    test('Fx: Slit Scan pixels: age by distance, blend sampling, fill, time off, missing rows, line (v1.5)', () => {
+      Store.reset();
+      Object.assign(Store.project.settings, { width: 64, height: 36, fps: 10, fpsNum: 10, fpsDen: 1 });
+      const R = Gfx.create(new OffscreenCanvas(64, 36));
+      ok(R && R.fx, 'renderer'); if (!R) return;
+      Store.addClip(Store.makeClip({ type: 'generator', trackId: 'V1', start: 0, inPoint: 0, outPoint: 2 }));
+      const c = Store.addClip(Store.makeClip({ type: 'generator', trackId: 'V1', start: 2, inPoint: 0, outPoint: 2 }));
+      c.effect = Fx.make('slitscan', 'fx1');
+      const P = c.effect.params;
+      P.rate = 1; P.maxAge = 30;                                 // vertical line at x 32.5, 1 px per frame to the right
+      const cv = new OffscreenCanvas(64, 36), g = cv.getContext('2d');
+      const grey = v => { g.clearRect(0, 0, 64, 36); g.fillStyle = `rgb(${v},${v},${v})`; g.fillRect(0, 0, 64, 36); return cv; };
+      for (let k = -25; k <= 10; k++) R.fx.testWrite(c, k, grey(k < 0 ? 200 : 10 + k * 10));
+      const at = (x, t = 3.0) => { R.fx.output(c, t); return R.fx.testRead(c, x, 18); };
+      const near = (a, b, msg) => ok(Math.abs(a - b) <= 3, `${msg}: ${a} vs ${b}`);
+      near(at(10)[0], 110, 'before the line: the clip (frame 10)');
+      near(at(32)[0], 110, 'on the line: frame 10');
+      near(at(37)[0], 60, '5 px on: frame 5');
+      near(at(52)[0], 200, '20 px on: before the start, the clip before');
+      eq(R.gl.getError(), 0, 'no GL error');
+      P.sampling = 'blend'; P.rate = 2;
+      near(at(37)[0], 85, 'blend: age 2.5, frames 7 and 8');
+      P.sampling = 'sharp'; P.rate = 1;
+      Keys.set(c, 'fx.rate', 1, 2, 10);
+      near(at(36)[0], 90, 'keyed rate 2: 4 px is age 2, frame 8');
+      delete c.keys['fx.rate'];
+      P.time = false;
+      near(at(50)[0], 110, 'time off: the line of frame 10 everywhere on the scan side');
+      P.time = true; P.fill = false;
+      R.fx.drop(c.id);
+      for (let k = 0; k <= 10; k++) R.fx.testWrite(c, k, grey(10 + k * 10));
+      eq(at(52)[3], 0, 'fill off: transparent before the start');
+      // Rows not in the history yet show the clip.
+      R.fx.drop(c.id); P.fill = true;
+      for (let k = 8; k <= 10; k++) R.fx.testWrite(c, k, grey(10 + k * 10));
+      near(at(37)[0], 110, 'a missing row shows the clip');
+      eq(R.fx.testRows(c).join(), '8,9,10', 'history rows');
+      // A new line empties the history and writes the rows of the stored frames again.
+      P.x = 0.25; R.fx.output(c, 3.0);
+      eq(R.fx.testRows(c).join(), '8,9,10', 'the rows of the stored frames, written again');
       R.fx.dispose();
       const lose = R.gl.getExtension('WEBGL_lose_context'); if (lose) lose.loseContext();
       Store.reset();

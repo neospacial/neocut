@@ -1479,6 +1479,119 @@ if (+version.split('.')[0] > 1 || (+version.split('.')[0] === 1 && +version.spli
   }
 }
 
+// Slit Scan (v1.5): added from the Effects panel; a horizontal line near the top scanning down at 10 px a
+// frame puts the frame of 10 frames before on the code row; preview = export; playback keeps up; Fill from
+// previous clip; presets, Reset, the rate curve and Show line (preview only); both layouts.
+if (+version.split('.')[0] > 1 || (+version.split('.')[0] === 1 && +version.split('.')[1] >= 5)) {
+  const media = readFileSync(resolve('tools/testmedia.js'), 'utf8');
+  for (const [w, h] of [[1280, 800], [390, 844]]) {
+    const tag = `slit scan ${w}x${h}`;
+    const ctx = await browser.newContext({ viewport: { width: w, height: h } });
+    const p = await ctx.newPage();
+    const errors = []; p.on('pageerror', e => errors.push(e.message)); p.on('console', m => { if (m.type() === 'error') errors.push(m.text()); });
+    await p.goto(full); await p.waitForTimeout(300);
+    await p.addScriptTag({ content: media });
+    await p.evaluate(async () => {
+      Object.assign(Store.project.settings, { width: 640, height: 360 }); Store.commit('x');
+      await Timeline.importFiles([await __gen({ secs: 3, audio: false })]);
+      Store.select(Store.project.clips[0].id);
+    });
+    await p.waitForTimeout(300);
+    const head = p.locator('#dp-head-effects'); await head.scrollIntoViewIfNeeded();
+    if (await p.getAttribute('[data-panel="effects"]', 'data-open') === null) await head.click();
+    await p.locator('[data-panel="effects"] [data-act="fx-add"] button:has-text("Slit Scan")').click();
+    await p.waitForTimeout(200);
+    const kind = await p.evaluate(() => { const c = Store.project.clips[0]; return c.effect && c.effect.kind + ':' + c.effect.on; });
+    if (kind !== 'slitscan:true') fail(`${tag}: Add effect ${kind}`);
+    const groups = await p.evaluate(() => [...document.querySelectorAll('[data-panel="effects"] .fx-group')].map(d => d.dataset.group).join());
+    if (groups !== 'line,time,warp,mix,look') fail(`${tag}: groups ${groups}`);
+    if (shots) await p.screenshot({ path: `${shots}/v${version}-slit-${w}x${h}.png` });
+    // Line y 8/360 (row 8.5), angle 0 flipped: scans down. The code row (108.5) is 100 px on: age 10 at 10 px/f.
+    await p.evaluate(() => { const P = Store.project.clips[0].effect.params; Object.assign(P, { y: 8 / 360, angle: 0, flip: true, rate: 10 }); Store.commit('fx'); });
+    async function code(row = 0.3) {
+      const box = await p.locator('#preview-canvas').boundingBox();
+      const png = await p.screenshot({ clip: box });
+      return p.evaluate(async ([b, row]) => {
+        const bin = atob(b), u = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i);
+        const bm = await createImageBitmap(new Blob([u], { type: 'image/png' }));
+        const c = new OffscreenCanvas(bm.width, bm.height), g = c.getContext('2d'); g.drawImage(bm, 0, 0);
+        const fw = Math.min(bm.width, bm.height * 16 / 9), fh = fw * 9 / 16, x0 = (bm.width - fw) / 2, y0 = (bm.height - fh) / 2;
+        if (row !== 0.3) return [...g.getImageData(x0 + fw * 0.5, y0 + fh * row, 1, 1).data].slice(0, 3);
+        let code = 0; for (let k = 0; k < 7; k++) if (g.getImageData(x0 + (k + 0.5) * fw / 7, y0 + fh * 0.3, 1, 1).data[0] > 140) code |= 1 << k;
+        return code;
+      }, [png.toString('base64'), row]);
+    }
+    const done = n => p.waitForFunction(n => { const st = Gfx.fx.states.get(Store.project.clips[0].id); return st && st.shownK === n && !st.filling; }, n, { timeout: 15000 }).catch(() => {});
+    const pv = [];
+    for (const n of [5, 12, 40, 70, 30]) {
+      await p.evaluate(n => Engine.setTime(n / 30), n);
+      await done(n);
+      await p.waitForTimeout(150);
+      pv.push([n, await code()]);
+    }
+    const want = n => Math.max(0, n - 10);
+    if (!pv.every(([n, c]) => c === want(n))) fail(`${tag}: preview frames ${JSON.stringify(pv)}`);
+    await p.evaluate(() => Engine.setTime(0));
+    await done(0);
+    await p.click('[data-action="play"]');
+    const lag = await p.evaluate(async () => { const st = Gfx.fx.states.get(Store.project.clips[0].id), out = [];
+      for (let i = 0; i < 15; i++) { await new Promise(r => setTimeout(r, 100)); out.push(Math.round(Engine.time * 30) - st.shownK); } return out; });
+    await p.click('[data-action="play"]');
+    if (Math.max(...lag.slice(3)) > 3) fail(`${tag}: playback lags the clock: ${lag}`);
+    const ex = await p.evaluate(async () => (await __analyze((await Export.run({ cancelled: false, progress() {} }, { bitrate: 4e6 })).blob)).frames.map(f => f.code));
+    if (!(ex.length === 90 && ex.every((c, n) => c === want(n)))) fail(`${tag}: export frames ${ex}`);
+    if (!pv.every(([n, c]) => c === ex[n])) fail(`${tag}: preview and export differ ${JSON.stringify(pv)}`);
+    console.log(`${tag}: preview ${pv.map(x => x.join('->')).join(' ')} = export; lag ${Math.max(...lag.slice(3))} frames`);
+
+    // Show line: the preview draws it (accent), the project does not change, the export does not have it.
+    const before = await p.evaluate(() => JSON.stringify(Store.project));
+    await p.evaluate(() => { const d = [...document.querySelectorAll('[data-panel="effects"] details.fx-group')].find(d => d.dataset.group === 'line'); if (d && !d.open) d.querySelector('summary').click(); });
+    await p.locator('[data-panel="effects"] [data-act="fx-showline"] button').click();
+    await p.evaluate(() => Engine.setTime(1)); await done(30); await p.waitForTimeout(150);
+    const lc = await code(8.5 / 360);
+    if (!(lc[0] > 170 && lc[1] > 220 && lc[2] < 60)) fail(`${tag}: Show line pixel ${lc}`);
+    if (await p.evaluate(() => JSON.stringify(Store.project)) !== before) fail(`${tag}: Show line changed the project`);
+    if (await p.getAttribute('[data-panel="effects"] [data-act="fx-showline"] button', 'aria-pressed') !== 'true') fail(`${tag}: Show line not pressed`);
+    await p.locator('[data-panel="effects"] [data-act="fx-showline"] button').click();
+    console.log(`${tag}: Show line drawn in the preview only (${lc})`);
+
+    if (w === 1280) {
+      // Fill from previous clip: the second clip's trail before its start comes from the clip before.
+      const fill = await p.evaluate(async () => {
+        const c = Store.project.clips[0], e = JSON.parse(JSON.stringify(c.effect)); c.effect = null; c.outPoint = 1;
+        const b = Store.makeClip({ type: 'video', mediaId: c.mediaId, trackId: 'V1', start: 1, inPoint: 1.5, outPoint: 2.5 });
+        b.effect = e; Store.project.clips.push(b); Store.commit('fill');
+        return (await __analyze((await Export.run({ cancelled: false, progress() {} }, { bitrate: 4e6 })).blob)).frames.map(f => f.code);
+      });
+      const fw = fill.map((_, n) => n < 30 ? n : n < 40 ? n - 10 : 45 + n - 40);
+      if (JSON.stringify(fill) !== JSON.stringify(fw)) fail(`slit scan fill from previous clip ${fill}`);
+      else console.log('slit scan: fill from previous clip exact');
+      await p.evaluate(() => { Store.project.clips.splice(1, 1); const c = Store.project.clips[0]; c.outPoint = 3; c.effect = Fx.make('slitscan', 'e2'); Store.commit('x'); Store.select(c.id); });
+      await p.waitForTimeout(200);
+      // (A new selection closes the panels.)
+      if (await head.getAttribute('aria-expanded') !== 'true') await head.click();
+      // Presets, Reset to defaults, the rate curve editor.
+      await p.selectOption('[data-panel="effects"] select[aria-label="Preset"]', 'smear');
+      await p.waitForTimeout(100);
+      const sm = await p.evaluate(() => { const P = Store.project.clips[0].effect.params; return [P.time, P.x, P.y, P.rate].join(); });
+      if (sm !== 'false,0.5,0.5,1') fail(`slit scan preset smear ${sm}`);
+      await p.locator('[data-panel="effects"] button:has-text("Reset to defaults")').click();
+      await p.waitForTimeout(100);
+      if (!await p.evaluate(() => Store.project.clips[0].effect.params.time)) fail('slit scan reset to defaults');
+      await p.selectOption('[data-panel="effects"] select[aria-label="Rate type"]', 'curve');
+      await p.waitForTimeout(150);
+      const curves = await p.locator('[data-panel="effects"] .fx-curve-canvas').count();
+      if (curves !== 1) fail(`slit scan rate curve editor ${curves}`);
+      await p.locator('[data-panel="effects"] .fx-curve-presets button:has-text("S-curve")').click();
+      const cv = await p.evaluate(() => Store.project.clips[0].effect.params.curve);
+      if (cv !== 'sCurve') fail(`slit scan rate curve ${cv}`);
+      else console.log('slit scan: presets, reset, rate curve');
+    }
+    if (errors.length) fail(`${tag}: errors ${errors.join(' | ')}`);
+    await ctx.close();
+  }
+}
+
 // Error screen when a feature is missing.
 {
   const ctx = await browser.newContext();

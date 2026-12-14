@@ -816,7 +816,7 @@ Each phase delivers `neocut-vX.Y.Z.html` and `neocut-vX.Y.Z.min.html`. Each phas
 | v1.2.0 | App settings (user decisions) | Thumbnails, waveforms, haptics, autosave and reduce motion settings; version in the App panel; Project / File / App only with nothing selected; panels start closed | Settings are kept on the device and take effect at once |
 | v1.3.0 | Generators (user decision) | Generator clips; Grid generator and its panel; drag from the Generators panel onto V1 / V2 | Drop, preview and export match; a changing grid plays in real time |
 | v1.4.0 | Effects core + Time Map (§17, built: §17.15) | `Fx`: effect frame source (decode path), GPU frame store, Effects panel, Time Map with all maps, map adjust and animation, Fill from previous clip, composite, Time Map presets | A Time Map plays in real time at preview quality; preview and export frames match |
-| v1.5.0 | Slit Scan (planned, §17) | Analysis pass, Slit Scan with rate types and trail shape, Fill from previous clip, line controls, Slit Scan presets | The trail plays in real time after the pass; preview and export match |
+| v1.5.0 | Slit Scan (§17, built: §17.16) | Analysis pass, Slit Scan with rate types and trail shape, Fill from previous clip, line controls, Slit Scan presets | The trail plays in real time after the pass; preview and export match |
 | v1.6.0 | Codec + Datamosh (planned, §17) | `H264` (encoder, decoder, WebAssembly kernels), `Mosh` proxy job and cache, standalone Datamosh, chains, checkpoints | Two Datamosh clips in a row mosh across both cuts; a seek gives the same picture as playback; export matches |
 | v1.7.0 | Mosh in Time Map and Slit Scan (planned, §17) | Splice, Moshed Time Map, Mosh trail, Refresh, Mosh presets | Both moshes play and export; they share the proxy with Datamosh |
 
@@ -1012,3 +1012,17 @@ Effect = { id, kind: 'timemap' | 'slitscan' | 'datamosh', on: true,
 - **Presets:** the 28 neofx Time Map presets. A preset keeps the clip's Fill setting and its image or video map file.
 - **Checked:** preview frame = export frame (frame-numbered test video, uniform 10-frame delay), Fill from previous clip exact in export, an image map chosen in the panel, a video map, both layouts, and a leak run (no decoders or stores left after removing effects).
 - **Size:** the minified file went from 453 KB to 507 KB (+54 KB; 274 KB when a web host compresses it).
+
+### 17.16 v1.5.0 implementation notes (Slit Scan, built)
+
+- **Model as built:** `Clip.effect.kind = 'slitscan'`, params as neofx Mode 2: line x, y, angle, flip; slit width; Time; rate type, rate, rate at Max age, rate curve; Max age; sampling; trail shape (twist, drift, spread, wave, wave length, wave speed); Fill from previous clip; the Mix and Look of Time Map (no spatial offset). Keyframable: rate, rate at Max age, twist, drift, spread, wave, opacity, tint amount, age brightness. The line and Max age are not keyed (they set the history).
+- **Pixel numbers** (rate, slit width, wave, wave length, wave speed) are in source px, so the trail is the same in the preview and the export.
+- **History:** one row of line pixels for each frame (row = frame mod rows), in one texture per effect clip: the clip's frames plus Max age frames before it when there is a clip before (Fill), at most 4096 rows and a quarter of the memory budget (Max age is limited to the rows, with a note in the panel). Frames that only add a row go through a staging layer, so they do not push the current frame out of the store.
+- **The analysis pass** is the preview's fill when playback stops: the frame at the playhead first, then the rows of its trail, oldest first (the decoder goes forward). Rows that are not there yet show the clip, so the trail fills in. During playback each new frame adds its row. Once the clip's rows are in the history, seeks need no new pass. A change of the line (x, y, angle, flip, slit width) empties the history; the rows of the frames still in the store are written again at once.
+- **Export** loads the rows of the trail of the first frame, then one frame (and its row) per frame.
+- **Show line** (user decision): a button in the Line group; the preview draws the line and an arrow for the scan direction in the theme's accent colour. It is kept per clip for the session: not in the project, not an undo step, never exported.
+- **Before the start:** Fill from previous clip (its rows, through both transforms at the cut, as Time Map), the clip's first frame when there is no clip before, transparent when Fill is off.
+- **Panel:** groups Line, Time, Trail shape, Mix, Look; the Preset dropdown with the 14 neofx Slit Scan presets; Reset to defaults; the rate curve editor (Rate type Curve). The effect's kind buttons have a row of their own (they did not fit a narrow drawer next to On and Remove).
+- **Checked:** a horizontal line scanning down at 10 px a frame puts the frame of 10 frames before on the code row: preview = export frame for frame, no playback lag, Fill from previous clip exact, presets, Reset, the rate curve, Show line (drawn in the preview, the project unchanged), both layouts; pixel self-tests (age by distance, blend sampling, keyed rate, time off, Fill off, missing rows, a new line); a leak run.
+- **Size:** the minified file went from 500 KB to 515 KB (+16 KB; 275 KB when a web host compresses it).
+
