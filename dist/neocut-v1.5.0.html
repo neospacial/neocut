@@ -482,8 +482,8 @@ html[data-reduce-motion] .fx-group > summary::before { transition: none; }
       <div class="tl-menu clip-menu" id="clip-menu" role="menu" aria-label="Clip" hidden>
         <button type="button" role="menuitem" data-cm="split"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v18"/><path d="M5 8l-3 4 3 4M19 8l3 4-3 4"/></svg>Split</button>
         <button type="button" role="menuitem" data-cm="duplicate"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 4H6a2 2 0 0 0-2 2v10"/></svg>Duplicate</button>
-        <button type="button" role="menuitem" data-cm="delete" class="danger"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg>Delete</button>
         <button type="button" role="menuitem" data-cm="detach"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 10v4M8 7v10M12 9v6M16 5v14M20 10v4"/></svg>Detach audio</button>
+        <button type="button" role="menuitem" data-cm="delete" class="danger"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg>Delete</button>
       </div>
       <div class="tl-menu" id="tl-menu" role="menu" hidden>
         <div class="tl-menu-hint" id="tl-menu-hint"></div>
@@ -6302,7 +6302,7 @@ const Timeline = (() => {
   function closeMenu() { menu.hidden = true; }
 
   // ---------- clip menu (user decision, v1.1) ----------
-  // Split, Duplicate, Delete, Detach audio. Opens with a right click (mouse) or a tap on the selected clip
+  // Split, Duplicate, Detach audio, Delete. Opens with a right click (mouse) or a tap on the selected clip
   // (touch). Delete on V1 closes the gap (V1 has no gaps); on other tracks it leaves the gap.
   function openClipMenu(clip, cx, cy) {
     closeMenu();

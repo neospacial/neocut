@@ -291,7 +291,7 @@ Top layer first. Horizontal (top to bottom) and vertical (left to right) use the
    - Every panel starts closed (user decision, v1.2): when a different clip or transition is selected (also a newly added one, such as a text clip or a transition), and on a new or opened project. Nothing opens a panel by itself.
 3. With nothing selected, only Generators, Project, File and App are visible. Project, File and App show only when nothing is selected (user decision, v1.2); Generators always shows.
 4. Show only the panels that apply to the selection type (for example, no Color panel for an audio clip).
-5. **Clip menu** (user decision, v1.1): Split, Duplicate, Delete, Detach audio. It opens with a right click on a clip (mouse; the clip is selected), or a tap on the clip that is already selected (touch). Tap outside, Escape, or a change of selection closes it. An item that does not apply is disabled with a reason: Split when the playhead is not inside the clip; Detach audio for a clip that is not a video, has no audio, or is already detached.
+5. **Clip menu** (user decision, v1.1; order changed in v1.5.0): Split, Duplicate, Detach audio, Delete. It opens with a right click on a clip (mouse; the clip is selected), or a tap on the clip that is already selected (touch). Tap outside, Escape, or a change of selection closes it. An item that does not apply is disabled with a reason: Split when the playhead is not inside the clip; Detach audio for a clip that is not a video, has no audio, or is already detached.
    - Delete: on V1 the later clips move left (V1 has no gaps); on other tracks the gap stays. There is no separate ripple delete. The Delete and Backspace keys do the same.
 
 ### 4.2 Panels
