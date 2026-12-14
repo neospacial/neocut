@@ -1592,6 +1592,90 @@ if (+version.split('.')[0] > 1 || (+version.split('.')[0] === 1 && +version.spli
   }
 }
 
+// Datamosh (v1.6): added from the Effects panel on the second half of a clip; the proxy encodes in the
+// background; frame 0 is the clip before's last frame; preview = export (seeks too); a second Datamosh clip
+// right after it starts from the first one's moshed last frame; the transition rules; playback; both layouts.
+if (+version.split('.')[0] > 1 || (+version.split('.')[0] === 1 && +version.split('.')[1] >= 6)) {
+  const media = readFileSync(resolve('tools/testmedia.js'), 'utf8');
+  for (const [w, h] of [[1280, 800], [390, 844]]) {
+    const tag = `datamosh ${w}x${h}`;
+    const ctx = await browser.newContext({ viewport: { width: w, height: h } });
+    const p = await ctx.newPage();
+    const errors = []; p.on('pageerror', e => errors.push(e.message)); p.on('console', m => { if (m.type() === 'error') errors.push(m.text()); });
+    await p.goto(full); await p.waitForTimeout(300);
+    await p.addScriptTag({ content: media });
+    await p.evaluate(async () => {
+      Object.assign(Store.project.settings, { width: 640, height: 360 }); Store.commit('x');
+      await Timeline.importFiles([await __gen({ secs: 3, audio: false })]);
+      const a = Store.project.clips[0]; a.outPoint = 1.5;
+      const b = Store.makeClip({ type: 'video', mediaId: a.mediaId, trackId: 'V1', start: 1.5, inPoint: 1.5, outPoint: 3 });
+      Store.project.clips.push(b); Store.commit('b');
+      Timeline.ops.addTransition(Store.project, b.id, 'start'); Store.commit('tr');
+      Store.select(b.id);
+    });
+    await p.waitForTimeout(300);
+    const head = p.locator('#dp-head-effects'); await head.scrollIntoViewIfNeeded();
+    if (await head.getAttribute('aria-expanded') !== 'true') await head.click();
+    await p.locator('[data-panel="effects"] [data-act="fx-add"] button:has-text("Datamosh")').click();
+    await p.waitForTimeout(200);
+    const st0 = await p.evaluate(() => { const c = Store.project.clips[1]; return [c.effect && c.effect.kind, Store.project.transitions.length].join(); });
+    if (st0 !== 'datamosh,0') fail(`${tag}: add Datamosh ${st0} (kind, transitions left)`);
+    await p.evaluate(() => Engine.setTime(1.6));
+    await p.waitForFunction(() => /Mosh ready/.test(document.querySelector('[data-act="mosh-status"]').textContent), null, { timeout: 30000 }).catch(() => fail(`${tag}: proxy not ready`));
+    const groups = await p.evaluate(() => [...document.querySelectorAll('[data-panel="effects"] .fx-group')].map(d => d.dataset.group).join());
+    if (groups !== 'mosh') fail(`${tag}: groups ${groups}`);
+    if (shots) await p.screenshot({ path: `${shots}/v${version}-mosh-${w}x${h}.png` });
+    // The Transition panel: no Add at start for the Datamosh clip.
+    const tr = await p.evaluate(() => [...document.querySelectorAll('[data-panel="transition"] button')].map(b => b.textContent).join('|'));
+    if (/Add at start/.test(tr)) fail(`${tag}: transition panel ${tr}`);
+    async function code() {
+      const box = await p.locator('#preview-canvas').boundingBox();
+      const png = await p.screenshot({ clip: box });
+      return p.evaluate(async b => {
+        const bin = atob(b), u = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i);
+        const bm = await createImageBitmap(new Blob([u], { type: 'image/png' }));
+        const c = new OffscreenCanvas(bm.width, bm.height), g = c.getContext('2d'); g.drawImage(bm, 0, 0);
+        const fw = Math.min(bm.width, bm.height * 16 / 9), fh = fw * 9 / 16, x0 = (bm.width - fw) / 2, y0 = (bm.height - fh) / 2;
+        let code = 0; for (let k = 0; k < 7; k++) if (g.getImageData(x0 + (k + 0.5) * fw / 7, y0 + fh * 0.3, 1, 1).data[0] > 140) code |= 1 << k;
+        return code;
+      }, png.toString('base64'));
+    }
+    const done = n => p.waitForFunction(n => { const st = Gfx.fx.states.get(Store.project.clips[1].id); return st && st.shown && st.shown.startsWith((n - 45) + '|') && !st.filling; }, n, { timeout: 15000 }).catch(() => {});
+    const ex = await p.evaluate(async () => (await __analyze((await Export.run({ cancelled: false, progress() {} }, { bitrate: 4e6 })).blob)).frames.map(f => f.code));
+    if (!(ex.length === 90 && ex[45] === 44 && ex.slice(0, 45).every((c, n) => c === n))) fail(`${tag}: export frames ${ex}`);
+    const pv = [];
+    for (const n of [45, 60, 89, 50]) {
+      await p.evaluate(n => Engine.setTime(n / 30), n);
+      await done(n); await p.waitForTimeout(150);
+      pv.push([n, await code()]);
+    }
+    if (!pv.every(([n, c]) => c === ex[n])) fail(`${tag}: preview ${JSON.stringify(pv)} export ${ex.slice(45)}`);
+    await p.evaluate(() => Engine.setTime(1.5)); await done(45);
+    await p.click('[data-action="play"]');
+    const lag = await p.evaluate(async () => { const id = Store.project.clips[1].id, out = [];
+      for (let i = 0; i < 12; i++) { await new Promise(r => setTimeout(r, 100)); const st = Gfx.fx.states.get(id); out.push(Math.round(Engine.time * 30) - 45 - parseInt(st.shown)); } return out; });
+    await p.click('[data-action="play"]');
+    if (Math.max(...lag.slice(3)) > 3) fail(`${tag}: playback lags the clock: ${lag}`);
+    console.log(`${tag}: preview ${pv.map(x => x.join('->')).join(' ')} = export; frame 0 = the clip before's last; lag ${Math.max(...lag.slice(3))} frames`);
+    if (w === 1280) {
+      // A chain: a second Datamosh clip right after the first starts from its moshed last frame; the first
+      // clip's Add at end is hidden.
+      const chain = await p.evaluate(async () => {
+        const b = Store.project.clips[1]; b.outPoint = 2.25;
+        const c = Store.makeClip({ type: 'video', mediaId: b.mediaId, trackId: 'V1', start: 2.25, inPoint: 0.2, outPoint: 0.95 });
+        c.effect = Fx.make('datamosh', 'm2'); Store.project.clips.push(c); Store.commit('chain'); Store.select(b.id);
+        const f = (await __analyze((await Export.run({ cancelled: false, progress() {} }, { bitrate: 4e6 })).blob)).frames.map(f => f.code);
+        return { f, tr: [...document.querySelectorAll('[data-panel="transition"] button')].map(b => b.textContent).join('|') };
+      });
+      if (!(chain.f.length >= 89 && chain.f[67] === chain.f[68] && chain.f[45] === 44)) fail(`datamosh chain ${chain.f}`);
+      if (/Add at end/.test(chain.tr)) fail(`datamosh chain: transition panel ${chain.tr}`);
+      else console.log(`datamosh chain: the second clip starts on the first one's moshed last frame (${chain.f[67]})`);
+    }
+    if (errors.length) fail(`${tag}: errors ${errors.join(' | ')}`);
+    await ctx.close();
+  }
+}
+
 // Error screen when a feature is missing.
 {
   const ctx = await browser.newContext();
