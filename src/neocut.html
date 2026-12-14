@@ -509,12 +509,16 @@ const Store = (() => {
     addClip(clip) { api.project.clips.push(clip); api.emit('clips'); return clip; },
 
     // Every user action calls commit(label) after it changes the project: one undo step.
+    // Returns false (and adds no undo step) when nothing changed, e.g. tapping Fit on a clip that is already Fit.
     commit(label) {
+      const next = snapshot();
+      if (JSON.stringify(next) === JSON.stringify(current)) { api.emit('nochange'); return false; }
       past.push({ label, snap: current });
       if (past.length > MAX_UNDO) past.shift();
-      current = snapshot();
+      current = next;
       future = [];
       api.emit('commit:' + label);
+      return true;
     },
     undo() {
       if (!past.length) return null;
@@ -569,8 +573,14 @@ const Media = (() => {
   const listeners = new Set();
   let seq = 0;
   let peaksQueue = Promise.resolve();
-  const PEAK_RATE = 48000;
-  const PEAK_SPP = [256, 2048, 16384];   // samples per peak: level 0 and 2 coarser levels
+  // Peaks: min/max per 256 samples at 48 kHz (5.3 ms), plus 2 coarser levels (§7.1). The file is decoded at
+  // PEAK_RATE, not 48 kHz, and samples per peak are scaled to keep the same time resolution: the decoded
+  // AudioBuffer is 4x smaller (10 min stereo: 58 MB instead of 230 MB) and the peaks are the same size.
+  const PEAK_RATE = 12000;
+  const PEAK_SPP = [256, 2048, 16384];   // samples per peak at 48 kHz
+  // decodeAudioData needs the whole file in memory, plus the decoded audio. Above this size, skip the
+  // waveform rather than risk running out of memory (phones). Playback is not affected.
+  const PEAK_MAX_BYTES = 512 * 1024 * 1024;
 
   const EXT = {
     image: /\.(png|jpe?g|gif|webp|avif|bmp|svg)$/i,
@@ -617,6 +627,36 @@ const Media = (() => {
     }
   }
 
+  // Images: the decoded bitmap is the RAM cost (a 48 MP photo is 190 MB). Keep at most IMAGE_MAX px on the
+  // long side (also within the GPU texture limit of most phones). m.width/m.height stay the original size,
+  // so geometry (100% mode) is unchanged. Unused bitmaps are released (releaseBitmap) and decoded again
+  // from the Blob when needed (bitmap).
+  const IMAGE_MAX = 4096;
+  async function decodeImage(m) {
+    const full = await createImageBitmap(m.blob, { premultiplyAlpha: 'premultiply' });
+    if (!m.width) { m.width = full.width; m.height = full.height; }
+    const k = IMAGE_MAX / Math.max(full.width, full.height);
+    if (k >= 1) return full;
+    try {
+      return await createImageBitmap(full, {
+        resizeWidth: Math.max(1, Math.round(full.width * k)), resizeHeight: Math.max(1, Math.round(full.height * k)),
+        resizeQuality: 'high', premultiplyAlpha: 'premultiply'
+      });
+    } finally { full.close(); }
+  }
+  // The bitmap of an image, or null while it is decoded (emits 'bitmap' when ready).
+  function bitmap(m) {
+    if (m.bitmap) return m.bitmap;
+    if (!m.decoding && m.kind === 'image') {
+      m.decoding = decodeImage(m).then(b => {
+        m.decoding = null;
+        if (items.has(m.id) && !m.bitmap) { m.bitmap = b; emit('bitmap', m); } else b.close();
+      }, () => { m.decoding = null; });
+    }
+    return null;
+  }
+  function releaseBitmap(m) { if (m.bitmap) { m.bitmap.close(); m.bitmap = null; } }
+
   async function add(file) {
     let kind = kindOf(file);
     if (!kind) throw new Error(`Cannot open ${file.name}: unknown file type`);
@@ -624,12 +664,11 @@ const Media = (() => {
     const m = {
       id: null, name: file.name || 'media', type: file.type || '', size: file.size, blob: file, url, kind,
       duration: null, width: 0, height: 0, hasAudio: kind === 'image' ? false : null,
-      fps: null, codec: null, peaks: null, bitmap: null, derived: {}
+      fps: null, codec: null, peaks: null, bitmap: null, decoding: null, derived: {}
     };
     try {
       if (kind === 'image') {
-        m.bitmap = await createImageBitmap(file, { premultiplyAlpha: 'premultiply' });
-        m.width = m.bitmap.width; m.height = m.bitmap.height;
+        m.bitmap = await decodeImage(m);
       } else {
         const meta = await readMeta(kind, url);
         if (kind === 'video' && !meta.width) kind = m.kind = 'audio';   // audio-only file in a video container
@@ -652,7 +691,9 @@ const Media = (() => {
   function computePeaks(buf) {
     const chans = [];
     for (let c = 0; c < buf.numberOfChannels; c++) chans.push(buf.getChannelData(c));
-    const len = buf.length, spp = PEAK_SPP[0];
+    const scale = buf.sampleRate / 48000;
+    const sppAt = k => Math.max(1, Math.round(PEAK_SPP[k] * scale));
+    const len = buf.length, spp = sppAt(0);
     const n = Math.ceil(len / spp);
     const d0 = new Int8Array(n * 2);
     for (let i = 0; i < n; i++) {
@@ -664,14 +705,14 @@ const Media = (() => {
     }
     const levels = [{ spp, data: d0 }];
     for (let k = 1; k < PEAK_SPP.length; k++) {
-      const prev = levels[k - 1].data, f = PEAK_SPP[k] / PEAK_SPP[k - 1];
+      const prev = levels[k - 1].data, f = PEAK_SPP[k] / PEAK_SPP[k - 1];   // integer ratio (8)
       const m = Math.ceil(prev.length / 2 / f), d = new Int8Array(m * 2);
       for (let i = 0; i < m; i++) {
         let lo = 0, hi = 0;
         for (let j = i * f; j < Math.min(prev.length / 2, (i + 1) * f); j++) { lo = Math.min(lo, prev[2 * j]); hi = Math.max(hi, prev[2 * j + 1]); }
         d[2 * i] = lo; d[2 * i + 1] = hi;
       }
-      levels.push({ spp: PEAK_SPP[k], data: d });
+      levels.push({ spp: levels[k - 1].spp * f, data: d });
     }
     return { rate: buf.sampleRate, levels };
   }
@@ -680,6 +721,7 @@ const Media = (() => {
   function queuePeaks(m) {
     peaksQueue = peaksQueue.then(async () => {
       if (!items.has(m.id)) return;
+      if (m.size > PEAK_MAX_BYTES) { m.hasAudio = null; m.peaks = null; emit('peaks', m); return; }
       try {
         const bytes = await m.blob.arrayBuffer();
         const buf = await new OfflineAudioContext(1, 1, PEAK_RATE).decodeAudioData(bytes);
@@ -705,7 +747,7 @@ const Media = (() => {
   function emit(kind, m) { for (const fn of listeners) fn(kind, m); }
 
   return {
-    add, remove, clear, kindOf, computePeaks, PEAK_SPP,
+    add, remove, clear, kindOf, computePeaks, PEAK_SPP, bitmap, releaseBitmap, IMAGE_MAX,
     get: id => items.get(id) || null,
     all: () => [...items.values()],
     whenPeaksDone: () => peaksQueue,
@@ -1430,7 +1472,11 @@ const Engine = (() => {
       const m = Media.get(c.mediaId);
       if (!m) continue;
       const L = { clip: c, fit: c.fit, blend: c.blend, flipH: c.flipH, flipV: c.flipV, params: params(c, time) };
-      if (c.type === 'image') Object.assign(L, { source: m.bitmap, sw: m.width, sh: m.height, video: false });
+      if (c.type === 'image') {
+        const bmp = Media.bitmap(m);
+        if (!bmp) return 'wait';
+        Object.assign(L, { source: bmp, sw: m.width, sh: m.height, video: false });
+      }
       else if (c.type === 'video') {
         const e = entryFor(c.id);
         if (!e || e.el.readyState < 2 || !e.el.videoWidth) return 'wait';
@@ -1497,6 +1543,19 @@ const Engine = (() => {
 
   function init() {
     Store.on(() => { if (time > Store.projectEnd()) setTime(Store.projectEnd()); invalidate(); });
+    // A removed file's object URL is revoked: detach it from pool elements so their decoders are freed.
+    // Image bitmaps no clip uses are released (undo decodes them again).
+    Store.on(() => {
+      const used = new Set(Store.project.clips.map(c => c.mediaId));
+      for (const m of Media.all()) if (m.bitmap && !used.has(m.id)) Media.releaseBitmap(m);
+    });
+    Media.on((kind, m) => {
+      if (kind === 'bitmap') { invalidate(); return; }
+      if (kind !== 'remove') return;
+      for (const e of pools.video.concat(pools.audio)) if (e.url === m.url) {
+        release(e); e.url = null; e.el.removeAttribute('src'); e.el.load();
+      }
+    });
     // Start audio on the first user gesture anywhere (autoplay policy).
     const first = () => { unlock(); window.removeEventListener('pointerdown', first, true); window.removeEventListener('keydown', first, true); };
     window.addEventListener('pointerdown', first, true);
@@ -1801,8 +1860,12 @@ const Timeline = (() => {
     return t;
   }
 
+  // Card size is cached from the ResizeObserver: reading clientWidth in every frame would force a
+  // synchronous layout after each timecode update during playback.
+  let cardW = 0, cardH = 0;
+  function readCard() { cardW = card.clientWidth; cardH = card.clientHeight; }
   function measure() {
-    const w = card.clientWidth, h = card.clientHeight;
+    const w = cardW, h = cardH;
     const horiz = (Layout.current && Layout.current.mode) !== 'vertical';
     const dpr = window.devicePixelRatio || 1;
     Object.assign(dims, { w, h, horiz, dpr, main: horiz ? w : h, cross: horiz ? h : w });
@@ -1824,7 +1887,29 @@ const Timeline = (() => {
   // ---------- thumbnails (§3.9) ----------
   const Thumbs = (() => {
     const cache = new Map();   // mediaId -> { levels: Map(level -> Map(index -> bitmap)), lru: [level], el, img, imgBusy }
-    let wanted = [], busy = false;
+    // RAM budget: at most MAX_BITMAPS filmstrip bitmaps in all (about 66 KB each at 96 px high, 16:9),
+    // evicted least recently used. Long media at fine zoom would otherwise grow without bound.
+    const MAX_BITMAPS = 600;
+    const IDLE_MS = 4000;      // release the hidden decoder elements this long after the last thumbnail
+    const order = new Map();   // key -> [entry, level, index], in least-recently-used order
+    let wanted = [], busy = false, idleTimer = 0;
+    let inFrame = new Set();   // keys drawn in the current frame: never evicted (no regenerate loop)
+    const key = (m, lvl, idx) => m.id + '|' + lvl + '|' + idx;
+    function evictOne() {
+      let k = null;
+      for (const x of order.keys()) if (!inFrame.has(x)) { k = x; break; }
+      if (k === null) return false;
+      const [e, lvl, idx] = order.get(k);
+      order.delete(k);
+      const L = e.levels.get(lvl);
+      if (!L) return;
+      const b = L.get(idx);
+      if (b) b.close();
+      L.delete(idx);
+      if (!L.size) { e.levels.delete(lvl); const i = e.lru.indexOf(lvl); if (i >= 0) e.lru.splice(i, 1); }
+      return true;
+    }
+    function forget(m, e, lvl) { for (const idx of e.levels.get(lvl).keys()) order.delete(key(m, lvl, idx)); }
 
     function entry(m) {
       let e = cache.get(m.id);
@@ -1834,7 +1919,11 @@ const Timeline = (() => {
     function touch(e, lvl) { const i = e.lru.indexOf(lvl); if (i >= 0) e.lru.splice(i, 1); e.lru.push(lvl); }
     function get(m, lvl, idx) {
       const L = entry(m).levels.get(lvl), b = L && L.get(idx);
-      if (b) touch(entry(m), lvl);
+      if (b) {
+        touch(entry(m), lvl);
+        const k = key(m, lvl, idx), v = order.get(k);
+        if (v) { order.delete(k); order.set(k, v); inFrame.add(k); }
+      }
       return b || null;
     }
     // Any cached thumbnail for source time t (fallback while the right one is made).
@@ -1848,15 +1937,19 @@ const Timeline = (() => {
       const e = entry(m);
       if (!e.levels.has(lvl)) e.levels.set(lvl, new Map());
       e.levels.get(lvl).set(idx, bmp);
+      order.set(key(m, lvl, idx), [e, lvl, idx]);
       touch(e, lvl);
       while (e.lru.length > MAX_LEVELS) {
         const old = e.lru.shift();
+        forget(m, e, old);
         for (const b of e.levels.get(old).values()) b.close();
         e.levels.delete(old);
       }
+      inFrame.add(key(m, lvl, idx));
+      while (order.size > MAX_BITMAPS && evictOne());
     }
     function want(m, lvl, idx, prio) { wanted.push({ m, lvl, idx, prio }); }
-    function beginFrame() { wanted = []; }
+    function beginFrame() { wanted = []; inFrame = new Set(); }
     function endFrame() { wanted.sort((a, b) => a.prio - b.prio); pump(); }
 
     function waitFor(el, ev, ms) {
@@ -1888,9 +1981,16 @@ const Timeline = (() => {
       oc.getContext('2d').drawImage(el, 0, 0, w, THUMB_H);
       return createImageBitmap(oc);
     }
+    // Hidden <video> decoders cost memory (and phones allow only a few): free them when idle.
+    function releaseElements() {
+      idleTimer = 0;
+      if (busy) return;
+      for (const e of cache.values()) if (e.el) { e.el.removeAttribute('src'); e.el.load(); e.el = null; }
+    }
     async function pump() {
       if (busy) return;
       busy = true;
+      clearTimeout(idleTimer);
       try {
         while (wanted.length) {
           const w = wanted.shift();
@@ -1898,29 +1998,34 @@ const Timeline = (() => {
           const bmp = await grab(w.m, w.idx * 2 ** w.lvl).catch(() => null);
           if (bmp && Media.get(w.m.id)) { put(w.m, w.lvl, w.idx, bmp); invalidate(); }
         }
-      } finally { busy = false; }
+      } finally {
+        busy = false;
+        clearTimeout(idleTimer);
+        idleTimer = setTimeout(releaseElements, IDLE_MS);
+      }
     }
     // Image clips: one scaled bitmap, repeated.
     function image(m) {
       const e = entry(m);
-      if (!e.img && !e.imgBusy && m.bitmap) {
+      if (!e.img && !e.imgBusy && Media.bitmap(m)) {
         e.imgBusy = true;
         const w = Math.max(1, Math.round(THUMB_H * m.width / m.height));
         createImageBitmap(m.bitmap, { resizeWidth: w, resizeHeight: THUMB_H, resizeQuality: 'medium' })
-          .then(b => { e.img = b; invalidate(); }).catch(() => {});
+          .then(b => { e.img = b; invalidate(); }, () => { e.imgBusy = false; });   // released meanwhile: retry
       }
       return e.img;
     }
     function drop(id) {
       const e = cache.get(id);
       if (!e) return;
-      for (const L of e.levels.values()) for (const b of L.values()) b.close();
+      for (const [lvl, L] of e.levels) { for (const idx of L.keys()) order.delete(id + '|' + lvl + '|' + idx); for (const b of L.values()) b.close(); }
       if (e.img) e.img.close();
       if (e.el) { e.el.removeAttribute('src'); e.el.load(); }
       cache.delete(id);
     }
     function count() { let n = 0; for (const e of cache.values()) for (const L of e.levels.values()) n += L.size; return n; }
-    return { get, near, want, beginFrame, endFrame, image, drop, count };
+    function elements() { let n = 0; for (const e of cache.values()) if (e.el) n++; return n; }
+    return { get, near, want, beginFrame, endFrame, image, drop, count, elements, MAX_BITMAPS };
   })();
 
   // ---------- drawing ----------
@@ -2161,7 +2266,10 @@ const Timeline = (() => {
     plus.hidden = !visible;
     if (!visible) return;
     const [x, y, w, h] = R(m, v1.pos + (v1.size - size) / 2, size, size);
-    Object.assign(plus.style, { left: x + 'px', top: y + 'px', width: w + 'px', height: h + 'px' });
+    // It moves every frame while playing: position with a transform (no layout), size only when it changes.
+    const sz = w + 'px';
+    if (plus.style.width !== sz) Object.assign(plus.style, { left: '0px', top: '0px', width: sz, height: h + 'px' });
+    plus.style.transform = `translate(${x}px, ${y}px)`;
   }
 
   // ---------- scroll, inertia, zoom (§3.3, §3.4) ----------
@@ -2461,7 +2569,8 @@ const Timeline = (() => {
     Media.on((kind, m) => { if (kind === 'remove') Thumbs.drop(m.id); invalidate(); });
     Engine.on(({ time }) => { if (!interacting) viewTime = time; invalidate(); });
     Layout.on(invalidate);
-    new ResizeObserver(invalidate).observe(card);
+    readCard();
+    new ResizeObserver(() => { readCard(); invalidate(); }).observe(card);
     initGestures();
     invalidate();
   }
@@ -2504,7 +2613,9 @@ const Timeline = (() => {
     get pxPerSec() { return pxps; },
     get viewTime() { return viewTime; },
     get tracks() { return tracks; },
-    thumbCount: () => Thumbs.count()
+    thumbCount: () => Thumbs.count(),
+    thumbElements: () => Thumbs.elements(),
+    thumbBudget: Thumbs.MAX_BITMAPS
   };
 })();
 /* ===== END MODULE: Timeline ===== */
@@ -2609,9 +2720,10 @@ const Drawer = (() => {
     els.undo = edit.querySelector('[data-action="undo"]');
     els.redo = edit.querySelector('[data-action="redo"]');
     els.play = nav.querySelector('[data-action="play"]');
-    let wasPlaying = null;
+    let wasPlaying = null, lastTc = '';
     Engine.on(({ time, playing }) => {
-      tc.textContent = formatTimecode(time, Store.fps());
+      const s = formatTimecode(time, Store.fps());
+      if (s !== lastTc) { lastTc = s; tc.textContent = s; }
       if (playing !== wasPlaying) {
         wasPlaying = playing;
         els.play.innerHTML = ICON[playing ? 'pause' : 'play'];
@@ -3082,6 +3194,10 @@ const Tests = (() => {
       near(p.levels[0].data[3], 64, 1, 'block 1 max');
       near(p.levels[0].data[2], -64, 1, 'block 1 min');
       eq(p.levels[1].data[1], 127, 'level 1 keeps max');
+      // Decoded at a lower rate: same time per peak (5.3 ms), same peak count.
+      const q = Media.computePeaks(new AudioBuffer({ length: 12000, numberOfChannels: 1, sampleRate: 12000 }));
+      eq(q.levels[0].spp, 64, 'level 0 at 12 kHz'); eq(q.levels[1].spp, 512); eq(q.levels[2].spp, 4096);
+      eq(q.levels[0].data.length, p.levels[0].data.length, 'same peak count for 1 s');
     });
     async function pngFile(name, w, h, color) {
       const c = new OffscreenCanvas(w, h), g = c.getContext('2d');
@@ -3101,6 +3217,19 @@ const Tests = (() => {
       eq(Engine.time, 10, 'playhead at new clip');
       eq(Store.projectEnd(), 15);
       near(Engine.lastFrameTime(), 15 - 1 / 30, 1e-9, 'last frame');
+    });
+    await testAsync('Media: large images are capped; unused bitmaps are released and decoded again', async () => {
+      Store.reset(); Media.clear(); Engine.setTime(0);
+      await Timeline.importFiles([await pngFile('wide.png', 5000, 40, '#f00')]);
+      const m = Media.all()[0];
+      eq(m.width, 5000, 'original width kept'); eq(m.bitmap.width, Media.IMAGE_MAX, 'bitmap capped');
+      Timeline.ops.remove(Store.project, Store.project.clips[0].id); Store.commit('Delete');
+      eq(m.bitmap, null, 'released when no clip uses it');
+      Store.undo();
+      eq(Engine.layers(), 'wait', 'waits while decoding');
+      await m.decoding;
+      ok(m.bitmap && m.bitmap.width === Media.IMAGE_MAX, 'decoded again after undo');
+      eq(Engine.layers().length, 1, 'drawn');
     });
     await testAsync('Import: unknown file gives a notice, no clip', async () => {
       const n = Store.project.clips.length;
@@ -3263,6 +3392,9 @@ const Tests = (() => {
       for (let i = 0; i < 120; i++) { Store.project.name = 'n' + i; Store.commit('n'); }
       let n = 0; while (Store.undo()) n++;
       eq(n, 100, 'max 100 steps');
+      Store.redo();
+      eq(Store.commit('nothing'), false, 'a commit without a change adds no step');
+      ok(Store.canRedo, 'and keeps redo');
     });
     Store.reset(); Media.clear(); Engine.setTime(0);
 
@@ -3368,7 +3500,15 @@ const Tests = (() => {
 // Space: play/pause (Space + mouse drag on the preview pans instead). Arrows: step 1 frame. Home/End: first/last frame.
 // Ctrl/Cmd+Z: undo. Ctrl/Cmd+Shift+Z or Ctrl+Y: redo. Delete/Backspace: delete (Shift: ripple delete). S: split. Esc: clear selection.
 function initKeys() {
-  const typing = e => e.target.closest && e.target.closest('input, textarea, select, [contenteditable]');
+  // Keys that belong to the focused control. A slider keeps its own arrows/Home/End/Page keys; everything
+  // else (Space, Delete, S, undo) still works after touching a slider.
+  const SLIDER_KEYS = new Set(['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End', 'PageUp', 'PageDown']);
+  const typing = e => {
+    const t = e.target;
+    if (!t.closest) return false;
+    if (t.matches('input[type="range"]')) return SLIDER_KEYS.has(e.code);
+    return !!t.closest('input, textarea, select, [contenteditable]');
+  };
   window.addEventListener('keydown', e => {
     if (typing(e)) return;
     const mod = e.ctrlKey || e.metaKey;
