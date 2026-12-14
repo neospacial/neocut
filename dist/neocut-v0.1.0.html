@@ -1,0 +1,794 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#0e0e10">
+<title>neocut</title>
+<style>
+/* ===== Tokens ===== */
+:root {
+  --c-app: #0b0b0d;
+  --c-panel: #151518;
+  --c-panel-2: #1c1c20;
+  --c-panel-3: #25252a;
+  --c-line: #2a2a30;
+  --c-text: #e8e8ec;
+  --c-text-dim: #8b8b94;
+  --c-accent: #4f8cff;
+  --c-accent-dim: rgba(79, 140, 255, 0.18);
+  --c-danger: #ff5a5a;
+  --c-preview-bar: #1a1a1c;
+  --c-overlay: rgba(14, 14, 16, 0.92);
+
+  --font: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --fs-s: 12px;
+  --fs-m: 14px;
+  --fs-l: 17px;
+
+  --gap: 2px;
+  --pad: 8px;
+  --radius-panel: 8px;
+  --radius-clip: 6px;
+  --radius-btn: 6px;
+  --hit: 44px;
+  --btn: 36px;
+  --icon: 20px;
+  --header-h: 44px;
+  --playhead-w: 2px;
+
+  --dur-panel: 180ms;
+  --ease: cubic-bezier(.2, .7, .2, 1);
+
+  --sa-t: env(safe-area-inset-top, 0px);
+  --sa-r: env(safe-area-inset-right, 0px);
+  --sa-b: env(safe-area-inset-bottom, 0px);
+  --sa-l: env(safe-area-inset-left, 0px);
+}
+@media (prefers-reduced-motion: reduce) {
+  :root { --dur-panel: 0ms; }
+}
+
+/* ===== Base ===== */
+* { box-sizing: border-box; }
+html, body {
+  margin: 0; height: 100%; overflow: hidden;
+  background: var(--c-app); color: var(--c-text);
+  font: var(--fs-m)/1.35 var(--font);
+  -webkit-font-smoothing: antialiased;
+  -webkit-tap-highlight-color: transparent;
+  overscroll-behavior: none;
+  user-select: none; -webkit-user-select: none;
+}
+button {
+  font: inherit; color: inherit; background: none; border: 0; padding: 0; margin: 0;
+  cursor: pointer; touch-action: manipulation;
+}
+button:focus-visible { outline: 2px solid var(--c-accent); outline-offset: -2px; }
+svg { display: block; }
+[hidden] { display: none !important; }
+
+/* ===== App root and panels ===== */
+#app { position: fixed; left: 0; top: 0; width: 100vw; height: 100dvh; overflow: hidden; }
+.panel { position: absolute; overflow: hidden; }
+/* Safe-area insets: padding inside panels, only on edges that touch the viewport. */
+.panel[data-edge-t] { padding-top: var(--sa-t); }
+.panel[data-edge-r] { padding-right: var(--sa-r); }
+.panel[data-edge-b] { padding-bottom: var(--sa-b); }
+.panel[data-edge-l] { padding-left: var(--sa-l); }
+.panel > .card {
+  position: relative; width: 100%; height: 100%;
+  background: var(--c-panel); border-radius: var(--radius-panel); overflow: hidden;
+}
+#timeline, #drawer { padding: var(--gap); }
+#timeline[data-edge-t] { padding-top: calc(var(--gap) + var(--sa-t)); }
+#timeline[data-edge-r], #drawer[data-edge-r] { padding-right: calc(var(--gap) + var(--sa-r)); }
+#timeline[data-edge-b], #drawer[data-edge-b] { padding-bottom: calc(var(--gap) + var(--sa-b)); }
+#timeline[data-edge-l], #drawer[data-edge-l] { padding-left: calc(var(--gap) + var(--sa-l)); }
+#drawer[data-edge-t] { padding-top: calc(var(--gap) + var(--sa-t)); }
+
+/* ===== Preview ===== */
+#preview { background: var(--c-preview-bar); }
+#preview .stage { position: relative; width: 100%; height: 100%; }
+#preview canvas { position: absolute; display: block; }
+
+/* ===== Timeline ===== */
+#timeline .card { touch-action: none; }
+.tl-playhead {
+  position: absolute; background: var(--c-accent); pointer-events: none; z-index: 2;
+}
+.tl-playhead::before {
+  content: ""; position: absolute; width: 10px; height: 10px;
+  background: var(--c-accent); border-radius: 2px; transform: rotate(45deg);
+}
+#app[data-mode="horizontal"] .tl-playhead { top: 0; bottom: 0; left: 50%; width: var(--playhead-w); margin-left: calc(var(--playhead-w) / -2); }
+#app[data-mode="horizontal"] .tl-playhead::before { top: -5px; left: calc(var(--playhead-w) / 2 - 5px); }
+#app[data-mode="vertical"] .tl-playhead { left: 0; right: 0; top: 50%; height: var(--playhead-w); margin-top: calc(var(--playhead-w) / -2); }
+#app[data-mode="vertical"] .tl-playhead::before { left: -5px; top: calc(var(--playhead-w) / 2 - 5px); }
+.tl-empty {
+  position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
+  padding: 16px; text-align: center; color: var(--c-text-dim); font-size: var(--fs-s);
+  pointer-events: none;
+}
+#app[data-mode="horizontal"] .tl-empty { justify-content: flex-start; padding-left: calc(50% + 16px); }
+#app[data-mode="vertical"] .tl-empty { align-items: flex-start; padding-top: 30%; }
+
+/* ===== Drawer ===== */
+#drawer .card { display: flex; flex-direction: column; container: drawer / inline-size; }
+
+.transport {
+  flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 4px;
+  padding: 6px; background: var(--c-panel-2); border-bottom: 1px solid var(--c-line);
+}
+.tp-group { display: flex; align-items: center; gap: 2px; }
+.tp-nav { flex: 1 1 auto; justify-content: flex-start; }
+.tp-edit { flex: 0 0 auto; justify-content: flex-end; }
+.tp-btn {
+  flex: 0 0 auto; width: var(--btn); height: var(--btn); min-width: 28px;
+  display: grid; place-items: center; border-radius: var(--radius-btn); color: var(--c-text);
+}
+.tp-btn:hover { background: var(--c-panel-3); }
+.tp-btn:active { background: var(--c-line); }
+.tp-btn svg { width: var(--icon); height: var(--icon); }
+.tp-btn.play { color: var(--c-accent); }
+.tp-btn[aria-pressed="true"] { color: var(--c-accent); background: var(--c-accent-dim); }
+.tp-tc {
+  flex: 1 1 auto; text-align: center; font-variant-numeric: tabular-nums;
+  font-size: var(--fs-m); letter-spacing: .02em; white-space: nowrap; padding: 0 4px;
+}
+/* Narrow drawer (phone): two rows. Row 1 transport, row 2 timecode + edit. */
+@container drawer (max-width: 440px) {
+  .tp-nav { flex: 1 1 100%; justify-content: space-between; }
+  .tp-nav .tp-btn { flex: 1 1 0; width: auto; }
+  .tp-tc { flex: 1 1 0; min-width: 0; overflow: hidden; text-align: left; font-size: var(--fs-s); padding: 0 2px; }
+  .tp-edit .tp-btn { width: 32px; min-width: 0; }
+}
+
+.drawer-scroll {
+  flex: 1 1 auto; overflow-y: auto; overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch; padding: 4px 0 12px;
+}
+.dp { border-bottom: 1px solid var(--c-line); }
+.dp-head {
+  width: 100%; min-height: var(--header-h); display: flex; align-items: center; gap: 8px;
+  padding: 0 12px; text-align: left; font-weight: 600; font-size: var(--fs-m);
+}
+.dp-head:hover { background: var(--c-panel-2); }
+.dp-head .chev { width: 16px; height: 16px; color: var(--c-text-dim); transition: transform var(--dur-panel) var(--ease); }
+.dp[data-open] .dp-head .chev { transform: rotate(90deg); }
+.dp-wrap {
+  display: grid; grid-template-rows: 0fr;
+  transition: grid-template-rows var(--dur-panel) var(--ease);
+}
+.dp[data-open] .dp-wrap { grid-template-rows: 1fr; }
+.dp-body { overflow: hidden; min-height: 0; }
+.dp-inner { padding: 0 12px 12px; color: var(--c-text-dim); font-size: var(--fs-s); }
+.dp-foot { padding: 12px; color: var(--c-text-dim); font-size: var(--fs-s); opacity: .6; }
+
+/* ===== Error screen ===== */
+#error-screen {
+  position: fixed; inset: 0; z-index: 100; display: flex; align-items: center; justify-content: center;
+  padding: calc(24px + var(--sa-t)) calc(24px + var(--sa-r)) calc(24px + var(--sa-b)) calc(24px + var(--sa-l));
+  background: var(--c-app); text-align: center;
+}
+#error-screen .box { max-width: 420px; }
+#error-screen h1 { margin: 0 0 4px; font-size: 28px; font-weight: 700; letter-spacing: -.01em; }
+#error-screen .lead { margin: 16px 0 8px; font-size: var(--fs-l); }
+#error-screen ul { list-style: none; padding: 0; margin: 0 0 16px; color: var(--c-danger); }
+#error-screen .use { color: var(--c-text-dim); }
+
+/* ===== Test overlay ===== */
+#test-overlay {
+  position: fixed; inset: 0; z-index: 200; overflow: auto; padding: 16px;
+  background: var(--c-overlay); font: 12px/1.5 ui-monospace, monospace;
+  user-select: text; -webkit-user-select: text;
+}
+#test-overlay .pass { color: #5ad17a; }
+#test-overlay .fail { color: var(--c-danger); }
+#test-overlay button { padding: 6px 10px; margin-bottom: 8px; border-radius: var(--radius-btn); background: var(--c-panel-3); }
+</style>
+</head>
+<body>
+<div id="app" hidden>
+  <section id="preview" class="panel" aria-label="Preview">
+    <div class="stage"><canvas id="preview-canvas"></canvas></div>
+  </section>
+  <section id="timeline" class="panel" aria-label="Timeline">
+    <div class="card">
+      <div class="tl-empty">Timeline is empty</div>
+      <div class="tl-playhead"></div>
+    </div>
+  </section>
+  <section id="drawer" class="panel" aria-label="Drawer">
+    <div class="card">
+      <div class="transport" id="transport"></div>
+      <div class="drawer-scroll" id="drawer-scroll"></div>
+    </div>
+  </section>
+</div>
+<div id="error-screen" hidden></div>
+
+<script>
+'use strict';
+const APP_VERSION = '0.1.0';
+
+/* ===== MODULE: Env ===== */
+const Env = (() => {
+  const info = {
+    dpr: window.devicePixelRatio || 1,
+    touch: (navigator.maxTouchPoints || 0) > 0,
+    platform: (navigator.userAgentData && navigator.userAgentData.platform) || navigator.platform || '',
+    mobile: !!(navigator.userAgentData && navigator.userAgentData.mobile)
+  };
+
+  // Each check returns true when the feature exists.
+  const checks = [
+    ['Chromium browser', () => {
+      const brands = navigator.userAgentData && navigator.userAgentData.brands;
+      return Array.isArray(brands) && brands.some(b => b.brand === 'Chromium');
+    }],
+    ['WebGL2', () => {
+      try { return !!document.createElement('canvas').getContext('webgl2'); } catch (e) { return false; }
+    }],
+    ['VideoEncoder', () => typeof VideoEncoder === 'function'],
+    ['VideoDecoder', () => typeof VideoDecoder === 'function'],
+    ['AudioContext', () => typeof AudioContext === 'function'],
+    ['Worker', () => typeof Worker === 'function'],
+    ['OffscreenCanvas', () => typeof OffscreenCanvas === 'function'],
+    ['createImageBitmap', () => typeof createImageBitmap === 'function'],
+    ['Pointer Events', () => typeof PointerEvent === 'function']
+  ];
+
+  function missing() {
+    return checks.filter(([, fn]) => { try { return !fn(); } catch (e) { return true; } }).map(([name]) => name);
+  }
+
+  function showError(list) {
+    const el = document.getElementById('error-screen');
+    const box = document.createElement('div');
+    box.className = 'box';
+    const h = document.createElement('h1'); h.textContent = 'neocut';
+    const lead = document.createElement('p'); lead.className = 'lead';
+    lead.textContent = list.length === 1 ? 'This browser does not have a required feature:' : 'This browser does not have required features:';
+    const ul = document.createElement('ul');
+    for (const name of list) { const li = document.createElement('li'); li.textContent = name; ul.appendChild(li); }
+    const use = document.createElement('p'); use.className = 'use'; use.textContent = 'Use Chrome, Edge or Opera.';
+    box.append(h, lead, ul, use);
+    el.replaceChildren(box);
+    el.hidden = false;
+    document.getElementById('app').hidden = true;
+  }
+
+  // Codec paths (§8.1). Filled by probeCodecs(); safe defaults until then.
+  const api = {
+    info, missing, showError,
+    aacPath: 'builtin',       // 'native' | 'builtin'
+    avcCodec: null,           // first supported H.264 codec string, or null
+    probeCodecs
+  };
+
+  async function probeCodecs(width = 1920, height = 1080, fps = 30) {
+    const avc = ['avc1.640028', 'avc1.4d0028', 'avc1.42e028']; // High, Main, Baseline (level 4.0)
+    api.avcCodec = null;
+    for (const codec of avc) {
+      try {
+        const r = await VideoEncoder.isConfigSupported({ codec, width, height, framerate: fps, bitrate: 8e6 });
+        if (r && r.supported) { api.avcCodec = codec; break; }
+      } catch (e) { /* try next */ }
+    }
+    api.aacPath = 'builtin';
+    if (typeof AudioEncoder === 'function') {
+      try {
+        const r = await AudioEncoder.isConfigSupported({ codec: 'mp4a.40.2', sampleRate: 48000, numberOfChannels: 2, bitrate: 192000 });
+        if (r && r.supported) api.aacPath = 'native';
+      } catch (e) { /* builtin */ }
+    }
+    return { avcCodec: api.avcCodec, aacPath: api.aacPath };
+  }
+
+  return api;
+})();
+/* ===== END MODULE: Env ===== */
+
+/* ===== MODULE: Store ===== */
+const Store = (() => {
+  function defaultProject() {
+    return {
+      version: 1,
+      settings: { width: 1920, height: 1080, fps: 30, fpsNum: 30, fpsDen: 1, sampleRate: 48000, background: '#000000' },
+      tracks: [
+        { id: 'V1', kind: 'video', magnetic: true, mute: false, hidden: false },
+        { id: 'V2', kind: 'video', magnetic: false, mute: false, hidden: false },
+        { id: 'A1', kind: 'audio', magnetic: false, mute: false },
+        { id: 'A2', kind: 'audio', magnetic: false, mute: false }
+      ],
+      clips: [],
+      transitions: [],
+      selection: null
+    };
+  }
+  const listeners = new Set();
+  const api = {
+    project: defaultProject(),
+    defaultProject,
+    on(fn) { listeners.add(fn); return () => listeners.delete(fn); },
+    emit(kind) { for (const fn of listeners) fn(kind); }
+  };
+  return api;
+})();
+/* ===== END MODULE: Store ===== */
+
+/* ===== MODULE: Layout ===== */
+const Layout = (() => {
+  const EPS = 0.5;
+
+  // Pure geometry (§2.2). W, H in CSS px. Returns rects {l, t, w, h}.
+  function compute(W, H) {
+    const mode = W > H ? 'horizontal' : 'vertical';
+    let preview, drawer, timeline;
+    if (mode === 'horizontal') {
+      const pw = 0.5625 * W;
+      const ph = pw * 9 / 16;
+      preview = { l: 0, t: 0, w: pw, h: ph };
+      drawer = { l: pw, t: 0, w: W - pw, h: H };
+      // Very wide windows (W/H > ~3.16) leave no room for the timeline. Clamp, do not change the layout.
+      timeline = { l: 0, t: ph, w: pw, h: Math.max(0, H - ph) };
+    } else {
+      const ph = 0.5625 * W;
+      const dw = 0.5 * W;
+      preview = { l: 0, t: 0, w: W, h: ph };
+      drawer = { l: 0, t: ph, w: dw, h: Math.max(0, H - ph) };
+      timeline = { l: dw, t: ph, w: W - dw, h: Math.max(0, H - ph) };
+    }
+    return { mode, W, H, preview, drawer, timeline };
+  }
+
+  // Snap rect edges to whole CSS px so neighbor panels share an edge with no seam.
+  function snap(r) {
+    const l = Math.round(r.l), t = Math.round(r.t);
+    return { l, t, w: Math.round(r.l + r.w) - l, h: Math.round(r.t + r.h) - t };
+  }
+
+  function edges(r, W, H) {
+    return {
+      t: r.t <= EPS, l: r.l <= EPS,
+      r: r.l + r.w >= W - EPS, b: r.t + r.h >= H - EPS
+    };
+  }
+
+  // Fit a box of aspect a = w/h inside (W, H), centered.
+  function fitAspect(W, H, a) {
+    let w = W, h = W / a;
+    if (h > H) { h = H; w = H * a; }
+    return { l: (W - w) / 2, t: (H - h) / 2, w, h };
+  }
+
+  let root = null;
+  let current = null;
+  const listeners = new Set();
+
+  function apply() {
+    const W = root.clientWidth, H = root.clientHeight;
+    if (!W || !H) return;
+    if (current && current.W === W && current.H === H && current.dpr === window.devicePixelRatio) return;
+    const g = compute(W, H);
+    g.dpr = window.devicePixelRatio || 1;
+    root.dataset.mode = g.mode;
+    for (const name of ['preview', 'drawer', 'timeline']) {
+      const el = document.getElementById(name);
+      const r = snap(g[name]);
+      g[name + 'Px'] = r;
+      el.style.left = r.l + 'px';
+      el.style.top = r.t + 'px';
+      el.style.width = r.w + 'px';
+      el.style.height = r.h + 'px';
+      const e = edges(r, W, H);
+      for (const k of ['t', 'r', 'b', 'l']) el.toggleAttribute('data-edge-' + k, e[k]);
+    }
+    current = g;
+    for (const fn of listeners) fn(g);
+  }
+
+  function init(rootEl) {
+    root = rootEl;
+    const schedule = () => requestAnimationFrame(() => apply());
+    new ResizeObserver(() => apply()).observe(root);
+    window.addEventListener('resize', schedule);
+    if (screen.orientation) screen.orientation.addEventListener('change', schedule);
+    // DPR changes (browser zoom, monitor move).
+    const watchDpr = () => {
+      const mq = matchMedia(`(resolution: ${window.devicePixelRatio}dppx)`);
+      mq.addEventListener('change', () => { current = null; apply(); watchDpr(); }, { once: true });
+    };
+    watchDpr();
+    apply();
+  }
+
+  return {
+    compute, snap, edges, fitAspect, init, apply,
+    on(fn) { listeners.add(fn); return () => listeners.delete(fn); },
+    get current() { return current; }
+  };
+})();
+/* ===== END MODULE: Layout ===== */
+
+/* ===== MODULE: Gfx ===== */
+// Phase v0.1.0: only clears the preview (bars + project frame). The full compositor arrives in v0.5.0.
+const Gfx = (() => {
+  let gl = null, canvas = null;
+
+  function hexToRgb(hex) {
+    const m = /^#?([0-9a-f]{6})$/i.exec(String(hex).trim());
+    const n = m ? parseInt(m[1], 16) : 0;
+    return [(n >> 16 & 255) / 255, (n >> 8 & 255) / 255, (n & 255) / 255];
+  }
+
+  function init(c) {
+    canvas = c;
+    gl = canvas.getContext('webgl2', { alpha: false, antialias: false, premultipliedAlpha: true, preserveDrawingBuffer: false });
+    canvas.addEventListener('webglcontextlost', e => e.preventDefault());
+    canvas.addEventListener('webglcontextrestored', () => { gl = canvas.getContext('webgl2'); drawEmpty(); });
+    return !!gl;
+  }
+
+  // Draw bars and the empty project frame.
+  function drawEmpty() {
+    if (!gl) return;
+    const s = Store.project.settings;
+    const W = canvas.width, H = canvas.height;
+    const bar = hexToRgb(getComputedStyle(document.documentElement).getPropertyValue('--c-preview-bar'));
+    const bg = hexToRgb(s.background);
+    gl.viewport(0, 0, W, H);
+    gl.disable(gl.SCISSOR_TEST);
+    gl.clearColor(bar[0], bar[1], bar[2], 1);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+    const f = Layout.fitAspect(W, H, s.width / s.height);
+    const x = Math.round(f.l), y = Math.round(f.t);
+    gl.enable(gl.SCISSOR_TEST);
+    gl.scissor(x, H - y - Math.round(f.h), Math.round(f.w), Math.round(f.h));
+    gl.clearColor(bg[0], bg[1], bg[2], 1);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+    gl.disable(gl.SCISSOR_TEST);
+  }
+
+  return { init, drawEmpty, hexToRgb, get gl() { return gl; } };
+})();
+/* ===== END MODULE: Gfx ===== */
+
+/* ===== MODULE: Preview ===== */
+// Sizes the preview canvas: a 16:9 box inside the preview panel content area, at device pixel ratio.
+const Preview = (() => {
+  let canvas = null, stage = null;
+
+  function resize() {
+    const W = stage.clientWidth, H = stage.clientHeight;
+    if (!W || !H) return;
+    const box = Layout.fitAspect(W, H, 16 / 9);
+    const dpr = window.devicePixelRatio || 1;
+    canvas.style.left = box.l + 'px';
+    canvas.style.top = box.t + 'px';
+    canvas.style.width = box.w + 'px';
+    canvas.style.height = box.h + 'px';
+    const pw = Math.max(1, Math.round(box.w * dpr)), ph = Math.max(1, Math.round(box.h * dpr));
+    if (canvas.width !== pw || canvas.height !== ph) { canvas.width = pw; canvas.height = ph; }
+    Gfx.drawEmpty();
+  }
+
+  function init() {
+    canvas = document.getElementById('preview-canvas');
+    stage = canvas.parentElement;
+    Gfx.init(canvas);
+    new ResizeObserver(resize).observe(stage);
+    Layout.on(resize);
+    resize();
+  }
+
+  return { init, resize };
+})();
+/* ===== END MODULE: Preview ===== */
+
+/* ===== MODULE: Drawer ===== */
+const Drawer = (() => {
+  // Inline SVG icons (24×24 viewBox, currentColor).
+  const P = (d, fill) => `<svg viewBox="0 0 24 24" aria-hidden="true" fill="${fill ? 'currentColor' : 'none'}" stroke="${fill ? 'none' : 'currentColor'}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${d}</svg>`;
+  const ICON = {
+    first: P('<path d="M6 5v14"/><path d="M19 6l-9 6 9 6z" fill="currentColor"/>'),
+    back: P('<path d="M15 6l-6 6 6 6"/>'),
+    play: P('<path d="M8 5.5v13l11-6.5z"/>', true),
+    pause: P('<rect x="6.5" y="5" width="4" height="14" rx="1"/><rect x="13.5" y="5" width="4" height="14" rx="1"/>', true),
+    fwd: P('<path d="M9 6l6 6-6 6"/>'),
+    last: P('<path d="M18 5v14"/><path d="M5 6l9 6-9 6z" fill="currentColor"/>'),
+    undo: P('<path d="M9 14L4 9l5-5"/><path d="M4 9h10a6 6 0 0 1 0 12h-3"/>'),
+    redo: P('<path d="M15 14l5-5-5-5"/><path d="M20 9H10a6 6 0 0 0 0 12h3"/>'),
+    snap: P('<path d="M6 3v8a6 6 0 0 0 12 0V3"/><path d="M6 7h4M14 7h4"/>'),
+    chev: P('<path d="M9 6l6 6-6 6"/>')
+  };
+
+  // §4.2. needsClip: panel shows "Select a clip" without a selection.
+  // appliesTo: selection kinds that show the panel. 'always' panels show for every selection.
+  const PANELS = [
+    { id: 'clip', title: 'Clip', needsClip: true, appliesTo: ['video', 'image', 'text', 'audio'] },
+    { id: 'text', title: 'Text', needsClip: true, appliesTo: ['text'] },
+    { id: 'transform', title: 'Transform', needsClip: true, appliesTo: ['video', 'image', 'text'] },
+    { id: 'compositing', title: 'Compositing', needsClip: true, appliesTo: ['video', 'image', 'text'] },
+    { id: 'color', title: 'Color', needsClip: true, appliesTo: ['video', 'image'] },
+    { id: 'audio', title: 'Audio', needsClip: true, appliesTo: ['video', 'audio'] },
+    { id: 'transition', title: 'Transition', needsClip: false, appliesTo: ['transition'] },
+    { id: 'project', title: 'Project', needsClip: false, appliesTo: 'always' },
+    { id: 'file', title: 'File', needsClip: false, appliesTo: 'always' }
+  ];
+
+  // Which panels are visible for a selection kind (null = nothing selected).
+  // With no selection, the Clip panel stays visible with "Select a clip"; other clip-only panels hide.
+  function visiblePanels(kind) {
+    return PANELS.filter(p => {
+      if (p.appliesTo === 'always') return true;
+      if (kind == null) return p.id === 'clip';
+      return p.appliesTo.includes(kind);
+    }).map(p => p.id);
+  }
+
+  const openState = { clip: true, project: false, file: false };
+  const els = {};
+  let selectionKind = null;
+
+  function formatTimecode(t, fps) {
+    const f = Math.max(0, Math.round(t * fps));
+    const fr = Math.round(fps);
+    const ff = f % fr;
+    const s = Math.floor(f / fr);
+    const pad = n => String(n).padStart(2, '0');
+    return `${pad(Math.floor(s / 3600))}:${pad(Math.floor(s / 60) % 60)}:${pad(s % 60)}:${pad(ff)}`;
+  }
+
+  function button(cls, icon, label, action) {
+    const b = document.createElement('button');
+    b.className = 'tp-btn ' + cls;
+    b.type = 'button';
+    b.innerHTML = ICON[icon];
+    b.setAttribute('aria-label', label);
+    b.title = label;
+    b.dataset.action = action;
+    return b;
+  }
+
+  function buildTransport() {
+    const bar = document.getElementById('transport');
+    const nav = document.createElement('div'); nav.className = 'tp-group tp-nav';
+    nav.append(
+      button('', 'first', 'Go to first frame', 'first'),
+      button('', 'back', 'Step back 1 frame', 'back'),
+      button('play', 'play', 'Play', 'play'),
+      button('', 'fwd', 'Step forward 1 frame', 'fwd'),
+      button('', 'last', 'Go to last frame', 'last')
+    );
+    const tc = document.createElement('div'); tc.className = 'tp-tc'; tc.id = 'timecode';
+    tc.textContent = formatTimecode(0, Store.project.settings.fps);
+    const edit = document.createElement('div'); edit.className = 'tp-group tp-edit';
+    const snapBtn = button('', 'snap', 'Snapping', 'snap');
+    snapBtn.setAttribute('aria-pressed', 'true');
+    edit.append(button('', 'undo', 'Undo', 'undo'), button('', 'redo', 'Redo', 'redo'), snapBtn);
+    bar.replaceChildren(nav, tc, edit);
+    // Inert in v0.1.0. Snap toggles its visual state only.
+    bar.addEventListener('click', e => {
+      const b = e.target.closest('button');
+      if (!b) return;
+      if (b.dataset.action === 'snap') b.setAttribute('aria-pressed', String(b.getAttribute('aria-pressed') !== 'true'));
+    });
+    els.timecode = tc;
+  }
+
+  function buildPanels() {
+    const scroll = document.getElementById('drawer-scroll');
+    const frag = document.createDocumentFragment();
+    for (const p of PANELS) {
+      const sec = document.createElement('section');
+      sec.className = 'dp'; sec.dataset.panel = p.id;
+      const head = document.createElement('button');
+      head.type = 'button'; head.className = 'dp-head';
+      head.id = 'dp-head-' + p.id;
+      head.setAttribute('aria-controls', 'dp-body-' + p.id);
+      head.innerHTML = ICON.chev.replace('<svg', '<svg class="chev"');
+      head.append(document.createTextNode(p.title));
+      const wrap = document.createElement('div'); wrap.className = 'dp-wrap';
+      const body = document.createElement('div'); body.className = 'dp-body'; body.id = 'dp-body-' + p.id;
+      body.setAttribute('role', 'region'); body.setAttribute('aria-labelledby', head.id);
+      const inner = document.createElement('div'); inner.className = 'dp-inner';
+      body.appendChild(inner); wrap.appendChild(body);
+      sec.append(head, wrap);
+      head.addEventListener('click', () => setOpen(p.id, !openState[p.id]));
+      els[p.id] = { sec, head, body, inner };
+      frag.appendChild(sec);
+    }
+    const foot = document.createElement('div'); foot.className = 'dp-foot';
+    foot.textContent = 'neocut v' + APP_VERSION;
+    frag.appendChild(foot);
+    scroll.replaceChildren(frag);
+    for (const p of PANELS) setOpen(p.id, !!openState[p.id]);
+  }
+
+  function setOpen(id, open) {
+    openState[id] = open;
+    const e = els[id];
+    e.sec.toggleAttribute('data-open', open);
+    e.head.setAttribute('aria-expanded', String(open));
+    e.body.inert = !open;
+  }
+
+  function setSelection(kind) {
+    selectionKind = kind;
+    const vis = new Set(visiblePanels(kind));
+    for (const p of PANELS) {
+      const e = els[p.id];
+      e.sec.hidden = !vis.has(p.id);
+      // Panel content is empty in v0.1.0.
+      e.inner.textContent = (p.needsClip && kind == null) ? 'Select a clip' : 'No controls yet.';
+    }
+  }
+
+  function init() {
+    buildTransport();
+    buildPanels();
+    setSelection(null);
+  }
+
+  return {
+    init, setOpen, setSelection, visiblePanels, formatTimecode, PANELS,
+    isOpen: id => !!openState[id],
+    get selectionKind() { return selectionKind; }
+  };
+})();
+/* ===== END MODULE: Drawer ===== */
+
+/* ===== MODULE: Tests ===== */
+const Tests = (() => {
+  const results = [];
+  function test(name, fn) {
+    try { fn(); results.push({ name, ok: true }); }
+    catch (e) { results.push({ name, ok: false, msg: e && e.message || String(e) }); }
+  }
+  async function testAsync(name, fn) {
+    try { await fn(); results.push({ name, ok: true }); }
+    catch (e) { results.push({ name, ok: false, msg: e && e.message || String(e) }); }
+  }
+  function eq(a, b, msg) { if (a !== b) throw new Error(`${msg || 'eq'}: expected ${JSON.stringify(b)}, got ${JSON.stringify(a)}`); }
+  function near(a, b, tol, msg) { if (Math.abs(a - b) > tol) throw new Error(`${msg || 'near'}: expected ${b} ±${tol}, got ${a}`); }
+  function ok(v, msg) { if (!v) throw new Error(msg || 'expected truthy'); }
+
+  async function run() {
+    results.length = 0;
+
+    test('Layout: horizontal 1920×1080 geometry', () => {
+      const g = Layout.compute(1920, 1080);
+      eq(g.mode, 'horizontal');
+      near(g.preview.w, 1080, 1e-9, 'preview w'); near(g.preview.h, 607.5, 1e-9, 'preview h');
+      near(g.drawer.l, 1080, 1e-9, 'drawer l'); near(g.drawer.w, 840, 1e-9, 'drawer w'); near(g.drawer.h, 1080, 1e-9, 'drawer h');
+      near(g.timeline.t, 607.5, 1e-9, 'timeline t'); near(g.timeline.w, 1080, 1e-9, 'timeline w'); near(g.timeline.h, 472.5, 1e-9, 'timeline h');
+    });
+    test('Layout: vertical 390×844 geometry', () => {
+      const g = Layout.compute(390, 844);
+      eq(g.mode, 'vertical');
+      near(g.preview.w, 390, 1e-9); near(g.preview.h, 219.375, 1e-9);
+      near(g.drawer.l, 0, 1e-9); near(g.drawer.t, 219.375, 1e-9); near(g.drawer.w, 195, 1e-9); near(g.drawer.h, 624.625, 1e-9);
+      near(g.timeline.l, 195, 1e-9); near(g.timeline.w, 195, 1e-9); near(g.timeline.h, 624.625, 1e-9);
+    });
+    test('Layout: square viewport is vertical', () => { eq(Layout.compute(800, 800).mode, 'vertical'); });
+    test('Layout: preview is 16:9 in both modes', () => {
+      for (const [W, H] of [[1920, 1080], [844, 390], [390, 844], [1024, 1366]]) {
+        const p = Layout.compute(W, H).preview;
+        near(p.w / p.h, 16 / 9, 1e-9, `${W}×${H}`);
+      }
+    });
+    test('Layout: panels tile the viewport (no gaps, no overlap)', () => {
+      for (const [W, H] of [[1920, 1080], [844, 390], [390, 844], [1366, 1024], [1023, 767]]) {
+        const g = Layout.compute(W, H);
+        const rs = ['preview', 'drawer', 'timeline'].map(n => Layout.snap(g[n]));
+        const area = rs.reduce((a, r) => a + r.w * r.h, 0);
+        eq(area, W * H, `area ${W}×${H}`);
+      }
+    });
+    test('Layout: very wide viewport clamps timeline height to 0', () => {
+      const g = Layout.compute(4000, 1000);
+      eq(g.timeline.h, 0);
+    });
+    test('Layout: edges', () => {
+      const g = Layout.compute(390, 844);
+      const e = Layout.edges(g.timeline, 390, 844);
+      ok(!e.t && e.r && e.b && !e.l, JSON.stringify(e));
+    });
+    test('Layout: fitAspect', () => {
+      const f = Layout.fitAspect(400, 400, 16 / 9);
+      near(f.w, 400, 1e-9); near(f.h, 225, 1e-9); near(f.t, 87.5, 1e-9);
+    });
+    test('Layout: DOM matches compute()', () => {
+      const g = Layout.current; ok(g, 'layout applied');
+      for (const n of ['preview', 'drawer', 'timeline']) {
+        const r = document.getElementById(n).getBoundingClientRect();
+        const s = Layout.snap(g[n]);
+        near(r.left, s.l, 0.01, n + ' l'); near(r.top, s.t, 0.01, n + ' t');
+        near(r.width, s.w, 0.01, n + ' w'); near(r.height, s.h, 0.01, n + ' h');
+      }
+    });
+    test('Drawer: panels for no selection', () => {
+      eq(Drawer.visiblePanels(null).join(','), 'clip,project,file');
+    });
+    test('Drawer: panels for each kind', () => {
+      eq(Drawer.visiblePanels('video').join(','), 'clip,transform,compositing,color,audio,project,file');
+      eq(Drawer.visiblePanels('image').join(','), 'clip,transform,compositing,color,project,file');
+      eq(Drawer.visiblePanels('text').join(','), 'clip,text,transform,compositing,project,file');
+      eq(Drawer.visiblePanels('audio').join(','), 'clip,audio,project,file');
+      eq(Drawer.visiblePanels('transition').join(','), 'transition,project,file');
+    });
+    test('Drawer: open state is kept per panel', () => {
+      const before = Drawer.isOpen('project');
+      Drawer.setOpen('project', !before); eq(Drawer.isOpen('project'), !before);
+      Drawer.setSelection('audio'); Drawer.setSelection(null);
+      eq(Drawer.isOpen('project'), !before, 'kept after selection change');
+      Drawer.setOpen('project', before);
+    });
+    test('Drawer: timecode', () => {
+      eq(Drawer.formatTimecode(0, 30), '00:00:00:00');
+      eq(Drawer.formatTimecode(1 / 30, 30), '00:00:00:01');
+      eq(Drawer.formatTimecode(61.5, 30), '00:01:01:15');
+      eq(Drawer.formatTimecode(3600 + 29 / 30, 30), '01:00:00:29');
+    });
+    test('Gfx: hexToRgb', () => {
+      eq(Gfx.hexToRgb('#ff8000').map(v => Math.round(v * 255)).join(','), '255,128,0');
+      eq(Gfx.hexToRgb(' #1a1a1c').map(v => Math.round(v * 255)).join(','), '26,26,28');
+    });
+    test('Env: no missing features in this browser', () => { eq(Env.missing().length, 0, Env.missing().join(', ')); });
+    await testAsync('Env: codec probe sets aacPath', async () => {
+      const r = await Env.probeCodecs();
+      ok(r.aacPath === 'native' || r.aacPath === 'builtin', r.aacPath);
+    });
+
+    show();
+    return results;
+  }
+
+  function show() {
+    const pass = results.filter(r => r.ok).length;
+    const el = document.createElement('div');
+    el.id = 'test-overlay';
+    const close = document.createElement('button');
+    close.type = 'button'; close.textContent = 'Close';
+    close.onclick = () => { el.remove(); history.replaceState(null, '', location.pathname + location.search); };
+    const h = document.createElement('div');
+    h.className = pass === results.length ? 'pass' : 'fail';
+    h.textContent = `neocut v${APP_VERSION} self-tests: ${pass}/${results.length} passed`;
+    el.append(close, h);
+    for (const r of results) {
+      const d = document.createElement('div');
+      d.className = r.ok ? 'pass' : 'fail';
+      d.textContent = (r.ok ? 'PASS ' : 'FAIL ') + r.name + (r.ok ? '' : ' — ' + r.msg);
+      el.appendChild(d);
+    }
+    document.getElementById('test-overlay')?.remove();
+    document.body.appendChild(el);
+    window.__neocutTests = { pass, total: results.length, results: results.slice() };
+  }
+
+  return { run };
+})();
+/* ===== END MODULE: Tests ===== */
+
+/* ===== Boot ===== */
+(function boot() {
+  const missing = Env.missing();
+  if (missing.length) { Env.showError(missing); return; }
+  const app = document.getElementById('app');
+  app.hidden = false;
+  Layout.init(app);
+  Drawer.init();
+  Preview.init();
+  Env.probeCodecs(Store.project.settings.width, Store.project.settings.height, Store.project.settings.fps);
+  const runTests = () => {
+    if (location.hash === '#test' && typeof Tests !== 'undefined') Tests.run();
+  };
+  window.addEventListener('hashchange', runTests);
+  runTests();
+})();
+</script>
+</body>
+</html>
