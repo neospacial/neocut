@@ -815,7 +815,7 @@ Each phase delivers `neocut-vX.Y.Z.html` and `neocut-vX.Y.Z.min.html`. Each phas
 | v1.1.0 | UI clean-up (user decisions) | One + at the playhead, clip menu, Speed / Effects / Generators / App panels, themes, phone drawer clean-up | The drawer fits a phone; every theme is readable |
 | v1.2.0 | App settings (user decisions) | Thumbnails, waveforms, haptics, autosave and reduce motion settings; version in the App panel; Project / File / App only with nothing selected; panels start closed | Settings are kept on the device and take effect at once |
 | v1.3.0 | Generators (user decision) | Generator clips; Grid generator and its panel; drag from the Generators panel onto V1 / V2 | Drop, preview and export match; a changing grid plays in real time |
-| v1.4.0 | Effects core + Time Map (planned, §17) | `Fx`: effect frame source (decode path), GPU frame store, Effects panel, Time Map with all maps, map adjust and animation, Fill from previous clip, composite, Time Map presets | A Time Map plays in real time at preview quality; preview and export frames match |
+| v1.4.0 | Effects core + Time Map (§17, built: §17.15) | `Fx`: effect frame source (decode path), GPU frame store, Effects panel, Time Map with all maps, map adjust and animation, Fill from previous clip, composite, Time Map presets | A Time Map plays in real time at preview quality; preview and export frames match |
 | v1.5.0 | Slit Scan (planned, §17) | Analysis pass, Slit Scan with rate types and trail shape, Fill from previous clip, line controls, Slit Scan presets | The trail plays in real time after the pass; preview and export match |
 | v1.6.0 | Codec + Datamosh (planned, §17) | `H264` (encoder, decoder, WebAssembly kernels), `Mosh` proxy job and cache, standalone Datamosh, chains, checkpoints | Two Datamosh clips in a row mosh across both cuts; a seek gives the same picture as playback; export matches |
 | v1.7.0 | Mosh in Time Map and Slit Scan (planned, §17) | Splice, Moshed Time Map, Mosh trail, Refresh, Mosh presets | Both moshes play and export; they share the proxy with Datamosh |
@@ -998,3 +998,14 @@ Effect = { id, kind: 'timemap' | 'slitscan' | 'datamosh', on: true,
 - Projects without effects save and load as before; the `.neocut` version goes up only if the file layout changes (proxies are a new kind of derived media).
 - Undo: adding, removing and changing an effect are normal undo steps. Proxy jobs and checkpoints are not undo steps.
 - Each phase adds pixel tests (self-tests) and a browser check: preview frame = export frame for the effect, and for the mosh, a seek gives the same picture as playback from the start.
+
+### 17.15 v1.4.0 implementation notes (Effects core + Time Map, built)
+
+- **Model as built:** `Clip.effect = null | { id, kind: 'timemap', on, params }` (the `mosh` field comes with v1.7.0). Keyframable effect numbers are stored as clip keys named `fx.<path>`: Max delay, Mix opacity, Age tint amount, Age brightness, Spatial offset, Offset angle. The other settings (map choice and its numbers, map adjust, map animation) are plain values: map animation already changes them over time.
+- **Effect size:** preview short side at most 540 px, export at most the project's short side, never above the source. Map numbers in px (blocks, rows, blur) are in source px, so the preview and the export show the same map.
+- **Frame store:** one ring per effect clip of Max delay + 3 + 6 frames (Y at full size, colour at half size, alpha for text, image and generator clips). The 6 extra frames let playback load ahead of the clock. A store is freed as soon as its clip loses its effect, and 2 s after its clip leaves the playhead.
+- **Preview playback:** loads one frame at a time, up to 6 frames ahead of the clock. When loading falls behind (a slow device), it jumps ahead by a lead that doubles each time it is still behind, and the preview shows the newest complete frame meanwhile, so the picture keeps moving instead of freezing. Measured here: no lag at 1× pixels; at 2× this test browser's software GPU (not the effect) is the limit.
+- **Map curves:** the five curve presets (Linear, Ease in, Ease out, S-curve, Step). The neofx point editor for a custom curve is not built.
+- **Presets:** the 28 neofx Time Map presets. A preset keeps the clip's Fill setting and its image or video map file.
+- **Checked:** preview frame = export frame (frame-numbered test video, uniform 10-frame delay), Fill from previous clip exact in export, an image map chosen in the panel, a video map, both layouts, and a leak run (no decoders or stores left after removing effects).
+- **Size:** the minified file went from 453 KB to 507 KB (+54 KB; 274 KB when a web host compresses it).

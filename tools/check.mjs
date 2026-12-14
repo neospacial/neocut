@@ -1371,6 +1371,114 @@ if (+version.split('.')[0] > 1 || (+version.split('.')[0] === 1 && +version.spli
   }
 }
 
+// Effects (v1.4): Time Map added from the Effects panel; preview frames match the export frame for frame;
+// playback keeps up; Fill from previous clip; an image map chosen in the panel; a video map; both layouts.
+if (+version.split('.')[0] > 1 || (+version.split('.')[0] === 1 && +version.split('.')[1] >= 4)) {
+  const media = readFileSync(resolve('tools/testmedia.js'), 'utf8');
+  for (const [w, h] of [[1280, 800], [390, 844]]) {
+    const tag = `effects ${w}x${h}`;
+    // 1× pixels: at 2× this browser's software GPU (not the effect) limits the preview's frame rate.
+    const ctx = await browser.newContext({ viewport: { width: w, height: h } });
+    const p = await ctx.newPage();
+    const errors = []; p.on('pageerror', e => errors.push(e.message)); p.on('console', m => { if (m.type() === 'error') errors.push(m.text()); });
+    await p.goto(full); await p.waitForTimeout(300);
+    await p.addScriptTag({ content: media });
+    await p.evaluate(async () => {
+      Object.assign(Store.project.settings, { width: 640, height: 360 }); Store.commit('x');
+      await Timeline.importFiles([await __gen({ secs: 3, audio: false })]);
+      Store.select(Store.project.clips[0].id);
+    });
+    await p.waitForTimeout(300);
+    const head = p.locator('#dp-head-effects'); await head.scrollIntoViewIfNeeded();
+    if (await p.getAttribute('[data-panel="effects"]', 'data-open') === null) await head.click();
+    await p.locator('[data-panel="effects"] [data-act="fx-add"] button').first().click();
+    await p.waitForTimeout(200);
+    const kind = await p.evaluate(() => { const c = Store.project.clips[0]; return c.effect && c.effect.kind + ':' + c.effect.on; });
+    if (kind !== 'timemap:true') fail(`${tag}: Add effect ${kind}`);
+    if (await p.locator('[data-panel="effects"] .fx-group').count() < 5) fail(`${tag}: Effects panel groups missing`);
+    if (shots) await p.screenshot({ path: `${shots}/v${version}-effects-${w}x${h}.png` });
+    // A uniform 10-frame delay: frame n shows source frame n - 10 (frame 0 before that: no clip before).
+    await p.evaluate(() => { const P = Store.project.clips[0].effect.params; P.maxDelay = 10; P.frameBlend = false;
+      P.map.type = 'corners'; P.map.params = { corners: { tl: 1, tr: 1, bl: 1, br: 1 } }; Store.commit('fx'); });
+    async function code() {
+      const box = await p.locator('#preview-canvas').boundingBox();
+      const png = await p.screenshot({ clip: box });
+      return p.evaluate(async b => {
+        const bin = atob(b), u = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i);
+        const bm = await createImageBitmap(new Blob([u], { type: 'image/png' }));
+        const c = new OffscreenCanvas(bm.width, bm.height), g = c.getContext('2d'); g.drawImage(bm, 0, 0);
+        // The 16:9 project frame sits centred in the canvas.
+        const fw = Math.min(bm.width, bm.height * 16 / 9), fh = fw * 9 / 16, x0 = (bm.width - fw) / 2, y0 = (bm.height - fh) / 2;
+        let code = 0; for (let k = 0; k < 7; k++) if (g.getImageData(x0 + (k + 0.5) * fw / 7, y0 + fh * 0.3, 1, 1).data[0] > 140) code |= 1 << k;
+        return code;
+      }, png.toString('base64'));
+    }
+    const pv = [];
+    for (const n of [5, 12, 40, 70, 30]) {
+      await p.evaluate(n => Engine.setTime(n / 30), n);
+      await p.waitForFunction(n => { const st = Gfx.fx.states.get(Store.project.clips[0].id); return st && st.shownK === n; }, n, { timeout: 10000 }).catch(() => {});
+      await p.waitForTimeout(100);
+      pv.push([n, await code()]);
+    }
+    const want = n => Math.max(0, n - 10);
+    if (!pv.every(([n, c]) => c === want(n))) fail(`${tag}: preview frames ${JSON.stringify(pv)}`);
+    await p.evaluate(() => Engine.setTime(0));
+    await p.click('[data-action="play"]');
+    const lag = await p.evaluate(async () => { const st = Gfx.fx.states.get(Store.project.clips[0].id), out = [];
+      for (let i = 0; i < 15; i++) { await new Promise(r => setTimeout(r, 100)); out.push(Math.round(Engine.time * 30) - st.shownK); } return out; });
+    await p.click('[data-action="play"]');
+    if (Math.max(...lag.slice(3)) > 3) fail(`${tag}: playback lags the clock: ${lag}`);
+    const ex = await p.evaluate(async () => (await __analyze((await Export.run({ cancelled: false, progress() {} }, { bitrate: 4e6 })).blob)).frames.map(f => f.code));
+    if (!(ex.length === 90 && ex.every((c, n) => c === want(n)))) fail(`${tag}: export frames ${ex}`);
+    if (!pv.every(([n, c]) => c === ex[n])) fail(`${tag}: preview and export differ ${JSON.stringify(pv)}`);
+    console.log(`${tag}: preview ${pv.map(x => x.join('->')).join(' ')} = export; lag ${Math.max(...lag.slice(3))} frames`);
+
+    if (w === 1280) {
+      // Fill from previous clip: the second clip's first 10 frames come from the clip before.
+      const fill = await p.evaluate(async () => {
+        const c = Store.project.clips[0], e = JSON.parse(JSON.stringify(c.effect)); c.effect = null; c.outPoint = 1;
+        const b = Store.makeClip({ type: 'video', mediaId: c.mediaId, trackId: 'V1', start: 1, inPoint: 1.5, outPoint: 2.5 });
+        b.effect = e; Store.project.clips.push(b); Store.commit('fill');
+        return (await __analyze((await Export.run({ cancelled: false, progress() {} }, { bitrate: 4e6 })).blob)).frames.map(f => f.code);
+      });
+      const fw = fill.map((_, n) => n < 30 ? n : n < 40 ? n - 10 : 45 + n - 40);
+      if (JSON.stringify(fill) !== JSON.stringify(fw)) fail(`effects fill from previous clip ${fill}`);
+      else console.log('effects: fill from previous clip exact');
+      // Image map chosen in the panel: left half delay 0, right half delay 10.
+      await p.evaluate(() => { Store.project.clips.splice(1, 1); const c = Store.project.clips[0]; c.outPoint = 3; c.effect = Fx.make('timemap', 'e2');
+        Object.assign(c.effect.params, { maxDelay: 10, frameBlend: false }); Store.commit('x'); Store.select(c.id); });
+      await p.waitForTimeout(200);
+      await p.evaluate(() => { const d = [...document.querySelectorAll('[data-panel="effects"] details.fx-group')].find(d => d.dataset.group === 'map'); if (d && !d.open) d.querySelector('summary').click(); });
+      await p.waitForTimeout(100);
+      await p.selectOption('[data-panel="effects"] select[aria-label="Map source"]', 'image');
+      await p.waitForTimeout(200);
+      const png = await p.evaluate(async () => { const c = new OffscreenCanvas(640, 360), g = c.getContext('2d'); g.fillStyle = '#000'; g.fillRect(0, 0, 320, 360); g.fillStyle = '#fff'; g.fillRect(320, 0, 320, 360);
+        const b = new Uint8Array(await (await c.convertToBlob()).arrayBuffer()); let s = ''; for (const x of b) s += String.fromCharCode(x); return btoa(s); });
+      const chooser = p.waitForEvent('filechooser');
+      await p.click('[data-panel="effects"] button:has-text("Choose image")');
+      await (await chooser).setFiles({ name: 'map.png', mimeType: 'image/png', buffer: Buffer.from(png, 'base64') });
+      await p.waitForFunction(() => { const M = Store.project.clips[0].effect.params.map; return M.source === 'image' && M.mediaId; }, null, { timeout: 10000 });
+      const im = await p.evaluate(async () => (await __analyze((await Export.run({ cancelled: false, progress() {} }, { bitrate: 4e6 })).blob)).frames.map(f => f.code));
+      // Bits 0-2 (left) show frame n, bits 4-6 (right) frame n - 10; bit 3 straddles the edge.
+      const bad = im.filter((c, n) => (c & 7) !== (n & 7) || (c >> 4) !== (Math.max(0, n - 10) >> 4));
+      if (im.length !== 90 || bad.length) fail(`effects image map ${im}`);
+      else console.log('effects: image map from the panel (left now, right 10 frames late)');
+      // A video map (the clip's own video, luminance): renders in preview and export without errors.
+      const vm = await p.evaluate(async () => {
+        const c = Store.project.clips[0], M = c.effect.params.map; M.source = 'video'; M.mediaId = c.mediaId; Store.commit('vm');
+        Engine.setTime(1); await new Promise(r => setTimeout(r, 1500));
+        const st = Gfx.fx.states.get(c.id);
+        const r = await __analyze((await Export.run({ cancelled: false, progress() {} }, { bitrate: 4e6 })).blob);
+        return { n: r.frames.length, mapFrames: st && st.mapFrames ? st.mapFrames.size : 0 };
+      });
+      if (vm.n !== 90 || !vm.mapFrames) fail(`effects video map ${JSON.stringify(vm)}`);
+      else console.log(`effects: video map ok (${vm.mapFrames} map frames cached in the preview)`);
+    }
+    if (errors.length) fail(`${tag}: errors ${errors.join(' | ')}`);
+    await ctx.close();
+  }
+}
+
 // Error screen when a feature is missing.
 {
   const ctx = await browser.newContext();
