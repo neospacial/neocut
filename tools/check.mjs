@@ -725,6 +725,7 @@ if (+version.split('.')[1] >= 8) {
     await p.mouse.click(r0.x + r0.w * 0.3, r0.y + r0.h / 2);
     await p.waitForTimeout(100);
     if (await p.isHidden('[data-panel="transition"]')) fail(`${tag}: Transition panel hidden for a V1 clip`);
+    if (await p.getAttribute('[data-panel="transition"]', 'data-open') === null) await p.click('#dp-head-transition');
     await p.locator('[data-panel="transition"] .dp-btn', { hasText: 'Add at end' }).click();
     const tr = await p.evaluate(() => ({ list: Store.project.transitions, sel: Store.project.selection }));
     if (tr.list.length !== 1 || tr.list[0].duration !== 0.5 || tr.sel.kind !== 'transition') fail(`${tag}: add transition ${JSON.stringify(tr)}`);

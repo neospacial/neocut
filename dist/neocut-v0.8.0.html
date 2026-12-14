@@ -4121,6 +4121,7 @@ const Drawer = (() => {
   // Transition panel (§4.2, §6.5). A selected transition: type, duration, delete.
   // A selected V1 clip: add a transition at its start or end (or select the one that is there).
   let trPanel = null;          // { key, update }
+  let lastSel = null;
   function renderTransitionPanel(c, tr) {
     const inner = els.transition.inner, p = Store.project;
     const nb = c ? Timeline.ops.neighbours(p, c.id) : null;
@@ -4156,6 +4157,8 @@ const Drawer = (() => {
 
   function refresh() {
     const c = Store.selectedClip(), tr = Store.selectedTransition();
+    if (tr && (!lastSel || lastSel !== tr.id)) setOpen('transition', true);     // a newly selected transition shows its panel
+    lastSel = tr ? tr.id : null;
     setSelection(tr ? 'transition' : c ? c.type : null, !!(c && c.audioDetached), !!(c && c.trackId === 'V1'));
     if (c) { renderClipPanel(c); renderParamPanels(c); }
     else { clipPanelFor = null; for (const k of Object.keys(built)) delete built[k]; }
