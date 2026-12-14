@@ -4,7 +4,7 @@ Changes from v1.0.0: in-app AAC-LC encoder as a fallback (§8.7), pitch toggle w
 
 Amendments during the build (user decisions): minimum panel sizes (§2.2), `Preview` module (§1.1), + button moved to phase v0.2.0 (§15), tracks shrink to fit the timeline (§3.2), memory limits for images, thumbnails and waveforms (§7.1), streamed waveforms for large files in phase v0.9.0 (§15), clip mute field (§1.2), audio tracks only when used and audio import at the playhead (§1.1, §3.2, §3.5), detach audio placement (§4.2), built-in fonts and font files (§6.6), add menu and second + button (§3.5), transition details with audio crossfade and blend modes (§6.5), preview zoom in the transport bar (§2.3, §4.1), export details found in v0.9.0 (§8.1–§8.6), AAC encoder details and native AAC delay measurement (§8.1, §8.7), `index.html` copy (§14.1), reverse and speed details found in v0.11.0 (§9, §10), project file and autosave details found in v0.12.0 (§11).
 
-v1.2.0 (user decisions): App settings (haptics, autosave, reduce motion) and the version footer in the App panel; Project, File and App only with nothing selected; panels start closed (§4.1, §4.2).
+v1.2.0 (user decisions): App settings (thumbnails, waveforms, haptics, autosave, reduce motion) and the version footer in the App panel; Project, File and App only with nothing selected; panels start closed (§4.1, §4.2).
 v1.1.0 (user decisions): one + at the playhead (§3.5), clip menu and no Clip panel, Speed, Effects, Generators and App panels (§4.1, §4.2), themes (§13), short resolution labels (§4.2).
 
 v1.0.0 review notes (not user decisions): measurements and fixes in §15.1; drag threshold and edit limits in §3.7.
@@ -305,9 +305,11 @@ Detach audio: a new audio clip (same media, times, speed, volume/pan keys) goes 
 | Generators | Empty for now ("No generators yet."). Generators make video and are added to the timeline as clips that can be any length | always |
 | Project | Resolution, frame rate, background color, project name | nothing selected |
 | File | Save project, open project, export, new project (one button per row, text on one line) | nothing selected |
-| App | Theme; Haptics (default on), Autosave (default on), Reduce motion (default off); the version footer `neocut vX.Y.Z` at the end. Settings for the app on this device, not the project (kept in `localStorage`, key `neocut.prefs`) | nothing selected |
+| App | Theme; Thumbnails (default on), Waveforms (default on), Haptics (default on), Autosave (default on), Reduce motion (default off); the version footer `neocut vX.Y.Z` at the end. Settings for the app on this device, not the project (kept in `localStorage`, key `neocut.prefs`) | nothing selected |
 
 App settings (user decision, v1.2):
+- Thumbnails: off draws no filmstrip or image thumbnail on clips and frees the thumbnail cache and its decoders.
+- Waveforms: off draws no waveform on clips (video clips use the full height for thumbnails). The sound analysis at import still runs, because it tells whether a video has sound (Detach audio, mixing).
 - Haptics: the long-press pulse (§3.7) only when on.
 - Autosave: off stops writing and removes the saved session, so an out-of-date session is never offered; a reload with it off asks nothing. On again saves the current project at once (§11.4).
 - Reduce motion: no timeline inertia and no panel animation, as when the device asks for reduced motion (`<html data-reduce-motion>`).
@@ -790,7 +792,7 @@ Each phase delivers `neocut-vX.Y.Z.html` and `neocut-vX.Y.Z.min.html`. Each phas
 | v0.12.0 | Project files + autosave | `.neocut` save/load, derived media, version check, IndexedDB autosave and restore | Save, reload, open: identical project. Close the tab, reopen: restore works |
 | v1.0.0 | Polish + performance | Test 3 video layers, memory checks on phones, gesture tuning, empty states, notices | Smooth on a mid-range Android phone at 1080p |
 | v1.1.0 | UI clean-up (user decisions) | One + at the playhead, clip menu, Speed / Effects / Generators / App panels, themes, phone drawer clean-up | The drawer fits a phone; every theme is readable |
-| v1.2.0 | App settings (user decisions) | Haptics, autosave and reduce motion settings; version in the App panel; Project / File / App only with nothing selected; panels start closed | Settings are kept on the device and take effect at once |
+| v1.2.0 | App settings (user decisions) | Thumbnails, waveforms, haptics, autosave and reduce motion settings; version in the App panel; Project / File / App only with nothing selected; panels start closed | Settings are kept on the device and take effect at once |
 
 ---
 

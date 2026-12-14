@@ -866,7 +866,8 @@ const Env = (() => {
   const THEMES = [['default', 'Default'], ['os', 'OS'], ['contrast', 'Contrast'], ['night', 'Night']];
   // haptics: the long-press buzz. autosave: the Autosave module writes (§11.3). reduceMotion: no inertia and
   // no panel animation even when the device does not ask for it.
-  const prefs = { theme: 'default', haptics: true, autosave: true, reduceMotion: false };
+  // thumbnails, waveforms: what timeline clips show (off saves CPU and RAM on slow devices).
+  const prefs = { theme: 'default', haptics: true, autosave: true, reduceMotion: false, thumbnails: true, waveforms: true };
   try { Object.assign(prefs, JSON.parse(localStorage.getItem(PREF_KEY) || '{}')); } catch (e) { /* defaults */ }
   const prefListeners = new Set();
   function applyTheme() {
@@ -4557,9 +4558,10 @@ const Timeline = (() => {
       if (e.el) { e.el.removeAttribute('src'); e.el.load(); }
       cache.delete(id);
     }
+    function dropAll() { for (const id of [...cache.keys()]) drop(id); }
     function count() { let n = 0; for (const e of cache.values()) for (const L of e.levels.values()) n += L.size; return n; }
     function elements() { let n = 0; for (const e of cache.values()) if (e.el) n++; return n; }
-    return { get, near, want, beginFrame, endFrame, image, drop, count, elements, MAX_BITMAPS };
+    return { get, near, want, beginFrame, endFrame, image, drop, dropAll, count, elements, MAX_BITMAPS };
   })();
 
   // ---------- drawing ----------
@@ -4622,10 +4624,12 @@ const Timeline = (() => {
     g.fillStyle = colors[c.type] || colors.video;
     g.fill();
     g.clip();
+    // App settings: no waveforms, no thumbnails (the clip keeps its color and name).
+    const showWave = Env.pref('waveforms'), showThumbs = Env.pref('thumbnails');
     let wave = 0;
-    if (c.type === 'audio') wave = size;
-    else if (c.type === 'video' && m && m.hasAudio && !c.audioDetached) wave = Math.max(6, Math.round(size * 0.3));
-    if (m && (c.type === 'video' || c.type === 'image')) drawThumbs(c, m, a, b, pos, size - (c.type === 'video' ? wave : 0));
+    if (c.type === 'audio') wave = showWave ? size : 0;
+    else if (showWave && c.type === 'video' && m && m.hasAudio && !c.audioDetached) wave = Math.max(6, Math.round(size * 0.3));
+    if (showThumbs && m && (c.type === 'video' || c.type === 'image')) drawThumbs(c, m, a, b, pos, size - (c.type === 'video' ? wave : 0));
     if (wave && m && m.peaks) {
       if (c.type === 'video') { g.fillStyle = 'rgba(0,0,0,.45)'; g.fillRect(...R(a, pos + size - wave, len, wave)); }
       drawWave(c, m, a, b, pos + size - wave, wave);
@@ -5244,7 +5248,10 @@ const Timeline = (() => {
     here = document.getElementById('tl-here');
     menu = document.getElementById('tl-menu');
     clipMenu = document.getElementById('clip-menu');
-    Env.onPref(k => { if (k === 'theme') { colors = null; invalidate(); } });
+    Env.onPref((k, v) => {
+      if (k === 'theme') { colors = null; invalidate(); }
+      if (k === 'thumbnails' || k === 'waveforms') { if (k === 'thumbnails' && !v) Thumbs.dropAll(); invalidate(); }   // off frees the cache
+    });
     clipMenu.addEventListener('click', e => { const b = e.target.closest('[data-cm]'); if (b && !b.disabled) clipMenuAction(b.dataset.cm); });
     clipMenu.addEventListener('keydown', e => { if (e.key === 'Escape') { e.stopPropagation(); closeClipMenu(); } });
     input = document.getElementById('file-input');
@@ -6036,7 +6043,7 @@ const Drawer = (() => {
     Env.onPref(showTheme);
     showTheme();
     // On/off settings (user decision): haptics, autosave, reduce motion.
-    const TOGGLES = [['haptics', 'Haptics'], ['autosave', 'Autosave'], ['reduceMotion', 'Reduce motion']];
+    const TOGGLES = [['thumbnails', 'Thumbnails'], ['waveforms', 'Waveforms'], ['haptics', 'Haptics'], ['autosave', 'Autosave'], ['reduceMotion', 'Reduce motion']];
     const toggles = buttonRow(TOGGLES.map(([k, label]) => [label, () => Env.setPref(k, !Env.pref(k))]));
     toggles.className = 'dp-stack'; toggles.id = 'app-toggles';
     const showToggles = () => toggles.querySelectorAll('button').forEach((b, i) => {
@@ -7198,6 +7205,16 @@ const Tests = (() => {
       ok(!Drawer.isOpen('project'), 'closed on a new project');
       ok(Timeline.actions.addText('here') && !Drawer.isOpen('text'), 'a new text clip: Text panel closed');
       Store.reset();
+    });
+    test('App panel: thumbnail and waveform settings (v1.2)', () => {
+      const keep = ['thumbnails', 'waveforms'].map(k => [k, Env.pref(k)]);
+      for (const k of ['thumbnails', 'waveforms']) {
+        const b = document.querySelector(`#app-toggles [data-pref="${k}"]`);
+        ok(b, 'button: ' + k);
+        Env.setPref(k, true); b.click();
+        eq(Env.pref(k), false, 'off: ' + k); eq(b.getAttribute('aria-pressed'), 'false');
+      }
+      for (const [k, v] of keep) Env.setPref(k, v);
     });
     test('App panel: haptics, autosave, reduce motion; version footer (v1.2)', () => {
       const keep = ['haptics', 'autosave', 'reduceMotion'].map(k => [k, Env.pref(k)]);
