@@ -967,6 +967,8 @@ Effect = { id, kind: 'timemap' | 'slitscan' | 'datamosh', on: true,
 - **Effects panel:** **Add effect** (Time Map, Slit Scan, Datamosh; with an effect on the clip, the menu replaces it, §17.1); the effect's settings in groups that open and close (as neofx: Map, Time, Mix, Look, Mosh); a switch to turn it off without losing the settings; Remove. Settings that do not apply are hidden (as neofx).
 - Proxy and analysis jobs show their progress in the panel, with Cancel.
 - **Presets:** the 50 neofx presets (28 Time Map, 14 Slit Scan, 8 Mosh) as JSON, plus Datamosh looks. A preset never changes the encoder look (it never starts a new encode), as neofx.
+- **Preset dropdown and Reset to defaults (user decision):** the Time Map and Slit Scan panels each have a **Preset** dropdown with all of that effect's presets (choosing one applies it to the settings, one undo step) and a **Reset to defaults** button. A preset keeps the clip's Fill setting and its map file.
+- **Curve editor (user decision):** every curve setting is drawn by hand, as neofx: drag a point, tap the line to add one, double-tap or long-press a point to remove it (the two ends stay at x 0 and 1), or pick a preset (Linear, Ease in, Ease out, S-curve, Step). A drag is one undo step. Used for the Map adjust curve and the Decay curve (v1.4.0) and the Slit Scan rate curve (v1.5.0). A curve is stored as a preset name or as its points.
 - Composite (Replace or Blend over the clip's own picture, the 19 neofx blend modes, opacity, age decay, linear blend, age tint and brightness) is inside the effect. The clip's Compositing panel (§4.2) is still the layer blend.
 
 ### 17.12 Memory and performance budgets
@@ -1005,7 +1007,8 @@ Effect = { id, kind: 'timemap' | 'slitscan' | 'datamosh', on: true,
 - **Effect size:** preview short side at most 540 px, export at most the project's short side, never above the source. Map numbers in px (blocks, rows, blur) are in source px, so the preview and the export show the same map.
 - **Frame store:** one ring per effect clip of Max delay + 3 + 6 frames (Y at full size, colour at half size, alpha for text, image and generator clips). The 6 extra frames let playback load ahead of the clock. A store is freed as soon as its clip loses its effect, and 2 s after its clip leaves the playhead.
 - **Preview playback:** loads one frame at a time, up to 6 frames ahead of the clock. When loading falls behind (a slow device), it jumps ahead by a lead that doubles each time it is still behind, and the preview shows the newest complete frame meanwhile, so the picture keeps moving instead of freezing. Measured here: no lag at 1× pixels; at 2× this test browser's software GPU (not the effect) is the limit.
-- **Map curves:** the five curve presets (Linear, Ease in, Ease out, S-curve, Step). The neofx point editor for a custom curve is not built.
+- **Map curves:** the curve editor (§17.11) for the Map adjust curve and the Decay curve, with the five presets.
+- **Small fixes from a review against neofx:** Delay steps skips 1 (0 or 2–64, as neofx); Map adjust Offset x/y run from −1 to 1; Offset angle shows only when there is a Spatial offset (a value or keys); the Video luminance map has its note (bright = old).
 - **Presets:** the 28 neofx Time Map presets. A preset keeps the clip's Fill setting and its image or video map file.
 - **Checked:** preview frame = export frame (frame-numbered test video, uniform 10-frame delay), Fill from previous clip exact in export, an image map chosen in the panel, a video map, both layouts, and a leak run (no decoders or stores left after removing effects).
 - **Size:** the minified file went from 453 KB to 507 KB (+54 KB; 274 KB when a web host compresses it).
