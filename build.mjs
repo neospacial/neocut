@@ -13,14 +13,18 @@ const OUT = 'dist';
 const src = readFileSync(SRC, 'utf8');
 
 // Built-in fonts (§6.6): src/fonts/*.woff2 are embedded as base64 @font-face rules in place of the
-// /*@FONTS@*/ marker, with their licence texts (SIL OFL 1.1, Apache 2.0) in a comment. No network.
+// /*@FONTS@*/ marker, with each font's copyright line and a reference to its licence in a comment (user
+// decision: all fonts are SIL OFL 1.1; the full text is in src/fonts/LICENSE-OFL-1.1.txt). No network.
 const FONT_MARK = '/*@FONTS@*/';
+const LICENCE_URL = { 'OFL-1.1': 'SIL Open Font License, Version 1.1 (https://openfontlicense.org)' };
 function fontCss() {
   const man = JSON.parse(readFileSync('src/fonts/fonts.json', 'utf8'));
-  const lic = ['OFL-1.1', 'Apache-2.0'].map(k => readFileSync(`src/fonts/LICENSE-${k}.txt`, 'utf8').replace(/\*\//g, '* /'));
   let css = '/*! Built-in fonts. ' + man.source + '\n';
-  for (const f of man.fonts) css += `${f.family}: ${f.attribution} Licence: ${f.license}.\n`;
-  css += '\n' + lic.join('\n\n') + '\n*/\n';
+  for (const f of man.fonts) {
+    if (!LICENCE_URL[f.license]) throw new Error(`${f.family}: licence ${f.license} needs its full text in the build`);
+    css += `${f.family}: ${f.attribution.replace(/\*\//g, '* /')} Licensed under the ${LICENCE_URL[f.license]}.\n`;
+  }
+  css += '*/\n';
   for (const f of man.fonts) for (const x of f.files) {
     const b64 = readFileSync(`src/fonts/${x.file}`).toString('base64');
     css += `@font-face{font-family:"${f.family}";font-style:normal;font-display:block;font-weight:${f.weight};` +
@@ -45,6 +49,20 @@ function stripModule(text, name) {
   return out;
 }
 
+// GLSL in template literals (`#version 300 es ...`): drop comments and blank lines, collapse spaces.
+// Preprocessor lines (#version, #define) keep their own line.
+function minifyGlsl(js) {
+  return js.replace(/`(#version 300 es[^`]*)`/g, (_, src) => {
+    if (src.includes('${')) return '`' + src + '`';
+    const lines = src.replace(/\/\*[\s\S]*?\*\//g, '').split('\n')
+      .map(l => l.replace(/\/\/.*$/, '').replace(/\s+/g, ' ').trim()).filter(Boolean);
+    let out = '';
+    for (const l of lines) out += l.startsWith('#') ? (out && !out.endsWith('\n') ? '\n' : '') + l + '\n' : l + ' ';
+    out = out.replace(/ ?([{}();,=+\-*\/<>?:&|!]) ?/g, '$1');
+    return '`' + out.trim() + '`';
+  });
+}
+
 function minifyHtml(html) {
   // Minify each <style> and <script> block, then collapse whitespace in the markup.
   const blocks = [];
@@ -52,7 +70,7 @@ function minifyHtml(html) {
   html = html.replace(/<style>([\s\S]*?)<\/style>/g, (_, css) =>
     keep('<style>' + transformSync(css, { loader: 'css', minify: true }).code.trim() + '</style>'));
   html = html.replace(/<script>([\s\S]*?)<\/script>/g, (_, js) =>
-    keep('<script>' + transformSync(js, { loader: 'js', minify: true, target: 'chrome110', legalComments: 'none' }).code.trim().replace(/<\/script/gi, '<\\/script') + '</script>'));
+    keep('<script>' + transformSync(minifyGlsl(js), { loader: 'js', minify: true, target: 'chrome110', legalComments: 'none' }).code.trim().replace(/<\/script/gi, '<\\/script') + '</script>'));
   html = html
     .replace(/<!--[\s\S]*?-->/g, '')
     .replace(/>\s+</g, '><')

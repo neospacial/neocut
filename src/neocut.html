@@ -2841,7 +2841,7 @@ void main() { o = texture(u_t, gl_FragCoord.xy / u_size); }`;
   // ---------- text (§6.6) ----------
   // Built-in fonts are embedded in the file (@font-face, see the build script). Device fonts: the generic
   // families. Fonts loaded from files are in project.fonts (Media kind 'font').
-  const BUILTIN_FONTS = ['Montserrat', 'Playfair Display', 'Oswald', 'Nunito', 'Dancing Script', 'Permanent Marker', 'Roboto Mono'];
+  const BUILTIN_FONTS = ['Montserrat', 'Playfair Display', 'Oswald', 'Nunito', 'Roboto Mono'];
   const DEVICE_FONTS = [['system-ui', 'System'], ['sans-serif', 'Sans-serif'], ['serif', 'Serif'], ['monospace', 'Monospace']];
   const GENERIC = new Set(DEVICE_FONTS.map(f => f[0]));
   function fontList(project) {
@@ -7117,7 +7117,7 @@ const Tests = (() => {
       Store.reset();
     });
     await testAsync('Grid generator: defaults, panels, dots and characters (v1.3)', async () => {
-      await Promise.all(['Roboto Mono', 'Permanent Marker'].map(f => document.fonts.load(Gfx.gridFont(f, 20), 'Ag')));
+      await Promise.all(['Roboto Mono', 'Playfair Display'].map(f => document.fonts.load(Gfx.gridFont(f, 20), 'Ag')));
       const c = Store.makeClip({ type: 'generator', trackId: 'V2', start: 0, outPoint: 5 });
       eq(c.gen.kind, 'grid'); eq(c.gen.charset, 'dots'); eq(c.gen.bgOpacity, 0); eq(c.gen.charColor, '#000000');
       eq(Drawer.visiblePanels('gen:grid').join(','), 'grid,transform,compositing,color,effects,generators');
@@ -7152,7 +7152,7 @@ const Tests = (() => {
       const ink = cv => { const d = cv.getContext('2d').getImageData(0, 0, W, H).data; let n = 0; for (let i = 3; i < d.length; i += 4) n += d[i]; return n; };
       c.gen.charset = 'alnum'; c.gen.spacing = 30;
       const mono = ink(Gfx.genCanvas(c, 0, W, H).canvas);
-      c.gen.font = 'Permanent Marker';
+      c.gen.font = 'Playfair Display';
       const marker = ink(Gfx.genCanvas(c, 0, W, H).canvas);
       ok(Math.abs(marker - mono) > mono * 0.05, `font changes the glyphs: ${mono} ${marker}`);
       c.gen.size = 200;
