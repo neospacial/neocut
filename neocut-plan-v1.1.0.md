@@ -2,7 +2,7 @@
 
 Changes from v1.0.0: in-app AAC-LC encoder as a fallback (§8.7), pitch toggle with in-app time stretch (§10), autosave to IndexedDB (§11.4), new phases (§15). No on-preview handles. No proxies. All open questions are closed.
 
-Amendments during the build (user decisions): minimum panel sizes (§2.2), `Preview` module (§1.1), + button moved to phase v0.2.0 (§15), tracks shrink to fit the timeline (§3.2), memory limits for images, thumbnails and waveforms (§7.1), streamed waveforms for large files in phase v0.9.0 (§15), clip mute field (§1.2), audio tracks only when used and audio import at the playhead (§1.1, §3.2, §3.5), detach audio placement (§4.2), built-in fonts and font files (§6.6), T button for text (§3.5), transition details (§6.5).
+Amendments during the build (user decisions): minimum panel sizes (§2.2), `Preview` module (§1.1), + button moved to phase v0.2.0 (§15), tracks shrink to fit the timeline (§3.2), memory limits for images, thumbnails and waveforms (§7.1), streamed waveforms for large files in phase v0.9.0 (§15), clip mute field (§1.2), audio tracks only when used and audio import at the playhead (§1.1, §3.2, §3.5), detach audio placement (§4.2), built-in fonts and font files (§6.6), T button for text (§3.5), transition details with audio crossfade and blend modes (§6.5), preview zoom in the transport bar (§2.3, §4.1).
 
 Language: ASD-STE100 Simplified Technical English.
 Audience: an LLM coding agent (Claude Code) that builds the app phase by phase.
@@ -170,9 +170,10 @@ Rules:
 
 - One `<canvas>` (WebGL2) fills the 16:9 box at device pixel ratio.
 - The project frame is fit into the box with bars. Bar color is a neutral dark gray, not the project background.
-- Overlay controls (bottom-right corner, small): zoom % readout, zoom slider (10–400%), Fit button.
+- Zoom controls: Fit button, zoom slider (10–400%), zoom % readout. They are in the drawer transport bar, not over the preview (user decision):
+  - Horizontal mode: to the left of the play buttons, in the same row.
+  - Vertical mode: in their own row above the play buttons.
 - When zoom > fit: two-finger drag pans. Mouse: drag with middle button or Space + drag.
-- Overlay control fades to 30% opacity after 2 s without input.
 
 ---
 
@@ -267,8 +268,8 @@ Top layer first. Horizontal (top to bottom) and vertical (left to right) use the
 ### 4.1 Structure
 
 1. **Transport bar** (sticky at the top of the drawer, always visible):
-   go to first frame, step back 1 frame, play/pause, step forward 1 frame, go to last frame. Timecode `HH:MM:SS:FF`. Undo, redo, snap toggle.
-   If the bar does not fit in one row (vertical mode on a phone), use two rows.
+   preview zoom (§2.3), go to first frame, step back 1 frame, play/pause, step forward 1 frame, go to last frame. Timecode `HH:MM:SS:FF`. Undo, redo, snap toggle.
+   If the bar does not fit in one row (vertical mode on a phone), use two rows for the play buttons, timecode and edit buttons (plus the zoom row in vertical mode).
 2. **Scrolling area** with collapsible panels. Each panel has a header row. Tap the header to open or close it. Keep the open/closed state per panel.
 3. Panels that need a selected clip show "Select a clip" when nothing is selected.
 4. Show only the panels that apply to the selection type (for example, no Color panel for an audio clip).
@@ -420,8 +421,9 @@ Normal, multiply, screen, overlay, soft light, add, darken, lighten, difference.
 - Default duration: 0.5 s. Range: 2 frames to 3 s.
 - Add from the drawer: select a clip, open the Transition panel, choose "Add at start" or "Add at end".
 - Duration is on a 2-frame grid (half of it is whole frames). It is also at most the length of each of the two clips.
-- In the transition, the outgoing clip continues past its out-point and the incoming clip starts before its in-point. Their audio is silent outside the clip range (hard audio cut).
-- The mix of the two clips goes onto the layers below with the normal blend (the blend mode of a V1 clip does not apply during its transition).
+- In the transition, the outgoing clip continues past its out-point and the incoming clip starts before its in-point.
+- Audio (user decision): for every transition type, the audio of the two clips crossfades over the whole transition with equal-power curves (outgoing `cos`, incoming `sin` of `p·π/2`). Clip fades and volume keys hold their value past the cut.
+- Blend modes (user decision): each clip is composited with its own blend mode over the layers below, then the transition mixes the two results.
 - Before each undo step is saved: remove transitions whose two clips no longer meet at a cut on V1, and limit each duration to the handles again (a trim can shorten it).
 - A split moves the end transition to the right part. A duplicate on V1 moves it to the copy.
 - Delete with a transition selected removes the transition.
@@ -502,7 +504,7 @@ At startup and before export, check:
    - If `speed ≠ 1` and `keepPitch = true`: run `Stretch.process(buffer, speed)` (§10.2). Use the result with `playbackRate = 1`.
    - If the clip is reversed: use the audio of the reversed media.
    Create `AudioBufferSourceNode` and start it at `clip.start`.
-3. Volume and pan: build automation from keyframes with `linearRampToValueAtTime`. Apply fades the same way.
+3. Volume and pan: build automation from keyframes with `linearRampToValueAtTime`. Apply fades the same way. Apply the transition audio crossfade (§6.5): the clip ranges include the transition handles.
 4. Render. Cut the result into 1024-frame blocks. Encode with `AudioEncoder` (`native` path) or `Aac.encode` (`builtin` path). Both paths give raw AAC frames and one AudioSpecificConfig for the `esds` box.
 5. Long projects: if the project is longer than 10 minutes, render audio in 60 s segments to limit memory.
 

@@ -44,7 +44,8 @@ for (const url of [full, min]) {
     const r = await p.evaluate(() => {
       const rect = id => { const b = document.getElementById(id).getBoundingClientRect(); return [b.left, b.top, b.width, b.height]; };
       return { mode: document.getElementById('app').dataset.mode, preview: rect('preview'), drawer: rect('drawer'), timeline: rect('timeline'),
-        canvas: rect('preview-canvas'), tpRows: new Set([...document.querySelectorAll('#transport button, #timecode')].map(e => (b => Math.round(b.top + b.height / 2))(e.getBoundingClientRect()))).size,
+        canvas: rect('preview-canvas'), zoom: rect('pv-ctl'), play: rect('transport').length && (b => [b.left, b.top, b.width, b.height])(document.querySelector('#transport .tp-nav').getBoundingClientRect()),
+        tpRows: new Set([...document.querySelectorAll('#transport .tp-btn, #timecode')].map(e => (b => Math.round(b.top + b.height / 2))(e.getBoundingClientRect()))).size,
         hasTests: typeof Tests !== 'undefined' };
     });
     const expMode = w > h ? 'horizontal' : 'vertical';
@@ -54,6 +55,11 @@ for (const url of [full, min]) {
     if (!odd([w, h]) && Math.abs(r.preview[2] - pw) > 1) fail(`${w}x${h} preview w ${r.preview[2]}`);
     if (Math.abs(r.canvas[2] / r.canvas[3] - 16 / 9) > 0.01) fail(`${w}x${h} canvas aspect`);
     if (r.tpRows > 2) fail(`${w}x${h} transport has ${r.tpRows} rows`);
+    // Preview zoom (user decision): horizontal, left of the play buttons in their row; vertical, a row above them.
+    const zc = r.zoom[1] + r.zoom[3] / 2, pc = r.play[1] + r.play[3] / 2;
+    if (r.zoom[2] < 100) fail(`${w}x${h} zoom control too narrow ${r.zoom}`);
+    if (expMode === 'horizontal' && !(Math.abs(zc - pc) < 4 && r.zoom[0] + r.zoom[2] <= r.play[0] + 1)) fail(`${w}x${h} zoom not left of play ${r.zoom} ${r.play}`);
+    if (expMode === 'vertical' && !(r.zoom[1] + r.zoom[3] <= r.play[1] + 1)) fail(`${w}x${h} zoom not above play ${r.zoom} ${r.play}`);
     if (url === min && r.hasTests) fail('min build has Tests');
     if (errors.length) fail(`${w}x${h} errors: ` + errors.join(' | '));
     console.log(`${url === min ? 'min ' : 'full'} ${w}x${h} ${r.mode} transport rows=${r.tpRows}`);

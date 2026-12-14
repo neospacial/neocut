@@ -122,21 +122,7 @@ svg { display: block; }
 #app[data-mode="horizontal"] .tl-empty { justify-content: flex-start; padding-left: calc(50% + 60px); }
 #app[data-mode="vertical"] .tl-empty { align-items: flex-start; padding-top: 30%; }
 
-/* Preview overlay controls (§2.3) */
 #preview .stage { touch-action: none; }
-.pv-ctl {
-  position: absolute; right: 8px; bottom: 8px; z-index: 1;
-  display: flex; align-items: center; gap: 6px; padding: 2px 8px 2px 2px;
-  background: var(--c-overlay); border-radius: var(--radius-btn);
-  box-shadow: 0 2px 8px rgba(0, 0, 0, .4);
-  font-size: var(--fs-s); font-variant-numeric: tabular-nums;
-  transition: opacity 300ms var(--ease);
-}
-.pv-ctl.dim { opacity: .3; }
-.pv-ctl button { min-height: 32px; padding: 0 10px; border-radius: var(--radius-btn); font-weight: 600; }
-.pv-ctl button:hover { background: var(--c-panel-3); }
-.pv-ctl input[type="range"] { width: 96px; height: 32px; margin: 0; accent-color: var(--c-accent); }
-.pv-ctl span { min-width: 4ch; text-align: right; }
 
 /* Timeline (v0.3.0) */
 #tl-canvas { position: absolute; left: 0; top: 0; width: 100%; height: 100%; display: block; }
@@ -264,12 +250,33 @@ svg { display: block; }
   flex: 1 1 auto; text-align: center; font-variant-numeric: tabular-nums;
   font-size: var(--fs-m); letter-spacing: .02em; white-space: nowrap; padding: 0 4px;
 }
+/* Preview zoom (§2.3, user decision): in the transport. Horizontal: left of the play buttons, same row.
+   Vertical: its own row above the play buttons. */
+.pv-ctl {
+  flex: 0 1 auto; min-width: 0; display: flex; align-items: center; gap: 4px;
+  font-size: var(--fs-s); font-variant-numeric: tabular-nums; color: var(--c-text-dim);
+}
+.pv-ctl button { flex: none; height: var(--btn); padding: 0 8px; border-radius: var(--radius-btn); font-weight: 600; color: var(--c-text); }
+.pv-ctl button:hover { background: var(--c-panel-3); }
+.pv-ctl input[type="range"] { flex: 1 1 88px; width: 88px; min-width: 44px; height: var(--btn); margin: 0; accent-color: var(--c-accent); }
+.pv-ctl span { flex: none; min-width: 4.5ch; text-align: right; }
+#app[data-mode="horizontal"] .pv-ctl { padding-right: 4px; border-right: 1px solid var(--c-line); }
+#app[data-mode="vertical"] .pv-ctl { flex: 1 1 100%; }
+#app[data-mode="vertical"] .pv-ctl input[type="range"] { width: auto; }
+.tp-break { display: none; flex-basis: 100%; height: 0; }
 /* Narrow drawer (phone): two rows. Row 1 transport, row 2 timecode + edit. */
 @container drawer (max-width: 440px) {
   .tp-nav { flex: 1 1 100%; justify-content: space-between; }
   .tp-nav .tp-btn { flex: 1 1 0; width: auto; }
   .tp-tc { flex: 1 1 0; min-width: 0; overflow: hidden; text-align: left; font-size: var(--fs-s); padding: 0 2px; }
   .tp-edit .tp-btn { width: 32px; min-width: 0; }
+}
+/* Horizontal mode, narrow drawer: row 1 zoom + play buttons, row 2 timecode + edit. */
+@container drawer (max-width: 640px) {
+  #app[data-mode="horizontal"] .tp-break { display: block; }
+  #app[data-mode="horizontal"] .tp-nav { flex: 1 1 auto; justify-content: space-between; }
+  #app[data-mode="horizontal"] .tp-nav .tp-btn { flex: 1 1 0; width: auto; }
+  #app[data-mode="horizontal"] .tp-tc { flex: 1 1 0; text-align: left; }
 }
 
 .drawer-scroll {
@@ -321,11 +328,6 @@ svg { display: block; }
   <section id="preview" class="panel" aria-label="Preview">
     <div class="stage">
       <canvas id="preview-canvas"></canvas>
-      <div class="pv-ctl" id="pv-ctl">
-        <button type="button" id="pv-fit">Fit</button>
-        <input type="range" id="pv-zoom" min="10" max="400" step="1" value="100" aria-label="Preview zoom">
-        <span id="pv-zoom-val">100%</span>
-      </div>
     </div>
   </section>
   <section id="timeline" class="panel" aria-label="Timeline">
@@ -342,7 +344,13 @@ svg { display: block; }
   </section>
   <section id="drawer" class="panel" aria-label="Drawer">
     <div class="card">
-      <div class="transport" id="transport"></div>
+      <div class="transport" id="transport">
+        <div class="pv-ctl" id="pv-ctl">
+          <button type="button" id="pv-fit" aria-label="Fit preview" title="Fit preview">Fit</button>
+          <input type="range" id="pv-zoom" min="10" max="400" step="1" value="100" aria-label="Preview zoom">
+          <span id="pv-zoom-val">100%</span>
+        </div>
+      </div>
       <div class="drawer-scroll" id="drawer-scroll"></div>
     </div>
   </section>
@@ -1348,8 +1356,8 @@ void main() { o = texture(u_t, gl_FragCoord.xy / u_size); }`;
         gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
         return { tex, fb };
       };
-      const list = [make(), make(), make(), make()];
-      targets = { W, H, list, acc: [list[0], list[1]], tmp: list[2], tmp2: list[3] };
+      const list = [make(), make(), make(), make(), make()];
+      targets = { W, H, list, acc: [list[0], list[1]], tmp: list[2], ta: list[3], tb: list[4] };
     }
     function scissor(r, W, H) {
       const x0 = Math.max(0, Math.floor(r.x)), y0 = Math.max(0, Math.floor(r.y));
@@ -1414,18 +1422,33 @@ void main() { o = texture(u_t, gl_FragCoord.xy / u_size); }`;
         gl.uniform1f(u.u_op, Math.max(0, Math.min(1, p.opacity / 100)));
         gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
       };
+      // The temp layer blended over accumulator `under` (its blend mode) into framebuffer `dst`.
+      const blendInto = (L, under, dst) => {
+        gl.bindFramebuffer(gl.FRAMEBUFFER, dst.fb);
+        gl.disable(gl.BLEND);
+        scissor(frame, W, H);
+        gl.useProgram(P.blend.pr);
+        gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, under.tex);
+        gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, targets.tmp.tex);
+        gl.uniform1i(P.blend.u.u_dst, 1);
+        gl.uniform1i(P.blend.u.u_src, 2);
+        gl.uniform1i(P.blend.u.u_mode, Math.max(0, BLEND_MODES.indexOf(L.blend)));
+        gl.uniform2f(P.blend.u.u_size, W, H);
+        gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+      };
       layers.forEach((L, i) => {
-        // Transition (§6.5): both clips into the two temp targets, mixed onto the accumulator (normal blend).
+        // Transition (§6.5): each clip is composited with its own blend mode over the layers below
+        // (two full results), then the transition mixes the two results.
         if (L.trans) {
-          clearTo(targets.tmp); drawLayer(L, i);
-          clearTo(targets.tmp2); drawLayer(L.trans.b, i + 'b');
-          gl.bindFramebuffer(gl.FRAMEBUFFER, targets.acc[cur].fb);
-          gl.enable(gl.BLEND);
-          gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+          const under = targets.acc[cur];
+          clearTo(targets.tmp); drawLayer(L, i); blendInto(L, under, targets.ta);
+          clearTo(targets.tmp); drawLayer(L.trans.b, i + 'b'); blendInto(L.trans.b, under, targets.tb);
+          gl.bindFramebuffer(gl.FRAMEBUFFER, targets.acc[1 - cur].fb);
+          gl.disable(gl.BLEND);
           scissor(frame, W, H);
           gl.useProgram(P.trans.pr);
-          gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, targets.tmp.tex);
-          gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, targets.tmp2.tex);
+          gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, targets.ta.tex);
+          gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, targets.tb.tex);
           const u = P.trans.u;
           gl.uniform1i(u.u_a, 1); gl.uniform1i(u.u_b, 2);
           gl.uniform1i(u.u_type, Math.max(0, TRANSITIONS.findIndex(x => x[0] === L.trans.type)));
@@ -1433,7 +1456,7 @@ void main() { o = texture(u_t, gl_FragCoord.xy / u_size); }`;
           gl.uniform4f(u.u_frame, frame.x, H - frame.y - frame.h, frame.w, frame.h);
           gl.uniform2f(u.u_size, W, H);
           gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
-          gl.disable(gl.BLEND);
+          cur = 1 - cur;
           return;
         }
         // Normal blend: draw straight onto the opaque accumulator with premultiplied source-over
@@ -1448,15 +1471,7 @@ void main() { o = texture(u_t, gl_FragCoord.xy / u_size); }`;
         drawLayer(L, i);
         if (fast) { gl.disable(gl.BLEND); return; }
         // Blend temp over the accumulator into the other accumulator.
-        gl.bindFramebuffer(gl.FRAMEBUFFER, targets.acc[1 - cur].fb);
-        gl.useProgram(P.blend.pr);
-        gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, targets.acc[cur].tex);
-        gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, targets.tmp.tex);
-        gl.uniform1i(P.blend.u.u_dst, 1);
-        gl.uniform1i(P.blend.u.u_src, 2);
-        gl.uniform1i(P.blend.u.u_mode, Math.max(0, BLEND_MODES.indexOf(L.blend)));
-        gl.uniform2f(P.blend.u.u_size, W, H);
-        gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+        blendInto(L, targets.acc[cur], targets.acc[1 - cur]);
         cur = 1 - cur;
       });
       // Accumulator into the project frame on the canvas; bars outside.
@@ -1494,11 +1509,10 @@ void main() { o = texture(u_t, gl_FragCoord.xy / u_size); }`;
 // Preview panel: 16:9 canvas at device pixel ratio, preview zoom and pan, overlay controls (§2.3).
 const Preview = (() => {
   const ZOOM_MIN = 0.1, ZOOM_MAX = 4;    // 10–400 %, in CSS px per project px
-  const FADE_MS = 2000;
-  let canvas = null, stage = null, ctl = null, slider = null, readout = null;
+  let canvas = null, stage = null, slider = null, readout = null;
   let box = { l: 0, t: 0, w: 1, h: 1 };  // canvas box in CSS px, inside the stage
   const view = { fit: true, zoom: 1, panX: 0, panY: 0 };   // pan: CSS px offset of the frame center
-  let fadeTimer = 0, spaceHeld = false, spaceUsed = false;
+  let spaceHeld = false, spaceUsed = false;
 
   function proj() { return Store.project.settings; }
   function fitZoom() { const s = proj(); return Math.min(box.w / s.width, box.h / s.height); }
@@ -1553,11 +1567,6 @@ const Preview = (() => {
     clampPan(); changed();
   }
 
-  function activity() {
-    ctl.classList.remove('dim');
-    clearTimeout(fadeTimer);
-    fadeTimer = setTimeout(() => ctl.classList.add('dim'), FADE_MS);
-  }
 
   // Gestures: two-finger drag pans, pinch zooms. Mouse: middle drag or Space + drag pans; Ctrl + wheel zooms.
   function initGestures() {
@@ -1569,8 +1578,6 @@ const Preview = (() => {
       return { cx: (a[0] + b[0]) / 2, cy: (a[1] + b[1]) / 2, d: Math.hypot(a[0] - b[0], a[1] - b[1]) || 1 };
     };
     stage.addEventListener('pointerdown', e => {
-      activity();
-      if (e.target.closest('.pv-ctl')) return;
       if (e.pointerType === 'mouse') {
         if (e.button === 1 || (e.button === 0 && spaceHeld)) {
           e.preventDefault(); stage.setPointerCapture(e.pointerId);
@@ -1583,7 +1590,6 @@ const Preview = (() => {
       if (pts.size === 2) last = pair();
     });
     stage.addEventListener('pointermove', e => {
-      activity();
       if (mousePan) {
         const p = local(e); panBy(p[0] - mousePan[0], p[1] - mousePan[1]); mousePan = p; return;
       }
@@ -1605,7 +1611,6 @@ const Preview = (() => {
     stage.addEventListener('pointerup', end);
     stage.addEventListener('pointercancel', end);
     stage.addEventListener('wheel', e => {
-      activity();
       if (!e.ctrlKey) return;
       e.preventDefault();
       const p = local(e);
@@ -1617,7 +1622,6 @@ const Preview = (() => {
   function init() {
     canvas = document.getElementById('preview-canvas');
     stage = canvas.parentElement;
-    ctl = document.getElementById('pv-ctl');
     slider = document.getElementById('pv-zoom');
     readout = document.getElementById('pv-zoom-val');
     slider.min = String(ZOOM_MIN * 100); slider.max = String(ZOOM_MAX * 100);
@@ -1628,7 +1632,6 @@ const Preview = (() => {
     new ResizeObserver(resize).observe(stage);
     Layout.on(resize);
     resize();
-    activity();
   }
 
   return {
@@ -1789,11 +1792,28 @@ const Engine = (() => {
     if (c.fadeOut > 0) g = Math.min(g, (dur - local) / c.fadeOut);
     return Math.min(1, Math.max(0, g));
   }
+  // Transitions (§6.5, user decision): the audio of both clips crossfades over the transition, whatever
+  // its type, with equal-power curves (cos / sin): the outgoing clip plays on past its cut, the incoming one
+  // starts before its cut. Returns the transition factor, or null outside the clip range and any transition.
+  function transitionGain(c, t, end) {
+    let k = t >= c.start && t < end ? 1 : null;
+    for (const tr of Store.project.transitions) {
+      if (tr.leftClipId !== c.id && tr.rightClipId !== c.id) continue;
+      const w = Store.transitionWindow(tr);
+      if (!w || t < w.a || t >= w.b) continue;
+      const x = (t - w.a) / (w.b - w.a) * Math.PI / 2;
+      k = (k == null ? 1 : k) * (w.left.id === c.id ? Math.cos(x) : Math.sin(x));
+    }
+    return k;
+  }
   function gainAt(c, t) {
     const track = Store.track(c.trackId);
     if ((track && track.mute) || c.mute || (c.type === 'video' && c.audioDetached)) return 0;
-    if (t < c.start || t >= Store.clipEnd(c)) return 0;          // media past the cut (transitions) is silent
-    return Keys.value(c, 'volume', t) / 100 * fadeGain(c, t);
+    const end = Store.clipEnd(c);
+    const k = transitionGain(c, t, end);
+    if (k == null) return 0;
+    const tc = Math.min(Math.max(t, c.start), end);                  // fades and keys hold past the cut
+    return Keys.value(c, 'volume', tc) / 100 * fadeGain(c, tc) * k;
   }
   // While playing, glide to the new value (no zipper noise from per-frame steps). Paused: set it.
   function setParam(e, k, prm, v) {
@@ -3315,7 +3335,9 @@ const Drawer = (() => {
     const snapBtn = button('', 'snap', 'Snapping', 'snap');
     snapBtn.setAttribute('aria-pressed', 'true');
     edit.append(button('', 'undo', 'Undo', 'undo'), button('', 'redo', 'Redo', 'redo'), snapBtn);
-    bar.replaceChildren(nav, tc, edit);
+    const zoom = document.getElementById('pv-ctl');      // preview zoom (§2.3): left of / above the play buttons
+    const brk = document.createElement('div'); brk.className = 'tp-break';
+    bar.replaceChildren(zoom, nav, brk, tc, edit);
     bar.addEventListener('click', e => {
       const b = e.target.closest('button');
       if (!b) return;
@@ -4476,6 +4498,13 @@ const Tests = (() => {
         close(at('pushR', 0.5, 56, lr, green), [255, 0, 0], 1, 'push right: left half of A on the right');
         close(at('pushR', 0.5, 8, lr, green), [0, 255, 0], 1, 'push right: B on the left');
       });
+      test('Gfx: blend modes apply during a transition', () => {
+        const gproj = { width: 64, height: 36, background: '#808080' };
+        const at = (p, a, b) => { const A = L(red, a); A.trans = { type: 'crossfade', p, b: L(blue, b) }; R.render([A], frame, gproj); return px(32, 18); };
+        close(at(0, { blend: 'multiply' }), [128, 0, 0], 2, 'outgoing multiply over grey');
+        close(at(1, {}, { blend: 'screen' }), [128, 128, 255], 2, 'incoming screen over grey');
+        close(at(0.5, { blend: 'multiply' }, { blend: 'screen' }), [128, 64, 128], 2, 'mixed');
+      });
       test('Gfx: transition over V2 layer order', () => {
         const A = L(red); A.trans = { type: 'crossfade', p: 0.5, b: L(blue) };
         close(rgb([A, L(green, { params: { opacity: 50 } })], 32, 18), [64, 128, 64], 2, 'V2 over the mix');
@@ -4562,9 +4591,15 @@ const Tests = (() => {
       ok(w && w.left.id === 'a' && w.right.id === 'b', 'clips'); near(w.p, 0.5, 1e-9, 'progress at the cut');
       near(Store.transitionAt(2.75).p, 0, 1e-9, 'start');
       eq(Store.transitionAt(3.25), null, 'end is exclusive');
-      const c = p.clips[0];
-      eq(Engine.gainAt(c, 3.1), 0, 'left clip silent after the cut');
-      ok(Engine.gainAt(c, 2.9) > 0, 'audible before the cut');
+      const c = p.clips[0], d = p.clips[1];
+      // Audio crossfade (equal power) over the window [2.75, 3.25), whatever the type.
+      near(Engine.gainAt(c, 3.1), Math.cos(0.7 * Math.PI / 2), 1e-9, 'outgoing at 70 %');
+      near(Engine.gainAt(d, 3.1), Math.sin(0.7 * Math.PI / 2), 1e-9, 'incoming at 70 %');
+      near(Engine.gainAt(c, 3) ** 2 + Engine.gainAt(d, 3) ** 2, 1, 1e-9, 'equal power at the cut');
+      eq(Engine.gainAt(c, 2.7), 1, 'full before the window'); eq(Engine.gainAt(d, 2.7), 0, 'silent before the window');
+      eq(Engine.gainAt(c, 3.3), 0, 'silent after the window'); eq(Engine.gainAt(d, 3.3), 1);
+      p.transitions[0].type = 'wipeL';
+      near(Engine.gainAt(c, 3.1), Math.cos(0.7 * Math.PI / 2), 1e-9, 'same for a wipe');
       const ranges = Engine.playRanges();
       near(ranges.get('a>'), 0.25, 1e-9); near(ranges.get('b<'), 0.25, 1e-9);
       Store.undo(); eq(Store.project.transitions.length, 0, 'undo removes it');
