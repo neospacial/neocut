@@ -2,6 +2,8 @@
 
 Changes from v1.0.0: in-app AAC-LC encoder as a fallback (§8.7), pitch toggle with in-app time stretch (§10), autosave to IndexedDB (§11.4), new phases (§15). No on-preview handles. No proxies. All open questions are closed.
 
+Amendments during the build (user decisions): minimum panel sizes (§2.2), `Preview` module (§1.1), + button moved to phase v0.2.0 (§15).
+
 Language: ASD-STE100 Simplified Technical English.
 Audience: an LLM coding agent (Claude Code) that builds the app phase by phase.
 
@@ -60,6 +62,7 @@ Write each module as an object or closure in its own clearly marked section. Use
 | `Layout` | Orientation detection, panel geometry, resize handling |
 | `Timeline` | Track rendering, scroll, zoom, gestures, clip editing |
 | `Drawer` | Collapsible panels, sliders, keyframe buttons |
+| `Preview` | Preview panel: 16:9 canvas sizing at device pixel ratio, preview zoom and pan, overlay controls (§2.3) |
 | `Engine` | Preview playback: clock, video element pool, audio graph |
 | `Gfx` | WebGL2 compositor: layers, transforms, color, blends, transitions, text |
 | `Keys` | Keyframe evaluation |
@@ -669,8 +672,8 @@ Each phase delivers `neocut-vX.Y.Z.html` and `neocut-vX.Y.Z.min.html`. Each phas
 | Version | Phase | Contents | Done when |
 |---|---|---|---|
 | v0.1.0 | Shell | Env check, error screen, both layouts, panel geometry, drawer with collapsible panels (empty), transport bar (inert), CSS tokens | Rotate a device or resize a window: the layout switches and the sizes are correct |
-| v0.2.0 | Media + preview | Import, media registry, one clip preview, play/pause, preview zoom/Fit | One imported video plays in the preview |
-| v0.3.0 | Timeline core | Axis model, tracks, ruler, center playhead, custom scroll + inertia, pinch zoom, + button, thumbnails, waveforms, scrub | Scroll scrubs the preview in both modes |
+| v0.2.0 | Media + preview | + button and import (§3.5), media registry, one clip preview, play/pause, preview zoom/Fit | One imported video plays in the preview |
+| v0.3.0 | Timeline core | Axis model, tracks, ruler, center playhead, custom scroll + inertia, pinch zoom, thumbnails, waveforms, scrub | Scroll scrubs the preview in both modes |
 | v0.4.0 | Editing | Select, trim, long-press move, cross-track move, V1 ripple, free-track overlap rules, snapping, split, duplicate, delete, ripple delete, undo/redo | All edits work with touch and mouse |
 | v0.5.0 | Compositor | WebGL2 pipeline, 2 video layers, transform, fit/fill/100%, crop, opacity, blend modes, color, image clips, Transform/Compositing/Color panels | Two stacked clips composite correctly in real time |
 | v0.6.0 | Keyframes | Keyframe model, slider rows with ◀ ◆/+ ▶, auto-key rule, keyframe dots on clips, trim shift rule | Animated parameters interpolate and hold correctly |

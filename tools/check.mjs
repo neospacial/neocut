@@ -9,7 +9,7 @@ const version = process.argv[2] || /APP_VERSION\s*=\s*'([\d.]+)'/.exec(readFileS
 const full = 'file://' + resolve(`dist/neocut-v${version}.html`);
 const min = 'file://' + resolve(`dist/neocut-v${version}.min.html`);
 const shots = process.env.SHOTS;
-const browser = await chromium.launch({ args: ['--enable-unsafe-swiftshader', '--use-angle=swiftshader'] });
+const browser = await chromium.launch({ args: ['--enable-unsafe-swiftshader', '--use-angle=swiftshader', '--autoplay-policy=no-user-gesture-required'] });
 let failed = 0;
 const fail = m => { failed++; console.log('FAIL', m); };
 
@@ -63,6 +63,77 @@ for (const url of [full, min]) {
     await p.waitForTimeout(150);
     const m2 = await p.evaluate(() => document.getElementById('app').dataset.mode);
     if (m2 === r.mode && w !== h) fail(`${w}x${h} -> ${h}x${w} did not switch mode`);
+    await ctx.close();
+  }
+}
+
+
+// Import a generated video with the + button and play it (v0.2.0+).
+// Playwright's Chromium has no H.264 decoder, so the test video is WebM (VP8 + Opus) from MediaRecorder.
+async function makeWebm(p, seconds = 3) {
+  return p.evaluate(async (seconds) => {
+    const c = document.createElement('canvas'); c.width = 320; c.height = 180;
+    const g = c.getContext('2d');
+    const ac = new AudioContext(); const osc = ac.createOscillator(); const dst = ac.createMediaStreamDestination();
+    osc.frequency.value = 440; osc.connect(dst); osc.start();
+    const stream = new MediaStream([...c.captureStream(30).getVideoTracks(), ...dst.stream.getAudioTracks()]);
+    const rec = new MediaRecorder(stream, { mimeType: 'video/webm;codecs=vp8,opus' });
+    const parts = []; rec.ondataavailable = e => parts.push(e.data);
+    const t0 = performance.now();
+    let raf;
+    const draw = () => {
+      const t = (performance.now() - t0) / 1000;
+      g.fillStyle = `hsl(${(t * 120) % 360} 80% 50%)`; g.fillRect(0, 0, 320, 180);
+      g.fillStyle = '#fff'; g.font = '48px sans-serif'; g.fillText(t.toFixed(1), 100, 110);
+      raf = requestAnimationFrame(draw);
+    };
+    draw(); rec.start(250);
+    await new Promise(r => setTimeout(r, seconds * 1000));
+    rec.stop(); await new Promise(r => rec.onstop = r);
+    cancelAnimationFrame(raf); osc.stop(); ac.close();
+    const buf = new Uint8Array(await new Blob(parts, { type: 'video/webm' }).arrayBuffer());
+    let bin = ''; for (let i = 0; i < buf.length; i += 0x8000) bin += String.fromCharCode(...buf.subarray(i, i + 0x8000));
+    return btoa(bin);
+  }, seconds);
+}
+if (+version.split('.')[1] >= 2) {
+  for (const [w, h] of [[1280, 720], [390, 844]]) {
+    const { p, ctx, errors } = await page(full, { width: w, height: h });
+    const b64 = await makeWebm(p);
+    const chooser = p.waitForEvent('filechooser');
+    await p.click('#tl-plus');
+    await (await chooser).setFiles({ name: 'test.webm', mimeType: 'video/webm', buffer: Buffer.from(b64, 'base64') });
+    await p.waitForFunction(() => Store.project.clips.length === 1, null, { timeout: 15000 });
+    const clip = await p.evaluate(() => { const c = Store.project.clips[0]; const m = Media.get(c.mediaId); return { ...c, dur: m.duration, mw: m.width }; });
+    if (clip.trackId !== 'V1' || clip.start !== 0 || !(clip.outPoint > 2)) fail(`${w}x${h} clip placement ${JSON.stringify(clip)}`);
+    const f0 = await p.evaluate(() => Engine.stats.frames);
+    await p.click('[data-action="play"]');
+    await p.waitForTimeout(1500);
+    const s = await p.evaluate(() => {
+      const e = Engine.pools.video.find(x => x.clipId);
+      return { time: Engine.time, playing: Engine.playing, frames: Engine.stats.frames, vt: e ? e.el.currentTime : -1, tc: document.getElementById('timecode').textContent };
+    });
+    if (shots) await p.screenshot({ path: `${shots}/v${version}-play-${w}x${h}.png` });
+    if (!s.playing || s.time < 1 || s.time > 2.2) fail(`${w}x${h} playback clock ${JSON.stringify(s)}`);
+    if (s.frames - f0 < 20) fail(`${w}x${h} few frames drawn: ${s.frames - f0}`);
+    if (Math.abs(s.vt - s.time) > 0.3) fail(`${w}x${h} video out of sync: video ${s.vt} clock ${s.time}`);
+    await p.click('[data-action="play"]');   // pause
+    await p.waitForTimeout(100);
+    const paused = await p.evaluate(() => ({ playing: Engine.playing, t: Engine.time }));
+    if (paused.playing) fail(`${w}x${h} pause`);
+    await p.waitForFunction(() => Media.all()[0].hasAudio !== null, null, { timeout: 15000 });
+    const media = await p.evaluate(() => { const m = Media.all()[0]; return { hasAudio: m.hasAudio, peaks: m.peaks && m.peaks.levels[0].data.length }; });
+    if (!media.hasAudio || !media.peaks) fail(`${w}x${h} audio peaks ${JSON.stringify(media)}`);
+    // Step and jump.
+    await p.click('[data-action="first"]');
+    await p.click('[data-action="fwd"]');
+    const t1 = await p.evaluate(() => Engine.time);
+    if (Math.abs(t1 - 1 / 30) > 1e-9) fail(`${w}x${h} step forward ${t1}`);
+    await p.click('[data-action="last"]');
+    const t2 = await p.evaluate(() => [Engine.time, Engine.lastFrameTime()]);
+    if (t2[0] !== t2[1]) fail(`${w}x${h} go to last ${t2}`);
+    if (errors.length) fail(`${w}x${h} errors: ` + errors.join(' | '));
+    console.log(`play ${w}x${h}: t=${s.time.toFixed(2)} video=${s.vt.toFixed(2)} frames=${s.frames - f0} audio=${media.hasAudio}`);
     await ctx.close();
   }
 }
