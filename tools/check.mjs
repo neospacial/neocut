@@ -1258,7 +1258,7 @@ if (+version.split('.')[0] > 1 || (+version.split('.')[0] === 1 && +version.spli
     const tb2 = await tile.boundingBox();
     if (input === 'mouse') await p.mouse.click(tb2.x + tb2.width / 2, tb2.y + tb2.height / 2);
     else { await tp('touchStart', tb2.x + tb2.width / 2, tb2.y + tb2.height / 2); await tp('touchEnd'); }
-    await p.waitForTimeout(150);
+    await p.waitForFunction(() => Store.project.clips.some(c => c.type === 'generator'), null, { timeout: 3000 }).catch(() => {});
     g = await gens();
     if (g.length !== 1 || g[0].track !== 'V2' || g[0].start !== 0.5) fail(`${tag}: tap ${JSON.stringify(g)}`);
     // Grid panel: red dots 100 px apart; the preview shows a dot at the center on the white background.
