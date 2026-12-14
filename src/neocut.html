@@ -31,6 +31,7 @@
   --c-clip-image: #3f5f3a;
   --c-clip-audio: #2f6b63;
   --c-clip-text: #7a4f8a;
+  --c-clip-gen: #8a6a2c;
   --c-wave: rgba(220, 240, 255, 0.75);
 
   --font: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
@@ -265,6 +266,20 @@ svg { display: block; }
 .dp-field > span { flex: none; }
 .dp-field > select, .dp-field > input { min-width: 0; max-width: 100%; flex: 0 1 auto; }
 .dp-stack { display: flex; flex-direction: column; gap: 6px; }
+.gen-tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(84px, 1fr)); gap: 6px; padding: 6px 0; }
+.gen-tile {
+  height: 56px; border: 0; border-radius: 8px; background: var(--c-panel-3); color: var(--c-text);
+  font: 600 var(--fs-s) var(--font); cursor: grab; touch-action: none; display: flex; flex-direction: column;
+  align-items: center; justify-content: center; gap: 4px;
+}
+.gen-tile svg { width: 22px; height: 22px; color: var(--c-accent); }
+.gen-tile:active { cursor: grabbing; }
+.gen-hint { padding: 2px 0 6px; }
+.gen-ghost {
+  position: fixed; z-index: 50; pointer-events: none; padding: 6px 10px; border-radius: 6px;
+  background: var(--c-clip-gen); color: #fff; font: 600 var(--fs-s) var(--font); opacity: .85;
+  transform: translate(-50%, -50%);
+}
 .dp-stack .dp-btn { width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-align: left; padding: 0 12px; }
 .dp-select {
   min-height: 36px; padding: 0 8px; border-radius: var(--radius-btn); border: 1px solid var(--c-line);
@@ -455,7 +470,7 @@ svg { display: block; }
 
 <script>
 'use strict';
-const APP_VERSION = '1.2.0';
+const APP_VERSION = '1.3.0';
 const MAX_VIDEO_TRACKS = 2;   // §1.1
 const MAX_AUDIO_TRACKS = 4;   // §1.1: start with 2
 
@@ -606,6 +621,13 @@ const Store = (() => {
     outline: 0, outlineColor: '#000000', shadow: false, box: false, boxColor: '#000000', boxOpacity: 60
   };
 
+  // Generator clips (user decision, v1.3): video made by the app, any length. clip.gen = { kind, ...settings }.
+  // grid: a grid of characters. charset 'dots' is fixed; the other sets change each cell to a random
+  // character of the set every `interval` ms. Spacing is project px; the background is see-through by default.
+  const DEFAULT_GEN = {
+    grid: { charset: 'dots', charColor: '#000000', bgColor: '#000000', bgOpacity: 0, spacing: 40, interval: 100 }
+  };
+
   // §4.4 defaults.
   const DEFAULT_PARAMS = {
     x: 0, y: 0, scale: 100, rotation: 0, opacity: 100, cropL: 0, cropR: 0, cropT: 0, cropB: 0,
@@ -635,7 +657,7 @@ const Store = (() => {
     project: defaultProject(),
     defaultProject,
     DEFAULT_PARAMS,
-    DEFAULT_TEXT,
+    DEFAULT_TEXT, DEFAULT_GEN,
     on(fn) { listeners.add(fn); return () => listeners.delete(fn); },
     emit(kind) { for (const fn of listeners) fn(kind); },
 
@@ -667,7 +689,7 @@ const Store = (() => {
       return null;
     },
 
-    makeClip({ type, trackId, mediaId = null, start = 0, inPoint = 0, outPoint = 5 }) {
+    makeClip({ type, trackId, mediaId = null, start = 0, inPoint = 0, outPoint = 5, gen = 'grid' }) {
       const c = {
         id: api.nextId('c'), trackId, type, mediaId,
         start: api.snapTime(start), inPoint, outPoint,
@@ -679,6 +701,7 @@ const Store = (() => {
         text: null
       };
       if (type === 'text') { c.text = { ...DEFAULT_TEXT }; c.fit = 'native'; }
+      if (type === 'generator') c.gen = { kind: gen, ...DEFAULT_GEN[gen], seed: (Math.random() * 2 ** 31) | 0 };
       return c;
     },
     addClip(clip) { api.project.clips.push(clip); api.emit('clips'); return clip; },
@@ -770,6 +793,7 @@ const Store = (() => {
         for (const k of Object.keys(base)) if (c[k] === undefined) c[k] = base[k];
         c.params = { ...DEFAULT_PARAMS, ...c.params };
         if (c.type === 'text') c.text = { ...DEFAULT_TEXT, ...c.text };
+        if (c.type === 'generator') c.gen = { ...DEFAULT_GEN[c.gen.kind], ...c.gen };
       }
       api.project = p; seq = 0;
       past = []; future = []; current = snapshot();
@@ -2900,6 +2924,87 @@ void main() { o = texture(u_t, gl_FragCoord.xy / u_size); }`;
     return e;
   }
 
+  // ---------- generators (v1.3) ----------
+  // One canvas per generator clip, at project size, redrawn only when what it shows changes. The layer
+  // carries `ver` so a redrawn canvas is uploaded again. Deterministic in time: preview and export match.
+  const GENERATORS = [['grid', 'Grid']];
+  const CHARSETS = [
+    ['dots', 'Fixed dots', ''],
+    ['numeric', 'Numeric', '0123456789'],
+    ['alnum', 'Alphanumeric', 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789'],
+    ['ascii', 'ASCII', Array.from({ length: 94 }, (_, i) => String.fromCharCode(33 + i)).join('')],
+    ['symbols', 'Symbols', '!"#$%&\'()*+,-./:;<=>?@[\\]^_`{|}~']
+  ];
+  const GRID_FONT = 'Roboto Mono';
+  const GEN_CACHE = 8;
+  const genCache = new Map();     // clip id -> { canvas, ver }
+  // Integer hash of a cell and a time step: the character shown there.
+  function cellHash(i, j, step, seed) {
+    let h = (seed ^ Math.imul(i, 0x27d4eb2d) ^ Math.imul(j, 0x165667b1) ^ Math.imul(step, 0x9e3779b1)) | 0;
+    h = Math.imul(h ^ (h >>> 15), 0x85ebca6b); h = Math.imul(h ^ (h >>> 13), 0xc2b2ae35);
+    return (h ^ (h >>> 16)) >>> 0;
+  }
+  // Time step of a grid at clip time tl (s): one change every `interval` ms; dots never change.
+  function gridStep(gen, tl) { return gen.charset === 'dots' ? 0 : Math.max(0, Math.floor(tl * 1000 / Math.max(1, gen.interval) + 1e-6)); }
+  // Glyph atlas: each character of the set drawn once, then copied into the cells (much faster than text).
+  let atlas = null;
+  function glyphAtlas(chars, size, color) {
+    const key = chars + '|' + size + '|' + color;
+    if (atlas && atlas.key === key) return atlas;
+    const cs = Math.max(2, Math.ceil(size * 1.25));
+    const cv = new OffscreenCanvas(cs * chars.length, cs), g = cv.getContext('2d');
+    g.font = `500 ${size}px "${GRID_FONT}", monospace`;
+    g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillStyle = color;
+    for (let k = 0; k < chars.length; k++) g.fillText(chars[k], k * cs + cs / 2, cs / 2);
+    return (atlas = { key, cv, cs });
+  }
+  function drawGrid(g, gen, W, H, step) {
+    g.clearRect(0, 0, W, H);
+    if (gen.bgOpacity > 0) {
+      g.globalAlpha = Math.min(1, gen.bgOpacity / 100); g.fillStyle = gen.bgColor; g.fillRect(0, 0, W, H); g.globalAlpha = 1;
+    }
+    const sp = Math.max(2, gen.spacing);
+    // Cells are counted from the frame center, so a cell keeps its character when the spacing changes.
+    const ni = Math.ceil(W / 2 / sp) + 1, nj = Math.ceil(H / 2 / sp) + 1, cx = W / 2, cy = H / 2;
+    const set = CHARSETS.find(c => c[0] === gen.charset) || CHARSETS[0];
+    if (!set[2]) {
+      const r = Math.max(0.75, sp * 0.08);
+      g.fillStyle = gen.charColor;
+      g.beginPath();
+      for (let j = -nj; j <= nj; j++) for (let i = -ni; i <= ni; i++) {
+        const x = cx + i * sp, y = cy + j * sp;
+        if (x < -r || x > W + r || y < -r || y > H + r) continue;
+        g.moveTo(x + r, y); g.arc(x, y, r, 0, Math.PI * 2);
+      }
+      g.fill();
+      return;
+    }
+    const chars = set[2], A = glyphAtlas(chars, Math.max(4, Math.round(sp * 0.8)), gen.charColor), cs = A.cs, h = cs / 2;
+    for (let j = -nj; j <= nj; j++) for (let i = -ni; i <= ni; i++) {
+      const x = cx + i * sp, y = cy + j * sp;
+      if (x < -h || x > W + h || y < -h || y > H + h) continue;
+      const k = cellHash(i, j, step, gen.seed) % chars.length;
+      g.drawImage(A.cv, k * cs, 0, cs, cs, x - h, y - h, cs, cs);
+    }
+  }
+  // The canvas of generator clip c at clip time tl (s), for a W×H project.
+  function genCanvas(c, tl, W, H) {
+    const gen = c.gen;
+    const ver = JSON.stringify(gen) + '|' + W + 'x' + H + '|' + gridStep(gen, tl);
+    let e = genCache.get(c.id);
+    if (e) { genCache.delete(c.id); genCache.set(c.id, e); }     // most recent last
+    if (e && e.ver === ver) return e;
+    if (gen.charset !== 'dots' && document.fonts && !document.fonts.check(`20px "${GRID_FONT}"`)) {
+      document.fonts.load(`20px "${GRID_FONT}"`).then(() => { atlas = null; for (const x of genCache.values()) x.ver = ''; if (typeof Engine !== 'undefined') Engine.invalidate(); }, () => {});
+    }
+    if (!e || e.canvas.width !== W || e.canvas.height !== H) e = { canvas: new OffscreenCanvas(W, H), ver: '' };
+    drawGrid(e.canvas.getContext('2d'), gen, W, H, gridStep(gen, tl));
+    e.ver = ver;
+    genCache.set(c.id, e);
+    while (genCache.size > GEN_CACHE) genCache.delete(genCache.keys().next().value);
+    return e;
+  }
+
   // ---------- renderer ----------
   function create(canvas, opts = {}) {
     const gl = canvas.getContext('webgl2', {
@@ -2979,11 +3084,12 @@ void main() { o = texture(u_t, gl_FragCoord.xy / u_size); }`;
       const slot = texSlots.get(key);
       gl.activeTexture(gl.TEXTURE0);
       gl.bindTexture(gl.TEXTURE_2D, slot.tex);
-      if (L.video || slot.src !== L.source) {
+      if (L.video || slot.src !== L.source || slot.ver !== L.ver) {
         // Canvas sources (text) are premultiplied on upload; bitmaps are already, video is opaque.
         gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, !!L.premul);
         gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, L.source);
         slot.src = L.video ? null : L.source;
+        slot.ver = L.ver;
       }
     }
 
@@ -3106,6 +3212,7 @@ void main() { o = texture(u_t, gl_FragCoord.xy / u_size); }`;
   let preview = null;
   return {
     BLEND_MODES, TRANSITIONS, BUILTIN_FONTS, DEVICE_FONTS, fontList, fontString, textLayout, textCanvas,
+    GENERATORS, CHARSETS, genCanvas, gridStep, cellHash,
     create, hexToRgb, fitScale, layerAffine, applyAffine, layerMatrix, cropRect,
     init(c) { preview = create(c, { onRestore: () => Engine.invalidate() }); return !!preview; },
     drawFrame(layers, frame) { if (preview) preview.render(layers, frame, Store.project.settings); },
@@ -3447,6 +3554,11 @@ const Engine = (() => {
       if (!c.text) return null;
       const tx = Gfx.textCanvas(c.text);
       return Object.assign(L, { source: tx.canvas, sw: tx.w, sh: tx.h, video: false, premul: true });
+    }
+    if (c.type === 'generator') {
+      if (!c.gen) return null;
+      const s = Store.project.settings, gc = Gfx.genCanvas(c, Math.max(0, t - c.start) + c.inPoint, s.width, s.height);
+      return Object.assign(L, { source: gc.canvas, ver: gc.ver, sw: s.width, sh: s.height, video: false, premul: true });
     }
     const m = Media.get(c.mediaId);
     if (!m) return null;
@@ -4096,7 +4208,7 @@ const Timeline = (() => {
   function readColors() {
     const cs = getComputedStyle(document.documentElement), v = n => cs.getPropertyValue(n).trim();
     colors = {
-      video: v('--c-clip-video'), image: v('--c-clip-image'), audio: v('--c-clip-audio'), text: v('--c-clip-text'),
+      video: v('--c-clip-video'), image: v('--c-clip-image'), audio: v('--c-clip-audio'), text: v('--c-clip-text'), generator: v('--c-clip-gen'),
       lane: v('--c-lane'), out: v('--c-lane-out'), ruler: v('--c-panel-2'), tick: v('--c-text-dim'),
       line: v('--c-line'), wave: v('--c-wave'), accent: v('--c-accent'), accentDim: v('--c-accent-dim'), danger: v('--c-danger')
     };
@@ -4319,7 +4431,8 @@ const Timeline = (() => {
     }
     // Label: name, plus a badge for speed or reverse.
     if (size >= 14) {
-      let label = c.type === 'text' ? ((c.text && c.text.content) || 'Text') : (m ? m.name : '');
+      let label = c.type === 'text' ? ((c.text && c.text.content) || 'Text')
+        : c.type === 'generator' ? ((Gfx.GENERATORS.find(x => c.gen && x[0] === c.gen.kind) || [, 'Generator'])[1]) : (m ? m.name : '');
       const badge = (c.reversed ? '◀ ' : '') + (c.speed !== 1 ? +c.speed.toFixed(2) + '× ' : '');
       label = badge + label;
       const lm = Math.max(a, head()) + 4;
@@ -4923,6 +5036,32 @@ const Timeline = (() => {
     return clip.id;
   }
 
+  // Add a generator clip (v1.3), 5 s, selected. at = { trackId, time } from a drop on the timeline, or null:
+  // at the playhead on V2 (the nearest free place). On V1 it is inserted between clips (V1 has no gaps).
+  function addGenerator(kind, at = null) {
+    if (Engine.playing) Engine.pause();
+    const fps = Store.fps(), p = Store.project;
+    const trackId = at && at.trackId === 'V1' ? 'V1' : 'V2', t = at ? at.time : Engine.time;
+    const clip = Store.makeClip({ type: 'generator', gen: kind, trackId, start: 0, inPoint: 0, outPoint: 5 });
+    p.clips.push(clip);
+    if (trackId === 'V1') Ops.move(p, clip.id, { trackId: 'V1', index: Ops.insertIndex(p, t, clip.id) });
+    else clip.start = Ops.resolveFree(Ops.onTrack(p, 'V2', clip.id), Math.max(0, t), 5, fps, Infinity).start;
+    p.selection = { kind: 'clip', id: clip.id };
+    Store.commit('Add generator');
+    invalidate();
+    return clip.id;
+  }
+  // A point on the screen over a video track: { trackId, time }, else null (drops from the drawer).
+  function dropPoint(clientX, clientY) {
+    const r = card.getBoundingClientRect();
+    if (clientX < r.left || clientX > r.right || clientY < r.top || clientY > r.bottom) return null;
+    const x = clientX - r.left, y = clientY - r.top, m = dims.horiz ? x : y, cr = dims.horiz ? y : x;
+    const tr = trackAt(cr);
+    const id = tr ? tr.id : 'V2';
+    if (id !== 'V1' && id !== 'V2') return null;
+    return { trackId: id, time: Math.max(0, Store.snapTime(timeAt(m))) };
+  }
+
   function init() {
     card = document.querySelector('#timeline .card');
     canvas = document.getElementById('tl-canvas');
@@ -4994,7 +5133,7 @@ const Timeline = (() => {
     return r;
   }
   const actions = {
-    addText, addTransition,
+    addText, addTransition, addGenerator,
     split: () => act('Split', (p, c) => Ops.split(p, c.id, Engine.time)),
     duplicate: () => act('Duplicate', (p, c) => { const id = Ops.duplicate(p, c.id); if (id) p.selection = { kind: 'clip', id }; return id; }),
     remove: () => removeSelected(false),
@@ -5008,6 +5147,7 @@ const Timeline = (() => {
   return {
     init, importFiles, invalidate, setView, setZoom, ops: Ops, actions, openMenu, closeMenu, openClipMenu, closeClipMenu,
     get clipMenuFor() { return clipMenuFor; },
+    dropPoint,
     // Screen rect of a clip or a track lane (client px). Used by the dev checks.
     clientRect(id) {
       const c = Store.project.clips.find(x => x.id === id), tr = c && tracks.find(t => t.id === c.trackId);
@@ -5064,14 +5204,16 @@ const Drawer = (() => {
   // File and App always show. There is no Clip panel: Split, Duplicate, Delete and Detach are in the clip menu.
   const PANELS = [
     { id: 'text', title: 'Text', needsClip: true, appliesTo: ['text'] },
-    { id: 'transform', title: 'Transform', needsClip: true, appliesTo: ['video', 'image', 'text'] },
-    { id: 'compositing', title: 'Compositing', needsClip: true, appliesTo: ['video', 'image', 'text'] },
-    { id: 'color', title: 'Color', needsClip: true, appliesTo: ['video', 'image'] },
+    // One settings panel per generator kind (selection kind 'gen:<kind>'), first like the Text panel.
+    { id: 'grid', title: 'Grid', needsClip: true, appliesTo: ['gen:grid'] },
+    { id: 'transform', title: 'Transform', needsClip: true, appliesTo: ['video', 'image', 'text', 'generator'] },
+    { id: 'compositing', title: 'Compositing', needsClip: true, appliesTo: ['video', 'image', 'text', 'generator'] },
+    { id: 'color', title: 'Color', needsClip: true, appliesTo: ['video', 'image', 'generator'] },
     { id: 'audio', title: 'Audio', needsClip: true, appliesTo: ['video', 'audio'] },
     { id: 'speed', title: 'Speed', needsClip: true, appliesTo: ['video', 'audio'] },
-    { id: 'effects', title: 'Effects', needsClip: true, appliesTo: ['video', 'image', 'text', 'audio'], empty: 'No effects yet.' },
+    { id: 'effects', title: 'Effects', needsClip: true, appliesTo: ['video', 'image', 'text', 'audio', 'generator'], empty: 'No effects yet.' },
     { id: 'transition', title: 'Transition', needsClip: false, appliesTo: ['transition'] },   // and V1 clips (§6.5)
-    { id: 'generators', title: 'Generators', needsClip: false, appliesTo: 'always', empty: 'No generators yet.' },
+    { id: 'generators', title: 'Generators', needsClip: false, appliesTo: 'always' },
     { id: 'project', title: 'Project', needsClip: false, appliesTo: 'idle' },
     { id: 'file', title: 'File', needsClip: false, appliesTo: 'idle' },
     { id: 'app', title: 'App', needsClip: false, appliesTo: 'idle' }
@@ -5086,7 +5228,7 @@ const Drawer = (() => {
       if (kind == null) return false;
       if (p.id === 'audio' && kind === 'video' && detached) return false;   // §4.2: video unless detached
       if (p.id === 'transition' && onV1 && kind !== 'audio') return true;    // add at start / end (§6.5)
-      return p.appliesTo.includes(kind);
+      return p.appliesTo.includes(kind) || (kind.startsWith('gen:') && p.appliesTo.includes('generator'));
     }).map(p => p.id);
   }
 
@@ -5206,7 +5348,7 @@ const Drawer = (() => {
     for (const p of PANELS) {
       const e = els[p.id];
       e.sec.hidden = !vis.has(p.id);
-      if (p.id === 'project' || p.id === 'file' || p.id === 'app') continue;                          // built once (init)
+      if (p.id === 'project' || p.id === 'file' || p.id === 'app' || p.id === 'generators') continue;   // built once (init)
       if (kind != null && (p.id === 'transition' || p.id in builders)) continue;                        // built by the render functions
       if (e.inner.textContent !== (p.empty || '')) e.inner.textContent = p.empty || '';
     }
@@ -5258,11 +5400,17 @@ const Drawer = (() => {
   };
   // Text style (§4.2 Text panel): clip.text fields, not keyframeable.
   const textDef = (label, key, o) => ({ label, field: true, get: c => c.text[key], put: (c, v) => { c.text[key] = v; }, reset: () => Store.DEFAULT_TEXT[key], ...o });
+  const genDef = (label, key, o) => ({ label, field: true, get: c => c.gen[key], put: (c, v) => { c.gen[key] = v; }, reset: () => Store.DEFAULT_GEN[c0().gen.kind][key], ...o });
+  const c0 = () => Store.selectedClip();
   Object.assign(PARAM_DEFS, {
     textSize: textDef('Size', 'size', { min: 8, max: 1000, unit: ' px', dec: 0, curve: 'log' }),
     textWeight: textDef('Weight', 'weight', { min: 100, max: 900, unit: '', dec: 0, put: (c, v) => { c.text.weight = Math.round(v / 100) * 100; } }),
     textOutline: textDef('Outline', 'outline', { min: 0, max: 40, unit: ' px', dec: 0 }),
     textBoxOpacity: textDef('Box opacity', 'boxOpacity', { min: 0, max: 100, unit: '%', dec: 0 }),
+    // Grid generator (v1.3): clip.gen fields, not keyframeable.
+    gridSpacing: genDef('Spacing', 'spacing', { min: 8, max: 400, unit: ' px', dec: 0, curve: 'log' }),
+    gridBgOpacity: genDef('Background opacity', 'bgOpacity', { min: 0, max: 100, unit: '%', dec: 0 }),
+    gridInterval: genDef('Change every', 'interval', { min: 16, max: 2000, unit: ' ms', dec: 0, curve: 'log' }),
     // Transition duration (§6.5): 2 frames to 3 s, limited to the media beyond the cut.
     trDuration: {
       label: 'Duration', field: true, target: 'transition', unit: ' s', dec: 2, noClamp: true,
@@ -5454,15 +5602,15 @@ const Drawer = (() => {
   const TRANSFORM_PARAMS = ['scale', 'x', 'y', 'rotation', 'cropL', 'cropR', 'cropT', 'cropB'];
   const COLOR_PARAMS = ['exposure', 'brightness', 'contrast', 'saturation', 'temperature', 'tint', 'hue'];
   // A color input on a clip.text field: live while it changes, one undo step when it is set.
-  function colorField(label, key) {
+  function colorField(label, key, obj = 'text') {
     const wrap = document.createElement('label'); wrap.className = 'dp-field';
     const t = document.createElement('span'); t.textContent = label;
     const inp = document.createElement('input'); inp.type = 'color'; inp.className = 'dp-color';
     inp.setAttribute('aria-label', label);
-    inp.addEventListener('input', () => edit(c => { c.text[key] = inp.value; }, label, false));
+    inp.addEventListener('input', () => edit(c => { c[obj][key] = inp.value; }, label, false));
     inp.addEventListener('change', () => Store.commit(label));
     wrap.append(t, inp);
-    return { el: wrap, update: c => { if (c && document.activeElement !== inp && inp.value !== c.text[key]) inp.value = c.text[key]; } };
+    return { el: wrap, update: c => { if (c && c[obj] && document.activeElement !== inp && inp.value !== c[obj][key]) inp.value = c[obj][key]; } };
   }
   // Load a font file for the selected text clip (§6.6). It is saved with the project.
   async function loadFont(file) {
@@ -5474,6 +5622,30 @@ const Drawer = (() => {
     Store.commit('Load font');
   }
   const builders = {
+    // Grid generator (v1.3): characters, colors, spacing; "Change every" only for the changing sets.
+    grid() {
+      const wrap = document.createElement('label'); wrap.className = 'dp-field';
+      const t = document.createElement('span'); t.textContent = 'Characters';
+      const sel = document.createElement('select'); sel.className = 'dp-select'; sel.setAttribute('aria-label', 'Characters');
+      for (const [id, label] of Gfx.CHARSETS) { const o = document.createElement('option'); o.value = id; o.textContent = label; sel.appendChild(o); }
+      sel.onchange = () => edit(c => { c.gen.charset = sel.value; }, 'Characters');
+      wrap.append(t, sel);
+      const rate = slider('gridInterval');
+      const charColor = colorField('Character color', 'charColor', 'gen');
+      const bgColor = colorField('Background color', 'bgColor', 'gen');
+      const bgOp = slider('gridBgOpacity'), spacing = slider('gridSpacing');
+      return {
+        els: [wrap, rate.el, charColor.el, spacing.el, bgColor.el, bgOp.el],
+        update: () => {
+          const c = Store.selectedClip();
+          if (!c || !c.gen) return;
+          if (sel.value !== c.gen.charset) sel.value = c.gen.charset;
+          rate.el.hidden = c.gen.charset === 'dots';
+          rate.update(); spacing.update(); bgOp.update();
+          charColor.update(c); bgColor.update(c);
+        }
+      };
+    },
     // Speed (§10) with Keep pitch, and Reverse (§9). Video and audio clips.
     speed() {
       const sp = slider('speed');
@@ -5715,6 +5887,46 @@ const Drawer = (() => {
     file.querySelectorAll('button').forEach((b, i) => { b.dataset.act = ['saveProject', 'openProject', 'export', 'newProject'][i]; });
     els.file.inner.replaceChildren(file);
 
+    // Generators panel (v1.3): a tile per generator. Drag a tile onto V1 or V2 to add it there; a tap adds
+    // it at the playhead on V2.
+    const GEN_ICON = { grid: '<svg viewBox="0 0 24 24" aria-hidden="true" fill="currentColor">' +
+      [5, 12, 19].map(y => [5, 12, 19].map(x => `<circle cx="${x}" cy="${y}" r="1.8"/>`).join('')).join('') + '</svg>' };
+    const tiles = document.createElement('div'); tiles.className = 'gen-tiles';
+    for (const [kind, label] of Gfx.GENERATORS) {
+      const b = document.createElement('button'); b.type = 'button'; b.className = 'gen-tile'; b.dataset.gen = kind;
+      b.innerHTML = GEN_ICON[kind] || '';
+      b.append(document.createTextNode(label));
+      b.setAttribute('aria-label', label + ' generator: drag onto the timeline, or tap to add at the playhead');
+      let drag = null;
+      b.addEventListener('pointerdown', e => {
+        if (e.button > 0) return;
+        drag = { id: e.pointerId, x: e.clientX, y: e.clientY, ghost: null, slop: e.pointerType === 'mouse' ? 4 : 10 };
+        b.setPointerCapture(e.pointerId);
+      });
+      b.addEventListener('pointermove', e => {
+        if (!drag || e.pointerId !== drag.id) return;
+        if (!drag.ghost && Math.hypot(e.clientX - drag.x, e.clientY - drag.y) < drag.slop) return;
+        if (!drag.ghost) { drag.ghost = document.createElement('div'); drag.ghost.className = 'gen-ghost'; drag.ghost.textContent = label; document.body.appendChild(drag.ghost); }
+        drag.ghost.style.left = e.clientX + 'px'; drag.ghost.style.top = e.clientY + 'px';
+      });
+      const end = (e, ok) => {
+        if (!drag || e.pointerId !== drag.id) return;
+        const d = drag; drag = null;
+        if (d.ghost) {
+          d.ghost.remove();
+          const at = ok && Timeline.dropPoint(e.clientX, e.clientY);
+          if (at) Timeline.actions.addGenerator(kind, at);
+        } else if (ok) Timeline.actions.addGenerator(kind);
+      };
+      b.addEventListener('pointerup', e => end(e, true));
+      b.addEventListener('pointercancel', e => end(e, false));
+      b.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); Timeline.actions.addGenerator(kind); } });
+      tiles.appendChild(b);
+    }
+    const genHint = document.createElement('div'); genHint.className = 'gen-hint';
+    genHint.textContent = 'Drag onto V1 or V2, or tap to add at the playhead.';
+    els.generators.inner.replaceChildren(tiles, genHint);
+
     // App panel (user decision): settings for the app on this device, not the project. Theme: colours only.
     const themeLabel = document.createElement('div'); themeLabel.className = 'dp-label'; themeLabel.textContent = 'Theme';
     const themes = buttonRow(Env.THEMES.map(([id, label]) => [label, () => Env.setPref('theme', id)]));
@@ -5746,7 +5958,7 @@ const Drawer = (() => {
     // Every panel starts closed for a newly selected clip or transition, and on a new project (user decision).
     const key = tr ? 't:' + tr.id : c ? 'c:' + c.id : null;
     if (key !== lastSel) { if (key) closeAll(); lastSel = key; }
-    setSelection(tr ? 'transition' : c ? c.type : null, !!(c && c.audioDetached), !!(c && c.trackId === 'V1'));
+    setSelection(tr ? 'transition' : c ? (c.type === 'generator' ? 'gen:' + c.gen.kind : c.type) : null, !!(c && c.audioDetached), !!(c && c.trackId === 'V1'));
     if (c) renderParamPanels(c);
     else for (const k of Object.keys(built)) delete built[k];
     if (!els.transition.sec.hidden && (c || tr)) renderTransitionPanel(c, tr); else trPanel = null;
@@ -6069,6 +6281,7 @@ const Export = (() => {
     if (!cfg) throw new Error(`This browser cannot encode H.264 at ${s.width}×${s.height}.`);
     // Fonts of text clips are loaded before the first frame.
     await Promise.all(p.clips.filter(c => c.type === 'text' && c.text).map(c => document.fonts.load(Gfx.fontString(c.text), c.text.content).catch(() => {})));
+    if (p.clips.some(c => c.type === 'generator')) await document.fonts.load('20px "Roboto Mono"').catch(() => {});
     // Video timescale: whole frames (30000/1001 -> 30000, 1001; 30 -> 30000, 1000).
     const vts = s.fpsDen === 1 ? s.fpsNum * 1000 : s.fpsNum, vdur = s.fpsDen === 1 ? 1000 : s.fpsDen;
     const vSink = new Mp4.Sink(), aSink = new Mp4.Sink();
@@ -6887,6 +7100,59 @@ const Tests = (() => {
       Store.reset();
       ok(!Drawer.isOpen('project'), 'closed on a new project');
       ok(Timeline.actions.addText('here') && !Drawer.isOpen('text'), 'a new text clip: Text panel closed');
+      Store.reset();
+    });
+    test('Grid generator: defaults, panels, dots and characters (v1.3)', () => {
+      const c = Store.makeClip({ type: 'generator', trackId: 'V2', start: 0, outPoint: 5 });
+      eq(c.gen.kind, 'grid'); eq(c.gen.charset, 'dots'); eq(c.gen.bgOpacity, 0); eq(c.gen.charColor, '#000000');
+      eq(Drawer.visiblePanels('gen:grid').join(','), 'grid,transform,compositing,color,effects,generators');
+      eq(Drawer.visiblePanels('gen:grid', false, true).join(','), 'grid,transform,compositing,color,effects,transition,generators');
+      // Dots: black on a see-through background; a dot at the frame center.
+      const W = 320, H = 180, px = (cv, x, y) => [...cv.getContext('2d').getImageData(x, y, 1, 1).data];
+      c.gen.spacing = 40;
+      let e = Gfx.genCanvas(c, 0, W, H);
+      eq(px(e.canvas, 160, 90).join(','), '0,0,0,255', 'dot at the center');
+      eq(px(e.canvas, 180, 110)[3], 0, 'between dots: see-through');
+      eq(px(e.canvas, 200, 90)[3], 255, 'next dot one spacing away');
+      const v0 = e.ver;
+      eq(Gfx.genCanvas(c, 3, W, H).ver, v0, 'dots do not change over time');
+      c.gen.bgOpacity = 100; c.gen.bgColor = '#ffffff';
+      e = Gfx.genCanvas(c, 0, W, H);
+      eq(px(e.canvas, 180, 110).join(','), '255,255,255,255', 'background color and opacity');
+      // Changing sets: a new step every interval, the same picture for the same step (preview = export).
+      c.gen.charset = 'numeric'; c.gen.interval = 100; c.gen.bgOpacity = 0;
+      eq(Gfx.gridStep(c.gen, 0.05), 0); eq(Gfx.gridStep(c.gen, 0.1), 1); eq(Gfx.gridStep(c.gen, 1.05), 10);
+      const a = Gfx.genCanvas(c, 0.05, W, H).ver, b = Gfx.genCanvas(c, 0.15, W, H).ver;
+      ok(a !== b, 'changes after 100 ms');
+      eq(Gfx.genCanvas(c, 0.19, W, H).ver, b, 'same within the step');
+      let diff = 0;
+      for (let i = 0; i < 50; i++) if (Gfx.cellHash(i, 0, 1, c.gen.seed) % 10 !== Gfx.cellHash(i, 0, 2, c.gen.seed) % 10) diff++;
+      ok(diff > 30, 'most cells change between steps: ' + diff);
+      eq(Gfx.cellHash(3, 4, 5, 6), Gfx.cellHash(3, 4, 5, 6), 'deterministic');
+      for (const [id, , chars] of Gfx.CHARSETS) if (id !== 'dots') ok(chars.length > 5 && !/\s/.test(chars), 'set ' + id);
+    });
+    test('Grid generator: added at the playhead on V2, dropped onto V1 between clips; Grid panel (v1.3)', () => {
+      Store.reset(); Engine.setTime(0);
+      const p = Store.project;
+      for (let i = 0; i < 2; i++) p.clips.push(Store.makeClip({ type: 'text', trackId: 'V1', start: i * 5, outPoint: 5 }));
+      Store.commit('t');
+      Engine.setTime(2);
+      const id = Timeline.actions.addGenerator('grid');
+      let g = p.clips.find(c => c.id === id);
+      eq(g.trackId, 'V2'); eq(g.start, 2); eq(Store.project.selection.id, id);
+      eq(Drawer.selectionKind, 'gen:grid');
+      ok(!document.querySelector('[data-panel="grid"]').hidden, 'Grid panel shown');
+      Drawer.setOpen('grid', true);
+      const rate = document.querySelector('[data-panel="grid"] .sl[data-param="gridInterval"]');
+      ok(rate.hidden, 'no Change every for dots');
+      const sel = document.querySelector('[aria-label="Characters"]');
+      sel.value = 'alnum'; sel.dispatchEvent(new Event('change'));
+      eq(g.gen.charset, 'alnum'); ok(!rate.hidden, 'Change every for changing sets');
+      Store.undo(); eq(Store.project.clips.find(c => c.id === id).gen.charset, 'dots', 'one undo step');
+      const id2 = Timeline.actions.addGenerator('grid', { trackId: 'V1', time: 6 });
+      const v1 = Timeline.ops.onTrack(Store.project, 'V1');
+      eq(v1.map(c => c.type).join(','), 'text,generator,text', 'inserted between the two clips');
+      eq(v1[1].id, id2); eq(v1[1].start, 5); eq(v1[2].start, 10);
       Store.reset();
     });
     test('App panel: thumbnail and waveform settings (v1.2)', () => {

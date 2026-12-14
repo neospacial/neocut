@@ -1209,6 +1209,111 @@ if (atLeast(12)) {
   }
 }
 
+// Grid generator (v1.3): drag the tile onto V1/V2 (mouse and touch), tap to add at the playhead, the
+// Grid panel, the preview, playback of a changing set, and export.
+if (+version.split('.')[0] > 1 || (+version.split('.')[0] === 1 && +version.split('.')[1] >= 3)) {
+  for (const [w, h, input] of [[1280, 720, 'mouse'], [390, 844, 'touch']]) {
+    const tag = `grid ${w}x${h} ${input}`;
+    const ctx = await browser.newContext({ viewport: { width: w, height: h }, hasTouch: input === 'touch' });
+    const p = await ctx.newPage();
+    const errors = []; p.on('pageerror', e => errors.push(e.message));
+    await p.goto(full); await p.waitForTimeout(300);
+    const cdp = await ctx.newCDPSession(p);
+    const tp = (type, x, y) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: type === 'touchEnd' ? [] : [{ x, y }] });
+    await p.evaluate(() => { Store.reset(); Object.assign(Store.project.settings, { width: 640, height: 360, background: '#ffffff' }); Store.commit('x');
+      for (let i = 0; i < 2; i++) Store.project.clips.push(Store.makeClip({ type: 'text', trackId: 'V1', start: i * 5, outPoint: 5 }));
+      Store.commit('two'); Store.select(null); Engine.setTime(1); Drawer.setOpen('generators', true); });
+    await p.waitForTimeout(400);
+    const tile = p.locator('.gen-tile[data-gen="grid"]');
+    await tile.scrollIntoViewIfNeeded();
+    const tb = await tile.boundingBox(), t0 = [tb.x + tb.width / 2, tb.y + tb.height / 2];
+    async function dragTo([x1, y1]) {
+      const [x0, y0] = t0, steps = 10;
+      if (input === 'mouse') { await p.mouse.move(x0, y0); await p.mouse.down(); for (let i = 1; i <= steps; i++) await p.mouse.move(x0 + (x1 - x0) * i / steps, y0 + (y1 - y0) * i / steps); await p.mouse.up(); }
+      else { await tp('touchStart', x0, y0); for (let i = 1; i <= steps; i++) await tp('touchMove', x0 + (x1 - x0) * i / steps, y0 + (y1 - y0) * i / steps); await tp('touchEnd'); }
+      await p.waitForTimeout(150);
+    }
+    const gens = () => p.evaluate(() => Store.project.clips.filter(c => c.type === 'generator').map(c => ({ track: c.trackId, start: +c.start.toFixed(3), id: c.id })));
+    // Drop on V2 at the point under the finger.
+    const l2 = await p.evaluate(() => Timeline.laneRect('V2'));
+    const target = { x: l2.x + l2.w * 0.5, y: l2.y + l2.h * 0.5 };
+    const want = await p.evaluate(([x, y]) => Timeline.dropPoint(x, y), [target.x, target.y]);
+    await dragTo([target.x, target.y]);
+    let g = await gens();
+    if (g.length !== 1 || g[0].track !== 'V2' || Math.abs(g[0].start - want.time) > 0.05) fail(`${tag}: drop on V2 ${JSON.stringify(g)} want ${JSON.stringify(want)}`);
+    if (await p.evaluate(() => Drawer.selectionKind) !== 'gen:grid') fail(`${tag}: dropped clip not selected`);
+    if (await p.isHidden('[data-panel="grid"]')) fail(`${tag}: Grid panel hidden`);
+    // Drop on V1 between the two text clips (at their cut).
+    await p.evaluate(() => { Store.select(null); Drawer.setOpen('generators', true); });
+    await tile.scrollIntoViewIfNeeded();
+    const l1 = await p.evaluate(() => Timeline.laneRect('V1'));
+    const cut = await p.evaluate(() => { const r = Timeline.clientRect(Store.project.clips[1].id); return r; });
+    const horiz = l1.w > l1.h;
+    await dragTo(horiz ? [cut.x + 2, l1.y + l1.h / 2] : [l1.x + l1.w / 2, cut.y + 2]);
+    const v1 = await p.evaluate(() => Timeline.ops.onTrack(Store.project, 'V1').map(c => c.type).join(','));
+    if (v1 !== 'text,generator,text') fail(`${tag}: drop on V1 ${v1}`);
+    // Tap: at the playhead on V2 (the nearest free place).
+    await p.evaluate(() => { Store.undo(); Store.undo(); Store.select(null); Engine.setTime(0.5); Drawer.setOpen('generators', true); });
+    await tile.scrollIntoViewIfNeeded();
+    const tb2 = await tile.boundingBox();
+    if (input === 'mouse') await p.mouse.click(tb2.x + tb2.width / 2, tb2.y + tb2.height / 2);
+    else { await tp('touchStart', tb2.x + tb2.width / 2, tb2.y + tb2.height / 2); await tp('touchEnd'); }
+    await p.waitForTimeout(150);
+    g = await gens();
+    if (g.length !== 1 || g[0].track !== 'V2' || g[0].start !== 0.5) fail(`${tag}: tap ${JSON.stringify(g)}`);
+    // Grid panel: red dots 100 px apart; the preview shows a dot at the center on the white background.
+    await p.click('#dp-head-grid');
+    await p.locator('[data-panel="grid"] input[aria-label="Character color"]').fill('#ff0000');
+    for (const [param, v] of [['gridSpacing', '100']]) { await p.click(`[data-param="${param}"] .sl-val`); await p.fill('.sl-edit', v); await p.keyboard.press('Enter'); }
+    if (!(await p.isHidden('[data-param="gridInterval"]'))) fail(`${tag}: Change every shown for dots`);
+    await p.evaluate(() => Engine.setTime(1)); await p.waitForTimeout(300);
+    const pix = async (fx, fy) => {
+      const box = await p.locator('#preview-canvas').boundingBox();
+      const png = await p.screenshot({ clip: { x: box.x + box.width * fx - 0.5, y: box.y + box.height * fy - 0.5, width: 1, height: 1 } });
+      return p.evaluate(async b => { const bm = await createImageBitmap(new Blob([Uint8Array.from(atob(b), c => c.charCodeAt(0))])); const c = new OffscreenCanvas(1, 1), g = c.getContext('2d'); g.drawImage(bm, 0, 0); return [...g.getImageData(0, 0, 1, 1).data].slice(0, 3); }, png.toString('base64'));
+    };
+    const center = await pix(0.5, 0.5), between = await pix(0.5 + 50 / 640, 0.5 + 50 / 360);
+    if (!(center[0] > 200 && center[1] < 80) || !(between[0] > 200 && between[1] > 200)) fail(`${tag}: preview dot ${center} between ${between}`);
+    // Numeric: Change every shows; playback keeps up; the picture changes over time.
+    await p.selectOption('[aria-label="Characters"]', 'numeric');
+    if (await p.isHidden('[data-param="gridInterval"]')) fail(`${tag}: Change every hidden for numeric`);
+    const f0 = await p.evaluate(() => Engine.stats.frames);
+    await p.evaluate(() => Engine.setTime(0.5)); await p.click('[data-action="play"]'); await p.waitForTimeout(1500); await p.click('[data-action="play"]');
+    const st = await p.evaluate(f0 => ({ t: Engine.time, frames: Engine.stats.frames - f0 }), f0);
+    if (st.t < 1.6 || st.frames < 15) fail(`${tag}: playback ${JSON.stringify(st)}`);
+    else console.log(`${tag}: drops, tap, panel, preview ok; play ${st.frames} frames in 1.5 s`);
+    if (shots) await p.screenshot({ path: `${shots}/v${version}-grid-${w}x${h}.png` });
+    // Export (once): frame 0 shows the dot grid; frames in different 100 ms steps differ.
+    if (input === 'mouse') {
+      const ex = await p.evaluate(async () => {
+        const c = Store.project.clips.find(x => x.type === 'generator');
+        Store.project.clips = [c]; c.start = 0; c.gen.charset = 'dots'; Store.commit('only grid');
+        const r1 = await Export.run({ cancelled: false, progress() {} }, { bitrate: 4e6 });
+        c.gen.charset = 'numeric'; c.gen.charColor = '#000000'; c.gen.spacing = 30; Store.commit('numeric');
+        const r2 = await Export.run({ cancelled: false, progress() {} }, { bitrate: 4e6 });
+        async function frames(blob, idx) {
+          const d = await Mp4.demux(blob), v = d.video, out = [];
+          const dec = new VideoDecoder({ output: f => { const cv = new OffscreenCanvas(640, 360); cv.getContext('2d', { willReadFrequently: true }).drawImage(f, 0, 0); out.push({ ts: f.timestamp, cv }); f.close(); }, error: () => {} });
+          dec.configure({ codec: v.codec, codedWidth: v.width, codedHeight: v.height, description: v.description });
+          for (let i = 0; i < v.n; i++) dec.decode(new EncodedVideoChunk({ type: v.key[i] ? 'key' : 'delta', timestamp: Math.round(Mp4.pts(v, i) * 1e6), data: new Uint8Array(await blob.slice(v.offset[i], v.offset[i] + v.size[i]).arrayBuffer()) }));
+          await dec.flush();
+          out.sort((a, b) => a.ts - b.ts);
+          return idx.map(i => out[i].cv);
+        }
+        const [a] = await frames(r1.blob, [0]);
+        const px = (cv, x, y) => [...cv.getContext('2d').getImageData(x, y, 1, 1).data].slice(0, 3);
+        const [n0, n1, n2] = await frames(r2.blob, [0, 1, 4]);
+        const diff = (x, y) => { const A = x.getContext('2d').getImageData(0, 0, 640, 360).data, B = y.getContext('2d').getImageData(0, 0, 640, 360).data; let d = 0; for (let i = 0; i < A.length; i += 4) d += Math.abs(A[i] - B[i]); return d / (A.length / 4); };
+        return { frames: r1.frames, dot: px(a, 320, 180), bg: px(a, 370, 230), same: diff(n0, n1), changed: diff(n0, n2) };
+      });
+      if (!(ex.dot[0] > 200 && ex.dot[1] < 80 && ex.bg[1] > 200 && ex.same < 2 && ex.changed > 4)) fail(`grid export ${JSON.stringify(ex)}`);
+      else console.log(`grid export: ${ex.frames} frames, dot ${ex.dot}, step change ${ex.changed.toFixed(1)} (same step ${ex.same.toFixed(2)})`);
+    }
+    if (errors.length) fail(`${tag}: errors ${errors.join(' | ')}`);
+    await ctx.close();
+  }
+}
+
 // Error screen when a feature is missing.
 {
   const ctx = await browser.newContext();

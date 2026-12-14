@@ -4,6 +4,7 @@ Changes from v1.0.0: in-app AAC-LC encoder as a fallback (§8.7), pitch toggle w
 
 Amendments during the build (user decisions): minimum panel sizes (§2.2), `Preview` module (§1.1), + button moved to phase v0.2.0 (§15), tracks shrink to fit the timeline (§3.2), memory limits for images, thumbnails and waveforms (§7.1), streamed waveforms for large files in phase v0.9.0 (§15), clip mute field (§1.2), audio tracks only when used and audio import at the playhead (§1.1, §3.2, §3.5), detach audio placement (§4.2), built-in fonts and font files (§6.6), add menu and second + button (§3.5), transition details with audio crossfade and blend modes (§6.5), preview zoom in the transport bar (§2.3, §4.1), export details found in v0.9.0 (§8.1–§8.6), AAC encoder details and native AAC delay measurement (§8.1, §8.7), `index.html` copy (§14.1), reverse and speed details found in v0.11.0 (§9, §10), project file and autosave details found in v0.12.0 (§11).
 
+v1.3.0 (user decisions): generator clips and the Grid generator (§4.2, §6.7).
 v1.2.0 (user decisions): App settings (thumbnails, waveforms, haptics, autosave, reduce motion) and the version footer in the App panel; Project, File and App only with nothing selected; panels start closed (§4.1, §4.2).
 v1.1.0 (user decisions): one + at the playhead (§3.5), clip menu and no Clip panel, Speed, Effects, Generators and App panels (§4.1, §4.2), themes (§13), short resolution labels (§4.2).
 
@@ -103,8 +104,8 @@ project = {
 }
 
 Clip = {
-  id, trackId, type: 'video' | 'image' | 'text' | 'audio',
-  mediaId,                   // null for text
+  id, trackId, type: 'video' | 'image' | 'text' | 'audio' | 'generator',
+  mediaId,                   // null for text and generators
   start,                     // timeline time in seconds (project frames converted)
   inPoint, outPoint,         // source time in seconds
   speed: 1, keepPitch: true, reversed: false, audioDetached: false,
@@ -118,7 +119,8 @@ Clip = {
             volume, pan },
   keys: { paramName: [ { t, v } ] },   // t is seconds from clip start
   text: { content, font, size, weight, color, align, outline, outlineColor,
-          shadow, box, boxColor, boxOpacity }   // text clips only; sizes in project px
+          shadow, box, boxColor, boxOpacity },  // text clips only; sizes in project px
+  gen: { kind: 'grid', seed, ... }      // generator clips only (§6.7)
 }
 
 Transition = { id, trackId: 'V1', leftClipId, rightClipId,
@@ -302,7 +304,8 @@ Top layer first. Horizontal (top to bottom) and vertical (left to right) use the
 
 Detach audio: a new audio clip (same media, times, speed, volume/pan keys) goes on the first audio track that is free for the whole clip range, or on a new audio track if none is free (the same rule as audio import). The video clip stays and is silent. If 4 audio tracks are full, show a notice.
 | Transition | Type, duration, delete. For a selected V1 clip: Add at start, Add at end (or select the transition that is there) | selected transition, V1 clips |
-| Generators | Empty for now ("No generators yet."). Generators make video and are added to the timeline as clips that can be any length. A generator is dragged from the panel onto a track (for example V2 over a selected clip), so the panel stays visible while a clip is selected (user decision, v1.2) | always |
+| Grid | Settings of a selected Grid generator clip (§6.7): Characters (Fixed dots, Numeric, Alphanumeric, ASCII, Symbols), Change every (only for the changing sets), character color, spacing, background color, background opacity. Each generator kind has its own panel, first in the list like Text | Grid generator clips |
+| Generators | A tile per generator (v1.3: Grid). Generators make video and are added to the timeline as clips that can be any length. Drag a tile onto V1 (inserted between clips) or V2 (at the drop point, the nearest free place); a tap adds it at the playhead on V2. The panel stays visible while a clip is selected (user decision, v1.2) | always |
 | Project | Resolution, frame rate, background color, project name | nothing selected |
 | File | Save project, open project, export, new project (one button per row, text on one line) | nothing selected |
 | App | Theme; Thumbnails (default on), Waveforms (default on), Haptics (default on), Autosave (default on), Reduce motion (default off); the version footer `neocut vX.Y.Z` at the end. Settings for the app on this device, not the project (kept in `localStorage`, key `neocut.prefs`) | nothing selected |
@@ -314,7 +317,7 @@ App settings (user decision, v1.2):
 - Autosave: off stops writing and removes the saved session, so an out-of-date session is never offered; a reload with it off asks nothing. On again saves the current project at once (§11.4).
 - Reduce motion: no timeline inertia and no panel animation, as when the device asks for reduced motion (`<html data-reduce-motion>`).
 
-Order (user decision, v1.1): Text, Transform, Compositing, Color, Audio, Speed, Effects, Transition, Generators, Project, File, App. There is no Clip panel: its actions are in the clip menu (§4.1), speed and reverse in the Speed panel.
+Order (user decision, v1.1; Grid v1.3): Text, Grid, Transform, Compositing, Color, Audio, Speed, Effects, Transition, Generators, Project, File, App. There is no Clip panel: its actions are in the clip menu (§4.1), speed and reverse in the Speed panel.
 
 Project and File panels (v0.9.0): resolution presets, shown as width×height only (user decision, v1.1): 3840×2160, 2560×1440, 1920×1080, 1280×720, 1080×1920, 720×1280, 1080×1080, 1080×1350; frame rates 24, 25, 30, 50, 60, 23.976, 29.97, 59.94. A frame rate change moves clip starts onto the new frame grid. New project asks first when the project has clips. Save project and Open project arrive with `ProjectIO` (§15).
 
@@ -466,6 +469,17 @@ Normal, multiply, screen, overlay, soft light, add, darken, lighten, difference.
   - Loaded: "Load font…" picks a .ttf, .otf, .woff or .woff2 file. It is registered with `FontFace` under a unique family name and kept as media (kind `font`), so it is saved with the project (`.neocut` and autosave) and listed in `project.fonts`.
   - Device: `system-ui`, `sans-serif`, `serif`, `monospace`.
 - If a font is not loaded yet, draw with the fallback, then again when it is ready.
+
+### 6.7 Generators (user decision, v1.3)
+
+- A generator clip (`type: 'generator'`) makes its picture in the app. It has no media and no source length: it can be trimmed to any length (like images). New: 5 s, selected. Panels: its own settings panel, Transform, Compositing, Color, Effects, and Transition on V1. No Audio or Speed.
+- Each clip draws into one canvas at project size, fit mode `fit`. The canvas is redrawn only when what it shows changes (settings, project size or time step), and the layer carries a version so the texture is uploaded again only then.
+- The picture depends only on the settings, a per-clip seed and the clip time `(t - start) + inPoint`, so preview and export match, and a split clip continues without a jump.
+- **Grid**: a grid of characters, counted from the frame center (a cell keeps its character when the spacing changes).
+  - Defaults: Fixed dots, black (`#000000`), spacing 40 project px (8–400), background `#000000` at 0 % opacity (fully see-through).
+  - Fixed dots: a filled circle per cell (radius 8 % of the spacing). Never changes.
+  - Numeric (0–9), Alphanumeric (A–Z, a–z, 0–9), ASCII (printable, `!` to `~`), Symbols (ASCII punctuation): each cell shows a random character of the set, changed every `interval` ms (default 100, 16–2000; "Change every"). Character size 80 % of the spacing, in Roboto Mono (built in). Drawn from a glyph atlas (each character once, then copied).
+  - The character in a cell is a hash of (cell, time step, seed): deterministic.
 
 ---
 
@@ -793,6 +807,7 @@ Each phase delivers `neocut-vX.Y.Z.html` and `neocut-vX.Y.Z.min.html`. Each phas
 | v1.0.0 | Polish + performance | Test 3 video layers, memory checks on phones, gesture tuning, empty states, notices | Smooth on a mid-range Android phone at 1080p |
 | v1.1.0 | UI clean-up (user decisions) | One + at the playhead, clip menu, Speed / Effects / Generators / App panels, themes, phone drawer clean-up | The drawer fits a phone; every theme is readable |
 | v1.2.0 | App settings (user decisions) | Thumbnails, waveforms, haptics, autosave and reduce motion settings; version in the App panel; Project / File / App only with nothing selected; panels start closed | Settings are kept on the device and take effect at once |
+| v1.3.0 | Generators (user decision) | Generator clips; Grid generator and its panel; drag from the Generators panel onto V1 / V2 | Drop, preview and export match; a changing grid plays in real time |
 
 ---
 
