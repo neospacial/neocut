@@ -81,6 +81,9 @@ Write each module as an object or closure in its own clearly marked section. Use
 | `Export` | Frame-accurate render to MP4 |
 | `Reverse` | Reversed copy of a media file (§9), made by a job and kept as derived media (added in v0.11.0) |
 | `ProjectIO` | `.neocut` save and load |
+| `H264` | The neomosh H.264 codec and WebAssembly kernels, in workers (planned, §17.4) |
+| `Mosh` | Mosh proxy, splice, decoder state, checkpoints (planned, §17.4) |
+| `Fx` | Effect frame source, GPU frame store, Time Map, Slit Scan, maps, effect presets (planned, §17.4) |
 | `Tests` | Self-tests (stripped in min build) |
 
 ### 1.2 State model
@@ -179,6 +182,7 @@ Rules:
 - One `<canvas>` (WebGL2) fills the 16:9 box at device pixel ratio.
 - The project frame is fit into the box with bars. Bar color is a neutral dark gray, not the project background.
 - Zoom controls: Fit button, zoom slider (10–400%), zoom % readout. They are in the drawer transport bar, not over the preview (user decision):
+- Full view (user decision, v1.3): a button to the left of Fit makes the preview fill the whole browser tab, hiding the timeline and drawer. It is not the browser or device fullscreen. Esc, or a small 50%-opacity X in the top-left corner, returns to the normal layout. The zoom slider is narrowed to fit the button.
   - Horizontal mode: to the left of the play buttons, in the same row.
   - Vertical mode: in their own row above the play buttons.
 - When zoom > fit: two-finger drag pans. Mouse: drag with middle button or Space + drag.
@@ -287,7 +291,7 @@ Top layer first. Horizontal (top to bottom) and vertical (left to right) use the
    - Every panel starts closed (user decision, v1.2): when a different clip or transition is selected (also a newly added one, such as a text clip or a transition), and on a new or opened project. Nothing opens a panel by itself.
 3. With nothing selected, only Generators, Project, File and App are visible. Project, File and App show only when nothing is selected (user decision, v1.2); Generators always shows.
 4. Show only the panels that apply to the selection type (for example, no Color panel for an audio clip).
-5. **Clip menu** (user decision, v1.1): Split, Duplicate, Delete, Detach audio. It opens with a right click on a clip (mouse; the clip is selected), or a tap on the clip that is already selected (touch). Tap outside, Escape, or a change of selection closes it. An item that does not apply is disabled with a reason: Split when the playhead is not inside the clip; Detach audio for a clip that is not a video, has no audio, or is already detached.
+5. **Clip menu** (user decision, v1.1; order changed in v1.5.0): Split, Duplicate, Detach audio, Delete. It opens with a right click on a clip (mouse; the clip is selected), or a tap on the clip that is already selected (touch). Tap outside, Escape, or a change of selection closes it. An item that does not apply is disabled with a reason: Split when the playhead is not inside the clip; Detach audio for a clip that is not a video, has no audio, or is already detached.
    - Delete: on V1 the later clips move left (V1 has no gaps); on other tracks the gap stays. There is no separate ripple delete. The Delete and Backspace keys do the same.
 
 ### 4.2 Panels
@@ -300,7 +304,7 @@ Top layer first. Horizontal (top to bottom) and vertical (left to right) use the
 | Color | Exposure, brightness, contrast, saturation, temperature, tint, hue, reset | video, image |
 | Audio | Volume, pan, fade in, fade out, mute | video (unless detached), audio |
 | Speed | Speed (0.25×–4×), Keep pitch (when speed ≠ 1), Reverse | video, audio |
-| Effects | Empty for now ("No effects yet."). Effects that can be applied to a clip come later | all clips |
+| Effects | Empty for now ("No effects yet."). Time Map, Slit Scan and Datamosh are planned (§17) | all clips |
 
 Detach audio: a new audio clip (same media, times, speed, volume/pan keys) goes on the first audio track that is free for the whole clip range, or on a new audio track if none is free (the same rule as audio import). The video clip stays and is silent. If 4 audio tracks are full, show a notice.
 | Transition | Type, duration, delete. For a selected V1 clip: Add at start, Add at end (or select the transition that is there) | selected transition, V1 clips |
@@ -333,6 +337,8 @@ Label                         value   [◀][◆/+][▶]
 - Label and value are above the slider. The slider uses the full panel width.
 - Tap the value to type an exact number.
 - Double-tap the label to reset that parameter to its default.
+- Double-tap the slider itself also resets it to its default (user decision, v1.3). The reset is one undo step; any value the first tap set is undone with it.
+- In the vertical layout, slider rows are spaced tighter (label sits 2 px above a 30 px slider) (user decision, v1.3).
 - Keyframe buttons: ◀ goes to the previous keyframe, ▶ goes to the next keyframe. These two show only if the parameter has keyframes.
 - The center button shows `+` when the playhead is not on a keyframe of this parameter. It shows `◆` (filled, accent color) when it is.
   - Tap `+`: add a keyframe at the playhead with the current value.
@@ -809,6 +815,10 @@ Each phase delivers `neocut-vX.Y.Z.html` and `neocut-vX.Y.Z.min.html`. Each phas
 | v1.1.0 | UI clean-up (user decisions) | One + at the playhead, clip menu, Speed / Effects / Generators / App panels, themes, phone drawer clean-up | The drawer fits a phone; every theme is readable |
 | v1.2.0 | App settings (user decisions) | Thumbnails, waveforms, haptics, autosave and reduce motion settings; version in the App panel; Project / File / App only with nothing selected; panels start closed | Settings are kept on the device and take effect at once |
 | v1.3.0 | Generators (user decision) | Generator clips; Grid generator and its panel; drag from the Generators panel onto V1 / V2 | Drop, preview and export match; a changing grid plays in real time |
+| v1.4.0 | Effects core + Time Map (§17, built: §17.15) | `Fx`: effect frame source (decode path), GPU frame store, Effects panel, Time Map with all maps, map adjust and animation, Fill from previous clip, composite, Time Map presets | A Time Map plays in real time at preview quality; preview and export frames match |
+| v1.5.0 | Slit Scan (§17, built: §17.16) | Analysis pass, Slit Scan with rate types and trail shape, Fill from previous clip, line controls, Slit Scan presets | The trail plays in real time after the pass; preview and export match |
+| v1.6.0 | Codec + Datamosh (built, §17.17) | `H264` (encoder, decoder, WebAssembly kernels), `Mosh` proxy job and cache, standalone Datamosh, chains, checkpoints | Two Datamosh clips in a row mosh across both cuts; a seek gives the same picture as playback; export matches |
+| v1.7.0 | Mosh in Time Map and Slit Scan (planned, §17) | Splice, Moshed Time Map, Mosh trail, Refresh, Mosh presets | Both moshes play and export; they share the proxy with Datamosh |
 
 ---
 
@@ -824,7 +834,17 @@ Measured in headless Chromium with a software GPU (SwiftShader); a check on a mi
 
 ## 16. Open questions
 
-None. All questions from v1.0.0 are closed:
+None. The effects questions of v1.3 (§17) are closed:
+
+| Question | Answer |
+|---|---|
+| Where does an effect work? | On the clip's own picture, before Transform (§17.3) |
+| Mosh size | Keep a Mosh size setting, default 480 (§17.5) |
+| Effects per clip | One effect module of any kind, also for effects added later (§17.1) |
+| Slit Scan line | Sliders; a Show line overlay switch, off by default (§17.7) |
+| Datamosh and transitions | Datamosh removes the transition at the clip's start; a transition at its end is allowed unless the next clip has Datamosh (§17.3) |
+
+All questions from v1.0.0 are closed:
 
 | Question | Answer |
 |---|---|
@@ -835,3 +855,186 @@ None. All questions from v1.0.0 are closed:
 | Proxies | No |
 | Max 4 audio tracks | Yes, for now |
 | Transition list | Yes, as listed in §6.5 |
+
+---
+
+## 17. Effects: Time Map, Slit Scan, Datamosh (planned, v1.4.0 – v1.7.0)
+
+Planned with the user (v1.3). Not built yet. Ported from neofx (Time Map, Slit Scan, their Mosh) and neomosh (the H.264 datamosh codec). The questions of §16 are answered (user decisions).
+
+### 17.1 The three effects (user decisions)
+
+| Effect | What it does | Mosh |
+|---|---|---|
+| **Time Map** | A greyscale map gives each pixel a delay in frames (black = now, white = Max delay). As neofx Mode 1 | A sub-effect (a Mosh switch inside Time Map): the neofx **Moshed Time Map** |
+| **Slit Scan** | A 1 px source line repeats in one direction; pixels get older with their distance from the line. As neofx Mode 2 | A sub-effect (a Mosh switch inside Slit Scan): the neofx **Mosh trail** |
+| **Datamosh** | Standalone. Works like neomosh across a cut: the clip's P-frames are applied to the last frame of the clip before it, with no I-frame | It is the mosh |
+
+- Each is an effect module in the Effects panel (§4.2), applied to the selected clip.
+- In neofx, Mosh is only a part of Time Map and Slit Scan. neocut keeps that, and adds Datamosh as a third, standalone effect with the neomosh behaviour.
+- The full scope of neofx is the target: every built-in map, image and video maps, map adjust and animation, the Slit Scan rate types, trail shape, composite, age decay and tint, and the presets.
+- **One effect per clip (user decision):** a clip has at most one effect module, of any kind, also when more effects are added later. Adding a different effect replaces the current one (one undo step).
+
+### 17.2 Data model
+
+```js
+Clip.effect = null | Effect   // at most one effect module per clip (§17.1)
+
+Effect = { id, kind: 'timemap' | 'slitscan' | 'datamosh', on: true,
+           params: { ... },            // the effect's settings (§17.6–§17.8); numbers can have keys
+           mosh: { on: false, ... } }  // Time Map and Slit Scan only: the Mosh sub-effect (§17.9)
+```
+
+- Effect settings are plain JSON in the project, like every other setting. Nothing is rendered when a setting changes: the preview computes the effect live and the export renders it (the user's goal). The only stored data that is made by a job is the mosh proxy (§17.4) and the Slit Scan history (§17.7), and both are caches that can be made again from the JSON.
+- Keyframes (proposed): the numbers that the shaders or the mosh decoder use each frame can have keys (for example Max delay, map phase, Slit rate, Twist, Refresh, Opacity). The settings that define the mosh proxy (§17.4) and the map or line source cannot: a change to them needs a new proxy or a new history.
+- Old projects load with `effect: null`.
+
+### 17.3 Where an effect runs in the pipeline
+
+- **Effect input: the clip's own picture, before Transform** (user decision). That is the frame of the clip as its speed and reverse settings give it (the reversed copy for a reversed clip), or the image, text or generator picture. The effect works in the clip's source shape, at the effect size (§17.5).
+- After the effect: Transform, crop, Color and Compositing apply as for any clip (§6). So a transform change never needs a new proxy or history, and an effected clip moves, scales and fades like any other.
+- **The clip before** (Fill from previous clip §17.6, the Datamosh reference §17.8): the clip on the same track that ends exactly where this clip starts (within one frame). On V1 this is the clip to the left unless this is the first clip; on V2 a gap means there is no clip before. Its picture is mapped into this clip's source shape through both clips' transforms at the cut, so what lines up on the screen lines up in the effect. Parts of this clip that the clip before does not cover are black.
+- Time is in project frames of the clip as it plays (after speed). Frame k of the effect = the clip's frame at `start + k / fps`.
+- Effects apply to video, image, text and generator clips. Audio is not changed.
+- **Datamosh and transitions (user decision):** Datamosh is an effect on the whole clip, not a transition; it can change every frame of the clip. Turning it on removes the V1 transition at the clip's start (in the same undo step), and no transition can be added there while it is on, because the mosh replaces that cut. A transition at the clip's end is allowed, unless the next clip has Datamosh (then that clip's rule removes it). The Transition panel hides **Add at start** for such a clip, and **Add at end** when the next clip has Datamosh.
+
+### 17.4 Shared modules (one engine, three effects)
+
+| Module (new) | Used by | Contents |
+|---|---|---|
+| `H264` | Datamosh, Mosh in Time Map and Slit Scan | The neomosh codec: encoder, decoder, tables, CAVLC, transform, motion vector prediction, intra, headers, colour; the WebAssembly kernels with the JavaScript fallback. Runs only in workers |
+| `Mosh` | Datamosh, Mosh in Time Map and Slit Scan | The **mosh proxy** (the encode job, the packet store, the parsed block records), the splice (`compose`, from neofx), the decoder state, checkpoints (§17.10) |
+| `Fx` | Time Map, Slit Scan, and the input of every effect | The effect frame source (decode in order, §17.5), the GPU frame store, the map generator, the Time Map and Slit Scan shaders, the composite, the Slit Scan analysis pass, the effect presets |
+
+- **The mosh proxy is shared.** It is the clip's frames encoded with the neomosh encoder at the mosh size (I-frame first, then P-frames), made by a job with a progress bar (like Reverse). Time Map Mosh, Slit Scan Mosh and Datamosh read the same proxy. Its key is: media (or reversed copy), speed, project fps, mosh size, and the encoder look (QP, search range, motion, skip bias, heal, denoise). Two effects with the same key use one proxy.
+- The proxy covers the clip's source range plus 5 s on each side. A trim inside that range needs no new encode, because a datamosh applies P-frames to any reference. A trim past it, a new speed, size or encoder look, makes a new proxy. The last proxies stay in a cache, so a return to a look needs no encode (as neofx).
+- Proxies are kept in autosave (IndexedDB) and in the `.neocut` file, like reversed copies (§7.2, §11.2). The encoder is deterministic, so a missing proxy can be made again with the same result.
+- Generator, text and image clips get a proxy too (their pictures are encoded): a still picture gives empty P-frames, so the mosh holds the reference.
+- Workers, as `Aac` and `Stretch`: built from the module source as Blob URLs. The WebAssembly kernels are stored gzip-compressed in the file and unpacked with the browser's `DecompressionStream` the first time an effect needs them (125 KB → 50 KB in the file).
+
+### 17.5 Preview and export
+
+- Clips with no effect keep the current `<video>` path (§5.2). Nothing changes for them.
+- A clip with an effect uses the decode path of the export (`Codec.DecoderStream`): frames in order, exact frame numbers. The frames go to the GPU frame store at the effect size.
+- **Effect size.** Preview: the short side is the smallest of the preview canvas, the project, and 540 px. Export: the project size. So the preview is real time at a lower quality, as the rest of the preview (§5.4).
+- **Mosh size** (user decision: keep the setting): the mosh picture has its own size, as in neofx and neomosh (360, 480, 720, 1080 on the short side; never above the project; default 480). The look of the mosh (the 16 px blocks) depends on it, so preview and export use the same mosh size, and the export scales the mosh picture up. The frame rate and the shape come from the project (user decision).
+- Time Map: GPU, real time once the store holds the frames of the delay (after a seek, the store is filled from up to Max delay frames back).
+- Slit Scan: real time once the analysis pass (§17.7) has run; before that, the trail uses the rows that are ready.
+- Mosh: about 4 ms a frame at 480p on the CPU (neofx, desktop), in a worker. The mosh shows the plain effect until the proxy frames it needs are encoded.
+- Export renders every effect at full quality with the same code, so the preview and the export show the same effect (the mosh exactly the same, §17.10).
+
+### 17.6 Time Map (from neofx §7)
+
+- Settings as neofx: Max delay, Delay steps, Frame blend; Map source (Built-in, Image, Video); the 20 built-in maps with their parameters; map adjust (offset and tile, blur, levels, gamma and contrast, curve, posterize, invert); map animation (phase, rotation, pulse, new seed every k frames); spatial offset.
+- Image and video maps are imported files in the media registry (§7), stored with the project.
+- **Fill from previous clip** (neofx Loop pixels, changed, user decision): **on by default**. A pixel that needs a frame from before the clip's start takes it from the clip before (§17.3), the same number of frames before its end. The clip before's own picture is used (its transform, not its effects). With no clip before, the clip's first frame is used (proposed, the same rule as Datamosh). Off: such pixels are transparent ("not online").
+- The frame store also holds the frames of the clip before that the fill needs (up to Max delay).
+
+### 17.7 Slit Scan (from neofx §8)
+
+- Settings as neofx: line x, y, angle, flip; slit width; Time on/off; rate type (Constant, Accelerate, Decelerate, Exponential, Curve), rate, rate at Max age, Max age; sampling; trail shape (twist, drift, spread, wave).
+- **The line** (user decision): sliders for x, y and angle in the Slit Scan panel, in the clip's picture (0–1). No on-preview handle (§16).
+- **Show line** (user decision): a switch in the Slit Scan panel, **off by default**. On: the preview draws the line (and an arrow for the scan direction) over the clip, through the clip's transform, so it shows where the split is. Preview only: it is never exported. It is a view setting of the effect, not an undo step.
+- The **analysis pass** makes the history (one row for each frame, up to 4096) from the clip's frames, plus the frames of the clip before for Fill from previous clip. It runs as a job in the background; the history is a cache (made again when the project is opened).
+- Fill from previous clip: as Time Map (§17.6), for the old part of the trail.
+
+### 17.8 Datamosh (standalone, neomosh behaviour, user decisions)
+
+- **The reference (the hidden I-frame):** the last frame of the clip before (§17.3), as it shows: with all its own effects. With no clip before (the first clip on the track, or a gap to its left), the clip's own first frame. The reference follows the edit: a move, trim or new clip before changes it.
+- **Frames:** frame 0 of the clip shows the reference (the I-frame of the proxy is not used); frames 1, 2, … apply the clip's P-frames 1, 2, … in order. So the clip's length does not change (neomosh drops that frame instead) (proposed).
+- With the clip's own first frame as the reference, the result is the clean clip at the mosh quality: the mosh shows only when the reference differs from the clip.
+- **Chains:** when the clip before also has Datamosh (or a Time Map or Slit Scan with Mosh), its last frame is itself a moshed picture, and the mosh flows on into this clip, as across several clips in neomosh. The state of a chain is made in order from the first clip of the chain (§17.10).
+- **Settings:** the neomosh settings that are not given by the project: Quality (QP 16–44, default 30), Search range (±8 … ±64, ±32), Motion (Full, Half, Quarter; Quarter), Skip bias (0–100, 50), Heal (Off, Low, High; Low), Denoise (Off, Low, High; Low), Mosh size (§17.5), and **Default look**. Size, frame rate and shape come from the project; Mosh preview, Mirror and Theme do not apply.
+- The output picture is at the mosh size and is scaled up to the effect size (blocky, as neomosh).
+
+### 17.9 Mosh in Time Map and Slit Scan (from neofx)
+
+- **Moshed Time Map:** each 16 × 16 block takes the P-frame of its own delayed time and applies it to the picture of the frame before (the neofx splice). Blocks whose time is before the clip's start use the plain Time Map with Fill from previous clip.
+- **Mosh trail:** each frame, the clip's P-frame is applied to the slit scan of the frame before, then the trail moves on and the new line goes in.
+- Settings: Mosh on/off, Refresh (0–0.5, 0.03), and the encoder look of §17.8 (it shares the proxy).
+- With Mosh on, Max delay can go up to the clip's length (the proxy has every frame), as in neofx.
+- Turning Mosh on starts the proxy job if the proxy is not there yet (user decision).
+
+### 17.10 Order, seek and checkpoints (mosh)
+
+- A moshed picture depends on every frame before it, so it is made in order: in playback and in export one frame after the other.
+- **Exact after a seek.** The state of a mosh (one picture at the mosh size: the single reference of the neomosh decoder) is kept as a checkpoint every 30 frames, up to a memory budget (64 MB on desktop, 32 MB on a phone: about 100 or 50 pictures at 480p 16:9). Past the budget, checkpoints are spread out evenly. A seek makes the picture from the nearest checkpoint before it (at 4 ms a frame, 300 frames ≈ 1.2 s on desktop). So the preview and the export give the same mosh (neofx used an approximate 30-frame preroll instead).
+- A chain (§17.8) checkpoints across its clips. A change to a clip invalidates the checkpoints of that clip and of the clips after it in the chain, not before.
+- The parsed block records of the splice are kept up to 128 MB on desktop and 48 MB on a phone (neofx: 128 MB).
+
+### 17.11 Panel and presets
+
+- **Effects panel:** **Add effect** (Time Map, Slit Scan, Datamosh; with an effect on the clip, the menu replaces it, §17.1); the effect's settings in groups that open and close (as neofx: Map, Time, Mix, Look, Mosh); a switch to turn it off without losing the settings; Remove. Settings that do not apply are hidden (as neofx).
+- Proxy and analysis jobs show their progress in the panel, with Cancel.
+- **Presets:** the 50 neofx presets (28 Time Map, 14 Slit Scan, 8 Mosh) as JSON. Datamosh has no presets (user decision): its look is set by hand, with Default look. A preset never changes the encoder look (it never starts a new encode), as neofx.
+- **Preset dropdown and Reset to defaults (user decision):** the Time Map and Slit Scan panels each have a **Preset** dropdown with all of that effect's presets (choosing one applies it to the settings, one undo step) and a **Reset to defaults** button. A preset keeps the clip's Fill setting and its map file.
+- **Curve editor (user decision):** every curve setting is drawn by hand, as neofx: drag a point, tap the line to add one, double-tap or long-press a point to remove it (the two ends stay at x 0 and 1), or pick a preset (Linear, Ease in, Ease out, S-curve, Step). A drag is one undo step. Used for the Map adjust curve and the Decay curve (v1.4.0) and the Slit Scan rate curve (v1.5.0). A curve is stored as a preset name or as its points.
+- Composite (Replace or Blend over the clip's own picture, the 19 neofx blend modes, opacity, age decay, linear blend, age tint and brightness) is inside the effect. The clip's Compositing panel (§4.2) is still the layer blend.
+
+### 17.12 Memory and performance budgets
+
+| Item | Desktop | Phone |
+|---|---|---|
+| GPU frame store (all effect clips together; YUV 4:2:0) | 1 GB, halved when the GPU refuses | 384 MB |
+| Mosh checkpoints | 64 MB | 32 MB |
+| Parsed P-frame records | 128 MB | 48 MB |
+| Proxy packets in memory (the rest stays in IndexedDB) | 96 MB | 48 MB |
+
+- Only the clips around the playhead hold store frames. A clip's store is freed when it is more than 2 s away from the playhead.
+- No effect code runs, and no worker or WebAssembly is loaded, until a clip has an effect.
+
+### 17.13 Size estimate (minified file)
+
+| Part | Added |
+|---|---|
+| `H264` codec (JavaScript, minified) | ≈ 50 KB |
+| WebAssembly kernels (gzip, base64) | ≈ 50 KB |
+| `Mosh` (splice, decoder state, proxy, checkpoints) | ≈ 15 KB |
+| `Fx` (frame store, maps, Time Map, Slit Scan, composite; GLSL ≈ 20 KB) | ≈ 55 KB |
+| Effects panel and presets | ≈ 25 KB |
+| **Total** | **≈ 195 KB** (440 KB → about 635 KB; about 110 KB more when a web host compresses it) |
+
+### 17.14 What must not break
+
+- Clips without effects: the same path, the same speed, the same memory as now. The self-tests and `tools/check.mjs` run unchanged and must pass at each phase.
+- Projects without effects save and load as before; the `.neocut` version goes up only if the file layout changes (proxies are a new kind of derived media).
+- Undo: adding, removing and changing an effect are normal undo steps. Proxy jobs and checkpoints are not undo steps.
+- Each phase adds pixel tests (self-tests) and a browser check: preview frame = export frame for the effect, and for the mosh, a seek gives the same picture as playback from the start.
+
+### 17.15 v1.4.0 implementation notes (Effects core + Time Map, built)
+
+- **Model as built:** `Clip.effect = null | { id, kind: 'timemap', on, params }` (the `mosh` field comes with v1.7.0). Keyframable effect numbers are stored as clip keys named `fx.<path>`: Max delay, Mix opacity, Age tint amount, Age brightness, Spatial offset, Offset angle. The other settings (map choice and its numbers, map adjust, map animation) are plain values: map animation already changes them over time.
+- **Effect size:** preview short side at most 540 px, export at most the project's short side, never above the source. Map numbers in px (blocks, rows, blur) are in source px, so the preview and the export show the same map.
+- **Frame store:** one ring per effect clip of Max delay + 3 + 6 frames (Y at full size, colour at half size, alpha for text, image and generator clips). The 6 extra frames let playback load ahead of the clock. A store is freed as soon as its clip loses its effect, and 2 s after its clip leaves the playhead.
+- **Preview playback:** loads one frame at a time, up to 6 frames ahead of the clock. When loading falls behind (a slow device), it jumps ahead by a lead that doubles each time it is still behind, and the preview shows the newest complete frame meanwhile, so the picture keeps moving instead of freezing. Measured here: no lag at 1× pixels; at 2× this test browser's software GPU (not the effect) is the limit.
+- **Map curves:** the curve editor (§17.11) for the Map adjust curve and the Decay curve, with the five presets.
+- **Small fixes from a review against neofx:** Delay steps runs 1–64 as one continuous range (user decision; 1 = smooth, no steps; a 0 in older settings means the same); Map adjust Offset x/y run from −1 to 1; Offset angle shows only when there is a Spatial offset (a value or keys); the Video luminance map has its note (bright = old).
+- **Presets:** the 28 neofx Time Map presets. A preset keeps the clip's Fill setting and its image or video map file.
+- **Checked:** preview frame = export frame (frame-numbered test video, uniform 10-frame delay), Fill from previous clip exact in export, an image map chosen in the panel, a video map, both layouts, and a leak run (no decoders or stores left after removing effects).
+- **Size:** the minified file went from 453 KB to 507 KB (+54 KB; 274 KB when a web host compresses it).
+
+### 17.16 v1.5.0 implementation notes (Slit Scan, built)
+
+- **Model as built:** `Clip.effect.kind = 'slitscan'`, params as neofx Mode 2: line x, y, angle, flip; slit width; Time; rate type, rate, rate at Max age, rate curve; Max age; sampling; trail shape (twist, drift, spread, wave, wave length, wave speed); Fill from previous clip; the Mix and Look of Time Map (no spatial offset). Keyframable: rate, rate at Max age, twist, drift, spread, wave, opacity, tint amount, age brightness. The line and Max age are not keyed (they set the history).
+- **Pixel numbers** (rate, slit width, wave, wave length, wave speed) are in source px, so the trail is the same in the preview and the export.
+- **History:** one row of line pixels for each frame (row = frame mod rows), in one texture per effect clip: the clip's frames plus Max age frames before it when there is a clip before (Fill), at most 4096 rows and a quarter of the memory budget (Max age is limited to the rows, with a note in the panel). Frames that only add a row go through a staging layer, so they do not push the current frame out of the store.
+- **The analysis pass** is the preview's fill when playback stops: the frame at the playhead first, then the rows of its trail, oldest first (the decoder goes forward). Rows that are not there yet show the clip, so the trail fills in. During playback each new frame adds its row. Once the clip's rows are in the history, seeks need no new pass. A change of the line (x, y, angle, flip, slit width) empties the history; the rows of the frames still in the store are written again at once.
+- **Export** loads the rows of the trail of the first frame, then one frame (and its row) per frame.
+- **Show line** (user decision): a button in the Line group; the preview draws the line and an arrow for the scan direction in the theme's accent colour. It is kept per clip for the session: not in the project, not an undo step, never exported.
+- **Before the start:** Fill from previous clip (its rows, through both transforms at the cut, as Time Map), the clip's first frame when there is no clip before, transparent when Fill is off.
+- **Panel:** groups Line, Time, Trail shape, Mix, Look; the Preset dropdown with the 14 neofx Slit Scan presets; Reset to defaults; the rate curve editor (Rate type Curve). The effect's kind buttons have a row of their own (they did not fit a narrow drawer next to On and Remove).
+- **Checked:** a horizontal line scanning down at 10 px a frame puts the frame of 10 frames before on the code row: preview = export frame for frame, no playback lag, Fill from previous clip exact, presets, Reset, the rate curve, Show line (drawn in the preview, the project unchanged), both layouts; pixel self-tests (age by distance, blend sampling, keyed rate, time off, Fill off, missing rows, a new line); a leak run.
+- **Size:** the minified file went from 500 KB to 515 KB (+16 KB; 275 KB when a web host compresses it).
+
+### 17.17 v1.6.0 implementation notes (Codec + Datamosh, built)
+
+- **Codec:** the neomosh H.264 codec (as neofx carries it) is in `src/h264/`, with `mosh-worker.js`. The build bundles them into one worker script (minified in the min build) in place of the `"@MOSH_WORKER@"` marker, and puts the WebAssembly kernels in gzip-compressed (base64) in place of `"@KERNELS_GZ@"`. `Mosh.kernels()` unpacks them with `DecompressionStream` and compiles them the first time an effect needs them; without them the codec runs in JavaScript (the same results, slower). Nothing is loaded until a clip has Datamosh.
+- **Model as built:** `Clip.effect.kind = 'datamosh'`, params `{ size: 480, qp: 30, searchRange: 32, precision: 'quarter', skipBias: 50, heal: 'low', denoise: 'low' }`. No setting is keyframable (they all define the proxy, §17.2).
+- **The proxy** (`Mosh` module): the clip's own frames, encoded in a background worker at the Mosh size (short side 360–1080, never above the picture's own), frame 0 an IDR, then P-frames. Its key: the clip's source (media, in-point, speed, direction; text and generator settings), its length, the frame rate, the Mosh size and the look. Proxies stay in memory, least recently used first out past 96 MB (the proxies of the project's Datamosh clips stay). The encode starts when a Datamosh clip is near the playhead (or at export, which waits for it). The panel shows its progress, with Cancel. Until the proxy is ready the clip shows as it is.
+- **The reference:** the last frame of the clip before on the track (always, not the Fill setting), drawn through both transforms at the cut (as Fill in Time Map) at the Mosh size; with no clip before, the clip's own frame 0. Frame 0 of the clip shows the reference, frames 1, 2, … apply P-frames 1, 2, … (the clip keeps its length). A chain: when the clip before is a Datamosh clip, the reference is its moshed last frame, so the mosh flows on (up to 8 clips deep).
+- **Decode:** one decoder worker per renderer (the preview's and each export's). It keeps a checkpoint of the decoder picture every 30 frames, at most 48 MB per clip (past it, every other checkpoint goes; frame 0 stays). A seek decodes from the nearest checkpoint before it, so a seek gives exactly the picture of playback from the start. The picture goes to the effect's output texture; Transform, Color and Compositing follow as for any effect.
+- **Transitions (user decision):** turning Datamosh on removes the transition at the clip's start (in the same undo step); no transition can be added there. The Transition panel hides Add at start for a Datamosh clip and Add at end when the next clip is one, with a note.
+- **Panel** (no presets, user decision): On, Remove, the kind buttons (they wrap in a narrow drawer), Reset to defaults, the proxy status and Cancel, and the Mosh group: Mosh size, Quantizer, Search range, Motion precision, Skip bias, Heal, Denoise, Default look.
+- **Not yet as planned (review notes):** (1) the proxy covers the clip's frames only, not its source range ±5 s (§17.4): a trim or a new in-point makes a new encode (fast: 45 frames at 640×360 in 0.3 s in the test browser). (2) Proxies are not kept in autosave or the `.neocut` file; they are made again on open (the encoder is deterministic). (3) The reference of a clip after a Time Map or Slit Scan clip is that clip's plain last frame, without its effect. (4) The clip's own transparency (a PNG's transparent areas, the outside of a text clip) is lost: the mosh is opaque. The clip's opacity, blend mode, transform, crop and colour do apply on top of the mosh (checked: a moshed clip on V2 at 50 % opacity is a translucent mosh over V1). (5) The checkpoint budget is the same on phones.
+- **Checked:** preview = export frame for frame at 1280×800 and 390×844 (frame 0 = the clip before's last frame), seeks back and forth give the same pixels as decoding in order, no playback lag, a chain of two Datamosh clips (the second starts on the first one's moshed last frame), the transition rules, a leak run (one decoder worker while Datamosh is on and none after; encode and export workers closed; memory back to the start once the effect is removed).
+- **Size:** the minified file went from 515 KB to 635 KB (+120 KB: the codec about 70 KB, the kernels about 50 KB; 341 KB when a web host compresses it).

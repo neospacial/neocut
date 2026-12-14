@@ -1258,7 +1258,7 @@ if (+version.split('.')[0] > 1 || (+version.split('.')[0] === 1 && +version.spli
     const tb2 = await tile.boundingBox();
     if (input === 'mouse') await p.mouse.click(tb2.x + tb2.width / 2, tb2.y + tb2.height / 2);
     else { await tp('touchStart', tb2.x + tb2.width / 2, tb2.y + tb2.height / 2); await tp('touchEnd'); }
-    await p.waitForTimeout(150);
+    await p.waitForFunction(() => Store.project.clips.some(c => c.type === 'generator'), null, { timeout: 3000 }).catch(() => {});
     g = await gens();
     if (g.length !== 1 || g[0].track !== 'V2' || g[0].start !== 0.5) fail(`${tag}: tap ${JSON.stringify(g)}`);
     // Grid panel: red dots 100 px apart; the preview shows a dot at the center on the white background.
@@ -1313,6 +1313,363 @@ if (+version.split('.')[0] > 1 || (+version.split('.')[0] === 1 && +version.spli
       });
       if (!(ex.dot[0] > 200 && ex.dot[1] < 80 && ex.bg[1] > 200 && ex.same < 2 && ex.changed > 4)) fail(`grid export ${JSON.stringify(ex)}`);
       else console.log(`grid export: ${ex.frames} frames, dot ${ex.dot}, step change ${ex.changed.toFixed(1)} (same step ${ex.same.toFixed(2)})`);
+    }
+    if (errors.length) fail(`${tag}: errors ${errors.join(' | ')}`);
+    await ctx.close();
+  }
+}
+
+// Double-tap on a slider resets it, in one undo step (v1.3); full view (mouse and touch).
+if (+version.split('.')[0] > 1 || (+version.split('.')[0] === 1 && +version.split('.')[1] >= 3)) {
+  for (const [w, h, input] of [[1280, 720, 'mouse'], [390, 844, 'touch']]) {
+    const tag = `slider reset ${w}x${h} ${input}`;
+    const ctx = await browser.newContext({ viewport: { width: w, height: h }, hasTouch: input === 'touch' });
+    const p = await ctx.newPage();
+    const errors = []; p.on('pageerror', e => errors.push(e.message));
+    await p.goto(full); await p.waitForTimeout(300);
+    const cdp = await ctx.newCDPSession(p);
+    const tp = (type, x, y) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: type === 'touchEnd' ? [] : [{ x, y }] });
+    await p.evaluate(() => { Store.reset(); const c = Store.makeClip({ type: 'text', trackId: 'V2', start: 0, outPoint: 5 }); Store.project.clips.push(c); Store.commit('t'); Store.select(c.id); });
+    await p.click('#dp-head-compositing');
+    await p.waitForTimeout(300);
+    const row = '[data-panel="compositing"] .sl[data-param="opacity"]';
+    await p.click(`${row} .sl-val`); await p.fill('.sl-edit', '50'); await p.keyboard.press('Enter');
+    const op = () => p.evaluate(() => Store.selectedClip().params.opacity);
+    if (await op() !== 50) fail(`${tag}: typed 50 -> ${await op()}`);
+    const rb = await p.locator(`${row} .sl-range`).boundingBox();
+    const x = rb.x + rb.width * 0.25, y = rb.y + rb.height / 2;
+    for (let i = 0; i < 2; i++) {
+      if (input === 'mouse') { await p.mouse.move(x, y); await p.mouse.down(); await p.mouse.up(); }
+      else { await tp('touchStart', x, y); await tp('touchEnd'); }
+      await p.waitForTimeout(90);
+    }
+    await p.waitForTimeout(200);
+    const after = await op();
+    await p.evaluate(() => Store.undo());
+    const undone = await op();
+    if (after !== 100 || undone !== 50) fail(`${tag}: after ${after}, one undo ${undone}`);
+    // A single tap still sets the value.
+    if (input === 'mouse') await p.mouse.click(x, y); else { await tp('touchStart', x, y); await tp('touchEnd'); }
+    await p.waitForTimeout(500);
+    const single = await op();
+    if (!(single > 15 && single < 35)) fail(`${tag}: single tap ${single}`);
+    // Full view: the button left of Fit; the X returns.
+    const fb = await p.locator('#pv-full').boundingBox(), fit = await p.locator('#pv-fit').boundingBox();
+    if (!(fb.x + fb.width <= fit.x + 1 && Math.abs(fb.y - fit.y) < 4)) fail(`${tag}: full button not left of Fit`);
+    if (input === 'mouse') await p.click('#pv-full'); else { await tp('touchStart', fb.x + fb.width / 2, fb.y + fb.height / 2); await tp('touchEnd'); }
+    await p.waitForTimeout(200);
+    const pr = await p.locator('#preview').boundingBox(), cv = await p.locator('#preview-canvas').boundingBox();
+    if (pr.width !== w || pr.height !== h || Math.max(cv.width / w, cv.height / h) < 0.99) fail(`${tag}: full view ${JSON.stringify(pr)} canvas ${JSON.stringify(cv)}`);
+    if (shots) await p.screenshot({ path: `${shots}/v${version}-fullview-${w}x${h}.png` });
+    const xb = await p.locator('#pv-exit').boundingBox();
+    if (input === 'mouse') await p.click('#pv-exit'); else { await tp('touchStart', xb.x + xb.width / 2, xb.y + xb.height / 2); await tp('touchEnd'); }
+    await p.waitForTimeout(200);
+    if (await p.evaluate(() => Preview.full)) fail(`${tag}: X does not return`);
+    console.log(`${tag}: double tap 50 -> ${after} (undo ${undone}), single tap ${single}, full view ok`);
+    if (errors.length) fail(`${tag}: errors ${errors.join(' | ')}`);
+    await ctx.close();
+  }
+}
+
+// Effects (v1.4): Time Map added from the Effects panel; preview frames match the export frame for frame;
+// playback keeps up; Fill from previous clip; an image map chosen in the panel; a video map; both layouts.
+if (+version.split('.')[0] > 1 || (+version.split('.')[0] === 1 && +version.split('.')[1] >= 4)) {
+  const media = readFileSync(resolve('tools/testmedia.js'), 'utf8');
+  for (const [w, h] of [[1280, 800], [390, 844]]) {
+    const tag = `effects ${w}x${h}`;
+    // 1× pixels: at 2× this browser's software GPU (not the effect) limits the preview's frame rate.
+    const ctx = await browser.newContext({ viewport: { width: w, height: h } });
+    const p = await ctx.newPage();
+    const errors = []; p.on('pageerror', e => errors.push(e.message)); p.on('console', m => { if (m.type() === 'error') errors.push(m.text()); });
+    await p.goto(full); await p.waitForTimeout(300);
+    await p.addScriptTag({ content: media });
+    await p.evaluate(async () => {
+      Object.assign(Store.project.settings, { width: 640, height: 360 }); Store.commit('x');
+      await Timeline.importFiles([await __gen({ secs: 3, audio: false })]);
+      Store.select(Store.project.clips[0].id);
+    });
+    await p.waitForTimeout(300);
+    const head = p.locator('#dp-head-effects'); await head.scrollIntoViewIfNeeded();
+    if (await p.getAttribute('[data-panel="effects"]', 'data-open') === null) await head.click();
+    await p.locator('[data-panel="effects"] [data-act="fx-add"] button').first().click();
+    await p.waitForTimeout(200);
+    const kind = await p.evaluate(() => { const c = Store.project.clips[0]; return c.effect && c.effect.kind + ':' + c.effect.on; });
+    if (kind !== 'timemap:true') fail(`${tag}: Add effect ${kind}`);
+    if (await p.locator('[data-panel="effects"] .fx-group').count() < 5) fail(`${tag}: Effects panel groups missing`);
+    if (shots) await p.screenshot({ path: `${shots}/v${version}-effects-${w}x${h}.png` });
+    // A uniform 10-frame delay: frame n shows source frame n - 10 (frame 0 before that: no clip before).
+    await p.evaluate(() => { const P = Store.project.clips[0].effect.params; P.maxDelay = 10; P.frameBlend = false;
+      P.map.type = 'corners'; P.map.params = { corners: { tl: 1, tr: 1, bl: 1, br: 1 } }; Store.commit('fx'); });
+    async function code() {
+      const box = await p.locator('#preview-canvas').boundingBox();
+      const png = await p.screenshot({ clip: box });
+      return p.evaluate(async b => {
+        const bin = atob(b), u = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i);
+        const bm = await createImageBitmap(new Blob([u], { type: 'image/png' }));
+        const c = new OffscreenCanvas(bm.width, bm.height), g = c.getContext('2d'); g.drawImage(bm, 0, 0);
+        // The 16:9 project frame sits centred in the canvas.
+        const fw = Math.min(bm.width, bm.height * 16 / 9), fh = fw * 9 / 16, x0 = (bm.width - fw) / 2, y0 = (bm.height - fh) / 2;
+        let code = 0; for (let k = 0; k < 7; k++) if (g.getImageData(x0 + (k + 0.5) * fw / 7, y0 + fh * 0.3, 1, 1).data[0] > 140) code |= 1 << k;
+        return code;
+      }, png.toString('base64'));
+    }
+    const pv = [];
+    for (const n of [5, 12, 40, 70, 30]) {
+      await p.evaluate(n => Engine.setTime(n / 30), n);
+      await p.waitForFunction(n => { const st = Gfx.fx.states.get(Store.project.clips[0].id); return st && st.shownK === n; }, n, { timeout: 10000 }).catch(() => {});
+      await p.waitForTimeout(100);
+      pv.push([n, await code()]);
+    }
+    const want = n => Math.max(0, n - 10);
+    if (!pv.every(([n, c]) => c === want(n))) fail(`${tag}: preview frames ${JSON.stringify(pv)}`);
+    await p.evaluate(() => Engine.setTime(0));
+    await p.click('[data-action="play"]');
+    const lag = await p.evaluate(async () => { const st = Gfx.fx.states.get(Store.project.clips[0].id), out = [];
+      for (let i = 0; i < 15; i++) { await new Promise(r => setTimeout(r, 100)); out.push(Math.round(Engine.time * 30) - st.shownK); } return out; });
+    await p.click('[data-action="play"]');
+    if (Math.max(...lag.slice(3)) > 3) fail(`${tag}: playback lags the clock: ${lag}`);
+    const ex = await p.evaluate(async () => (await __analyze((await Export.run({ cancelled: false, progress() {} }, { bitrate: 4e6 })).blob)).frames.map(f => f.code));
+    if (!(ex.length === 90 && ex.every((c, n) => c === want(n)))) fail(`${tag}: export frames ${ex}`);
+    if (!pv.every(([n, c]) => c === ex[n])) fail(`${tag}: preview and export differ ${JSON.stringify(pv)}`);
+    console.log(`${tag}: preview ${pv.map(x => x.join('->')).join(' ')} = export; lag ${Math.max(...lag.slice(3))} frames`);
+
+    if (w === 1280) {
+      // Fill from previous clip: the second clip's first 10 frames come from the clip before.
+      const fill = await p.evaluate(async () => {
+        const c = Store.project.clips[0], e = JSON.parse(JSON.stringify(c.effect)); c.effect = null; c.outPoint = 1;
+        const b = Store.makeClip({ type: 'video', mediaId: c.mediaId, trackId: 'V1', start: 1, inPoint: 1.5, outPoint: 2.5 });
+        b.effect = e; Store.project.clips.push(b); Store.commit('fill');
+        return (await __analyze((await Export.run({ cancelled: false, progress() {} }, { bitrate: 4e6 })).blob)).frames.map(f => f.code);
+      });
+      const fw = fill.map((_, n) => n < 30 ? n : n < 40 ? n - 10 : 45 + n - 40);
+      if (JSON.stringify(fill) !== JSON.stringify(fw)) fail(`effects fill from previous clip ${fill}`);
+      else console.log('effects: fill from previous clip exact');
+      // Image map chosen in the panel: left half delay 0, right half delay 10.
+      await p.evaluate(() => { Store.project.clips.splice(1, 1); const c = Store.project.clips[0]; c.outPoint = 3; c.effect = Fx.make('timemap', 'e2');
+        Object.assign(c.effect.params, { maxDelay: 10, frameBlend: false }); Store.commit('x'); Store.select(c.id); });
+      await p.waitForTimeout(200);
+      await p.evaluate(() => { const d = [...document.querySelectorAll('[data-panel="effects"] details.fx-group')].find(d => d.dataset.group === 'map'); if (d && !d.open) d.querySelector('summary').click(); });
+      await p.waitForTimeout(100);
+      await p.selectOption('[data-panel="effects"] select[aria-label="Map source"]', 'image');
+      await p.waitForTimeout(200);
+      const png = await p.evaluate(async () => { const c = new OffscreenCanvas(640, 360), g = c.getContext('2d'); g.fillStyle = '#000'; g.fillRect(0, 0, 320, 360); g.fillStyle = '#fff'; g.fillRect(320, 0, 320, 360);
+        const b = new Uint8Array(await (await c.convertToBlob()).arrayBuffer()); let s = ''; for (const x of b) s += String.fromCharCode(x); return btoa(s); });
+      const chooser = p.waitForEvent('filechooser');
+      await p.click('[data-panel="effects"] button:has-text("Choose image")');
+      await (await chooser).setFiles({ name: 'map.png', mimeType: 'image/png', buffer: Buffer.from(png, 'base64') });
+      await p.waitForFunction(() => { const M = Store.project.clips[0].effect.params.map; return M.source === 'image' && M.mediaId; }, null, { timeout: 10000 });
+      const im = await p.evaluate(async () => (await __analyze((await Export.run({ cancelled: false, progress() {} }, { bitrate: 4e6 })).blob)).frames.map(f => f.code));
+      // Bits 0-2 (left) show frame n, bits 4-6 (right) frame n - 10; bit 3 straddles the edge.
+      const bad = im.filter((c, n) => (c & 7) !== (n & 7) || (c >> 4) !== (Math.max(0, n - 10) >> 4));
+      if (im.length !== 90 || bad.length) fail(`effects image map ${im}`);
+      else console.log('effects: image map from the panel (left now, right 10 frames late)');
+      // A video map (the clip's own video, luminance): renders in preview and export without errors.
+      const vm = await p.evaluate(async () => {
+        const c = Store.project.clips[0], M = c.effect.params.map; M.source = 'video'; M.mediaId = c.mediaId; Store.commit('vm');
+        Engine.setTime(1); await new Promise(r => setTimeout(r, 1500));
+        const st = Gfx.fx.states.get(c.id);
+        const r = await __analyze((await Export.run({ cancelled: false, progress() {} }, { bitrate: 4e6 })).blob);
+        return { n: r.frames.length, mapFrames: st && st.mapFrames ? st.mapFrames.size : 0 };
+      });
+      if (vm.n !== 90 || !vm.mapFrames) fail(`effects video map ${JSON.stringify(vm)}`);
+      else console.log(`effects: video map ok (${vm.mapFrames} map frames cached in the preview)`);
+    }
+    if (errors.length) fail(`${tag}: errors ${errors.join(' | ')}`);
+    await ctx.close();
+  }
+}
+
+// Slit Scan (v1.5): added from the Effects panel; a horizontal line near the top scanning down at 10 px a
+// frame puts the frame of 10 frames before on the code row; preview = export; playback keeps up; Fill from
+// previous clip; presets, Reset, the rate curve and Show line (preview only); both layouts.
+if (+version.split('.')[0] > 1 || (+version.split('.')[0] === 1 && +version.split('.')[1] >= 5)) {
+  const media = readFileSync(resolve('tools/testmedia.js'), 'utf8');
+  for (const [w, h] of [[1280, 800], [390, 844]]) {
+    const tag = `slit scan ${w}x${h}`;
+    const ctx = await browser.newContext({ viewport: { width: w, height: h } });
+    const p = await ctx.newPage();
+    const errors = []; p.on('pageerror', e => errors.push(e.message)); p.on('console', m => { if (m.type() === 'error') errors.push(m.text()); });
+    await p.goto(full); await p.waitForTimeout(300);
+    await p.addScriptTag({ content: media });
+    await p.evaluate(async () => {
+      Object.assign(Store.project.settings, { width: 640, height: 360 }); Store.commit('x');
+      await Timeline.importFiles([await __gen({ secs: 3, audio: false })]);
+      Store.select(Store.project.clips[0].id);
+    });
+    await p.waitForTimeout(300);
+    const head = p.locator('#dp-head-effects'); await head.scrollIntoViewIfNeeded();
+    if (await p.getAttribute('[data-panel="effects"]', 'data-open') === null) await head.click();
+    await p.locator('[data-panel="effects"] [data-act="fx-add"] button:has-text("Slit Scan")').click();
+    await p.waitForTimeout(200);
+    const kind = await p.evaluate(() => { const c = Store.project.clips[0]; return c.effect && c.effect.kind + ':' + c.effect.on; });
+    if (kind !== 'slitscan:true') fail(`${tag}: Add effect ${kind}`);
+    const groups = await p.evaluate(() => [...document.querySelectorAll('[data-panel="effects"] .fx-group')].map(d => d.dataset.group).join());
+    if (groups !== 'line,time,warp,mix,look') fail(`${tag}: groups ${groups}`);
+    if (shots) await p.screenshot({ path: `${shots}/v${version}-slit-${w}x${h}.png` });
+    // Line y 8/360 (row 8.5), angle 0 flipped: scans down. The code row (108.5) is 100 px on: age 10 at 10 px/f.
+    await p.evaluate(() => { const P = Store.project.clips[0].effect.params; Object.assign(P, { y: 8 / 360, angle: 0, flip: true, rate: 10 }); Store.commit('fx'); });
+    async function code(row = 0.3) {
+      const box = await p.locator('#preview-canvas').boundingBox();
+      const png = await p.screenshot({ clip: box });
+      return p.evaluate(async ([b, row]) => {
+        const bin = atob(b), u = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i);
+        const bm = await createImageBitmap(new Blob([u], { type: 'image/png' }));
+        const c = new OffscreenCanvas(bm.width, bm.height), g = c.getContext('2d'); g.drawImage(bm, 0, 0);
+        const fw = Math.min(bm.width, bm.height * 16 / 9), fh = fw * 9 / 16, x0 = (bm.width - fw) / 2, y0 = (bm.height - fh) / 2;
+        if (row !== 0.3) return [...g.getImageData(x0 + fw * 0.5, y0 + fh * row, 1, 1).data].slice(0, 3);
+        let code = 0; for (let k = 0; k < 7; k++) if (g.getImageData(x0 + (k + 0.5) * fw / 7, y0 + fh * 0.3, 1, 1).data[0] > 140) code |= 1 << k;
+        return code;
+      }, [png.toString('base64'), row]);
+    }
+    const done = n => p.waitForFunction(n => { const st = Gfx.fx.states.get(Store.project.clips[0].id); return st && st.shownK === n && !st.filling; }, n, { timeout: 15000 }).catch(() => {});
+    const pv = [];
+    for (const n of [5, 12, 40, 70, 30]) {
+      await p.evaluate(n => Engine.setTime(n / 30), n);
+      await done(n);
+      await p.waitForTimeout(150);
+      pv.push([n, await code()]);
+    }
+    const want = n => Math.max(0, n - 10);
+    if (!pv.every(([n, c]) => c === want(n))) fail(`${tag}: preview frames ${JSON.stringify(pv)}`);
+    await p.evaluate(() => Engine.setTime(0));
+    await done(0);
+    await p.click('[data-action="play"]');
+    const lag = await p.evaluate(async () => { const st = Gfx.fx.states.get(Store.project.clips[0].id), out = [];
+      for (let i = 0; i < 15; i++) { await new Promise(r => setTimeout(r, 100)); out.push(Math.round(Engine.time * 30) - st.shownK); } return out; });
+    await p.click('[data-action="play"]');
+    if (Math.max(...lag.slice(3)) > 3) fail(`${tag}: playback lags the clock: ${lag}`);
+    const ex = await p.evaluate(async () => (await __analyze((await Export.run({ cancelled: false, progress() {} }, { bitrate: 4e6 })).blob)).frames.map(f => f.code));
+    if (!(ex.length === 90 && ex.every((c, n) => c === want(n)))) fail(`${tag}: export frames ${ex}`);
+    if (!pv.every(([n, c]) => c === ex[n])) fail(`${tag}: preview and export differ ${JSON.stringify(pv)}`);
+    console.log(`${tag}: preview ${pv.map(x => x.join('->')).join(' ')} = export; lag ${Math.max(...lag.slice(3))} frames`);
+
+    // Show line: the preview draws it (accent), the project does not change, the export does not have it.
+    const before = await p.evaluate(() => JSON.stringify(Store.project));
+    await p.evaluate(() => { const d = [...document.querySelectorAll('[data-panel="effects"] details.fx-group')].find(d => d.dataset.group === 'line'); if (d && !d.open) d.querySelector('summary').click(); });
+    await p.locator('[data-panel="effects"] [data-act="fx-showline"] button').click();
+    await p.evaluate(() => Engine.setTime(1)); await done(30); await p.waitForTimeout(150);
+    const lc = await code(8.5 / 360);
+    if (!(lc[0] > 170 && lc[1] > 220 && lc[2] < 60)) fail(`${tag}: Show line pixel ${lc}`);
+    if (await p.evaluate(() => JSON.stringify(Store.project)) !== before) fail(`${tag}: Show line changed the project`);
+    if (await p.getAttribute('[data-panel="effects"] [data-act="fx-showline"] button', 'aria-pressed') !== 'true') fail(`${tag}: Show line not pressed`);
+    await p.locator('[data-panel="effects"] [data-act="fx-showline"] button').click();
+    console.log(`${tag}: Show line drawn in the preview only (${lc})`);
+
+    if (w === 1280) {
+      // Fill from previous clip: the second clip's trail before its start comes from the clip before.
+      const fill = await p.evaluate(async () => {
+        const c = Store.project.clips[0], e = JSON.parse(JSON.stringify(c.effect)); c.effect = null; c.outPoint = 1;
+        const b = Store.makeClip({ type: 'video', mediaId: c.mediaId, trackId: 'V1', start: 1, inPoint: 1.5, outPoint: 2.5 });
+        b.effect = e; Store.project.clips.push(b); Store.commit('fill');
+        return (await __analyze((await Export.run({ cancelled: false, progress() {} }, { bitrate: 4e6 })).blob)).frames.map(f => f.code);
+      });
+      const fw = fill.map((_, n) => n < 30 ? n : n < 40 ? n - 10 : 45 + n - 40);
+      if (JSON.stringify(fill) !== JSON.stringify(fw)) fail(`slit scan fill from previous clip ${fill}`);
+      else console.log('slit scan: fill from previous clip exact');
+      await p.evaluate(() => { Store.project.clips.splice(1, 1); const c = Store.project.clips[0]; c.outPoint = 3; c.effect = Fx.make('slitscan', 'e2'); Store.commit('x'); Store.select(c.id); });
+      await p.waitForTimeout(200);
+      // (A new selection closes the panels.)
+      if (await head.getAttribute('aria-expanded') !== 'true') await head.click();
+      // Presets, Reset to defaults, the rate curve editor.
+      await p.selectOption('[data-panel="effects"] select[aria-label="Preset"]', 'smear');
+      await p.waitForTimeout(100);
+      const sm = await p.evaluate(() => { const P = Store.project.clips[0].effect.params; return [P.time, P.x, P.y, P.rate].join(); });
+      if (sm !== 'false,0.5,0.5,1') fail(`slit scan preset smear ${sm}`);
+      await p.locator('[data-panel="effects"] button:has-text("Reset to defaults")').click();
+      await p.waitForTimeout(100);
+      if (!await p.evaluate(() => Store.project.clips[0].effect.params.time)) fail('slit scan reset to defaults');
+      await p.selectOption('[data-panel="effects"] select[aria-label="Rate type"]', 'curve');
+      await p.waitForTimeout(150);
+      const curves = await p.locator('[data-panel="effects"] .fx-curve-canvas').count();
+      if (curves !== 1) fail(`slit scan rate curve editor ${curves}`);
+      await p.locator('[data-panel="effects"] .fx-curve-presets button:has-text("S-curve")').click();
+      const cv = await p.evaluate(() => Store.project.clips[0].effect.params.curve);
+      if (cv !== 'sCurve') fail(`slit scan rate curve ${cv}`);
+      else console.log('slit scan: presets, reset, rate curve');
+    }
+    if (errors.length) fail(`${tag}: errors ${errors.join(' | ')}`);
+    await ctx.close();
+  }
+}
+
+// Datamosh (v1.6): added from the Effects panel on the second half of a clip; the proxy encodes in the
+// background; frame 0 is the clip before's last frame; preview = export (seeks too); a second Datamosh clip
+// right after it starts from the first one's moshed last frame; the transition rules; playback; both layouts.
+if (+version.split('.')[0] > 1 || (+version.split('.')[0] === 1 && +version.split('.')[1] >= 6)) {
+  const media = readFileSync(resolve('tools/testmedia.js'), 'utf8');
+  for (const [w, h] of [[1280, 800], [390, 844]]) {
+    const tag = `datamosh ${w}x${h}`;
+    const ctx = await browser.newContext({ viewport: { width: w, height: h } });
+    const p = await ctx.newPage();
+    const errors = []; p.on('pageerror', e => errors.push(e.message)); p.on('console', m => { if (m.type() === 'error') errors.push(m.text()); });
+    await p.goto(full); await p.waitForTimeout(300);
+    await p.addScriptTag({ content: media });
+    await p.evaluate(async () => {
+      Object.assign(Store.project.settings, { width: 640, height: 360 }); Store.commit('x');
+      await Timeline.importFiles([await __gen({ secs: 3, audio: false })]);
+      const a = Store.project.clips[0]; a.outPoint = 1.5;
+      const b = Store.makeClip({ type: 'video', mediaId: a.mediaId, trackId: 'V1', start: 1.5, inPoint: 1.5, outPoint: 3 });
+      Store.project.clips.push(b); Store.commit('b');
+      Timeline.ops.addTransition(Store.project, b.id, 'start'); Store.commit('tr');
+      Store.select(b.id);
+    });
+    await p.waitForTimeout(300);
+    const head = p.locator('#dp-head-effects'); await head.scrollIntoViewIfNeeded();
+    if (await head.getAttribute('aria-expanded') !== 'true') await head.click();
+    await p.locator('[data-panel="effects"] [data-act="fx-add"] button:has-text("Datamosh")').click();
+    await p.waitForTimeout(200);
+    const st0 = await p.evaluate(() => { const c = Store.project.clips[1]; return [c.effect && c.effect.kind, Store.project.transitions.length].join(); });
+    if (st0 !== 'datamosh,0') fail(`${tag}: add Datamosh ${st0} (kind, transitions left)`);
+    await p.evaluate(() => Engine.setTime(1.6));
+    await p.waitForFunction(() => /Mosh ready/.test(document.querySelector('[data-act="mosh-status"]').textContent), null, { timeout: 30000 }).catch(() => fail(`${tag}: proxy not ready`));
+    const groups = await p.evaluate(() => [...document.querySelectorAll('[data-panel="effects"] .fx-group')].map(d => d.dataset.group).join());
+    if (groups !== 'mosh') fail(`${tag}: groups ${groups}`);
+    if (shots) await p.screenshot({ path: `${shots}/v${version}-mosh-${w}x${h}.png` });
+    // The Transition panel: no Add at start for the Datamosh clip.
+    const tr = await p.evaluate(() => [...document.querySelectorAll('[data-panel="transition"] button')].map(b => b.textContent).join('|'));
+    if (/Add at start/.test(tr)) fail(`${tag}: transition panel ${tr}`);
+    async function code() {
+      const box = await p.locator('#preview-canvas').boundingBox();
+      const png = await p.screenshot({ clip: box });
+      return p.evaluate(async b => {
+        const bin = atob(b), u = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i);
+        const bm = await createImageBitmap(new Blob([u], { type: 'image/png' }));
+        const c = new OffscreenCanvas(bm.width, bm.height), g = c.getContext('2d'); g.drawImage(bm, 0, 0);
+        const fw = Math.min(bm.width, bm.height * 16 / 9), fh = fw * 9 / 16, x0 = (bm.width - fw) / 2, y0 = (bm.height - fh) / 2;
+        let code = 0; for (let k = 0; k < 7; k++) if (g.getImageData(x0 + (k + 0.5) * fw / 7, y0 + fh * 0.3, 1, 1).data[0] > 140) code |= 1 << k;
+        return code;
+      }, png.toString('base64'));
+    }
+    const done = n => p.waitForFunction(n => { const st = Gfx.fx.states.get(Store.project.clips[1].id); return st && st.shown && st.shown.startsWith((n - 45) + '|') && !st.filling; }, n, { timeout: 15000 }).catch(() => {});
+    const ex = await p.evaluate(async () => (await __analyze((await Export.run({ cancelled: false, progress() {} }, { bitrate: 4e6 })).blob)).frames.map(f => f.code));
+    if (!(ex.length === 90 && ex[45] === 44 && ex.slice(0, 45).every((c, n) => c === n))) fail(`${tag}: export frames ${ex}`);
+    const pv = [];
+    for (const n of [45, 60, 89, 50]) {
+      await p.evaluate(n => Engine.setTime(n / 30), n);
+      await done(n); await p.waitForTimeout(150);
+      pv.push([n, await code()]);
+    }
+    if (!pv.every(([n, c]) => c === ex[n])) fail(`${tag}: preview ${JSON.stringify(pv)} export ${ex.slice(45)}`);
+    await p.evaluate(() => Engine.setTime(1.5)); await done(45);
+    await p.click('[data-action="play"]');
+    const lag = await p.evaluate(async () => { const id = Store.project.clips[1].id, out = [];
+      for (let i = 0; i < 12; i++) { await new Promise(r => setTimeout(r, 100)); const st = Gfx.fx.states.get(id); out.push(Math.round(Engine.time * 30) - 45 - parseInt(st.shown)); } return out; });
+    await p.click('[data-action="play"]');
+    if (Math.max(...lag.slice(3)) > 3) fail(`${tag}: playback lags the clock: ${lag}`);
+    console.log(`${tag}: preview ${pv.map(x => x.join('->')).join(' ')} = export; frame 0 = the clip before's last; lag ${Math.max(...lag.slice(3))} frames`);
+    if (w === 1280) {
+      // A chain: a second Datamosh clip right after the first starts from its moshed last frame; the first
+      // clip's Add at end is hidden.
+      const chain = await p.evaluate(async () => {
+        const b = Store.project.clips[1]; b.outPoint = 2.25;
+        const c = Store.makeClip({ type: 'video', mediaId: b.mediaId, trackId: 'V1', start: 2.25, inPoint: 0.2, outPoint: 0.95 });
+        c.effect = Fx.make('datamosh', 'm2'); Store.project.clips.push(c); Store.commit('chain'); Store.select(b.id);
+        const f = (await __analyze((await Export.run({ cancelled: false, progress() {} }, { bitrate: 4e6 })).blob)).frames.map(f => f.code);
+        return { f, tr: [...document.querySelectorAll('[data-panel="transition"] button')].map(b => b.textContent).join('|') };
+      });
+      if (!(chain.f.length >= 89 && chain.f[67] === chain.f[68] && chain.f[45] === 44)) fail(`datamosh chain ${chain.f}`);
+      if (/Add at end/.test(chain.tr)) fail(`datamosh chain: transition panel ${chain.tr}`);
+      else console.log(`datamosh chain: the second clip starts on the first one's moshed last frame (${chain.f[67]})`);
     }
     if (errors.length) fail(`${tag}: errors ${errors.join(' | ')}`);
     await ctx.close();

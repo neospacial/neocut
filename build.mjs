@@ -5,6 +5,7 @@
 //         dist/neocut-vX.Y.Z.min.html  (Tests module removed, JS/CSS/HTML minified)
 //         index.html                   (exact copy of the latest min build)
 import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
+import { gzipSync } from 'node:zlib';
 import { transformSync } from 'esbuild';
 
 const SRC = 'src/neocut.html';
@@ -35,6 +36,34 @@ function fontCss() {
 function withFonts(html) {
   if (html.split(FONT_MARK).length !== 2) throw new Error('Font marker missing or repeated');
   return html.replace(FONT_MARK, () => fontCss());
+}
+
+// The mosh worker (§17.4): the neomosh H.264 codec (src/h264, as neofx carries it) and the worker of
+// src/h264/mosh-worker.js, bundled into one classic script (neofx tools/build.mjs bundle()): each file
+// runs in its own function scope; its exports become constants that the next files use for their imports.
+// The string goes in place of "@MOSH_WORKER@" (minified in the min build). The WebAssembly kernels
+// (src/h264/kernels.wasm, built from kernels.c in neomosh) go in gzip-compressed, as base64, in place of
+// "@KERNELS_GZ@"; the page unpacks them with DecompressionStream the first time an effect needs them.
+const H264_FILES = ['bitio', 'tables', 'transform', 'inter', 'mvpred', 'cavlc', 'intra', 'headers', 'color', 'wasm-none', 'wasm', 'decoder', 'encoder', 'mosh-worker'];
+const IMPORT_RE = /^import\s[\s\S]*?from\s+['"][^'"]+['"];?[ \t]*$/gm;
+const EXPORT_RE = /^export\s+((?:async\s+)?(?:function\*?|class|const|let|var)\s+([A-Za-z0-9_$]+))/gm;
+function moshWorker(minify) {
+  const parts = ["'use strict';"];
+  for (const f of H264_FILES) {
+    let code = readFileSync(`src/h264/${f}.js`, 'utf8').replace(IMPORT_RE, '');
+    const names = [];
+    code = code.replace(EXPORT_RE, (m, decl, name) => { names.push(name); return decl; });
+    if (/^export\s/m.test(code)) throw new Error(`src/h264/${f}.js: unsupported export form`);
+    parts.push(names.length ? `const { ${names.join(', ')} } = (() => {\n${code}\nreturn { ${names.join(', ')} };\n})();` : `(() => {\n${code}\n})();`);
+  }
+  const js = parts.join('\n');
+  return minify ? transformSync(js, { loader: 'js', minify: true, target: 'chrome110', legalComments: 'none' }).code : js;
+}
+function withMosh(html, minify) {
+  for (const m of ['"@MOSH_WORKER@"', '"@KERNELS_GZ@"']) if (html.split(m).length !== 2) throw new Error(m + ' marker missing or repeated');
+  const kernels = gzipSync(readFileSync('src/h264/kernels.wasm'), { level: 9 }).toString('base64');
+  return html.replace('"@MOSH_WORKER@"', () => JSON.stringify(moshWorker(minify)).replace(/<\/script/gi, '<\\/script'))
+    .replace('"@KERNELS_GZ@"', () => JSON.stringify(kernels));
 }
 
 const vm = /const\s+APP_VERSION\s*=\s*'(\d+\.\d+\.\d+)'/.exec(src);
@@ -82,9 +111,9 @@ function minifyHtml(html) {
 mkdirSync(OUT, { recursive: true });
 const full = `${OUT}/neocut-v${version}.html`;
 const min = `${OUT}/neocut-v${version}.min.html`;
-const fullText = withFonts(src);
+const fullText = withFonts(withMosh(src, false));
 writeFileSync(full, fullText);
-const minText = withFonts(minifyHtml(stripModule(src, 'Tests')));
+const minText = withFonts(withMosh(minifyHtml(stripModule(src, 'Tests')), true));
 if (/\bTests\s*=/.test(minText)) throw new Error('Tests module left in min build');
 writeFileSync(min, minText);
 writeFileSync('index.html', minText);       // root copy of the latest minified build (user decision)

@@ -131,6 +131,20 @@ svg { display: block; }
 #preview { background: var(--c-preview-bar); }
 #preview .stage { position: relative; width: 100%; height: 100%; }
 #preview canvas { position: absolute; display: block; }
+/* Full view (user decision): the preview fills the tab; the timeline and the drawer are hidden.
+   Not the browser's or the device's full screen. Esc or the X returns. */
+#app[data-full] #preview {
+  left: 0 !important; top: 0 !important; width: 100% !important; height: 100% !important; z-index: 20;
+  padding: var(--sa-t) var(--sa-r) var(--sa-b) var(--sa-l);
+}
+#app[data-full] #timeline, #app[data-full] #drawer { visibility: hidden; }
+.pv-exit {
+  position: absolute; z-index: 1; top: calc(var(--sa-t) + 8px); left: calc(var(--sa-l) + 8px);
+  width: 36px; height: 36px; border-radius: 50%; display: grid; place-items: center;
+  background: rgba(0, 0, 0, .6); color: #fff; opacity: .5;
+}
+.pv-exit:hover, .pv-exit:focus-visible { opacity: .9; }
+.pv-exit svg { width: 18px; height: 18px; }
 
 /* ===== Timeline ===== */
 #timeline .card { touch-action: none; }
@@ -216,6 +230,9 @@ svg { display: block; }
 
 /* Slider rows (§4.3) */
 .sl { padding: 6px 0 2px; }
+/* Vertical (user decision): sliders closer to their labels and to each other. */
+#app[data-mode="vertical"] .sl { padding: 2px 0 0; }
+#app[data-mode="vertical"] .sl-range { height: 30px; }
 .sl-top { display: flex; flex-wrap: wrap; align-items: center; column-gap: 6px; row-gap: 8px; min-height: 24px; }   /* row-gap: room for the key buttons' hit area when wrapped */
 /* Value and keyframe buttons stay together; in a narrow drawer they move under the label, right-aligned. */
 .sl-right { display: flex; align-items: center; gap: 6px; margin-left: auto; }
@@ -252,6 +269,9 @@ svg { display: block; }
 .dp-seg .dp-btn { flex: 1 1 0; min-width: 0; }
 .dp-wrap-seg { flex-wrap: wrap; }
 .dp-wrap-seg .dp-btn { flex: 1 1 calc(50% - 6px); }
+/* Effect kinds: each name keeps its width; the row wraps in a narrow drawer. */
+.fx-kinds { flex-wrap: wrap; }
+.fx-kinds .dp-btn { flex: 1 1 auto; min-width: fit-content; }
 .dp-label { padding-top: 4px; color: var(--c-text-dim); font-size: var(--fs-s); }
 .dp-btn[aria-pressed="true"] { background: var(--c-accent-dim); color: var(--c-accent); }
 .dp-textarea {
@@ -295,6 +315,18 @@ svg { display: block; }
 .dp-check { display: flex; gap: 8px; align-items: flex-start; font-size: var(--fs-s); margin: 8px 0; }
 .dp-check input { margin-top: 2px; }
 .dp-btn.primary { background: var(--c-accent); color: var(--c-on-accent); }
+/* Effects panel groups (§17.11) */
+.fx-group { border-top: 1px solid var(--c-line); padding: 2px 0; }
+.fx-curve { display: flex; flex-direction: column; gap: 6px; padding: 4px 0 8px; }
+.fx-curve-canvas { width: 100%; height: 120px; background: var(--c-panel-2); border-radius: var(--radius-btn); touch-action: none; cursor: crosshair; }
+.fx-curve-presets { flex-wrap: wrap; }
+.dp-seg.fx-curve-presets .dp-btn { flex: 1 1 64px; font-size: 12px; padding-left: 4px; padding-right: 4px; }
+.fx-group > summary { list-style: none; cursor: pointer; padding: 10px 0; font-weight: 600; color: var(--c-text); display: flex; align-items: center; gap: 6px; }
+.fx-group > summary::-webkit-details-marker { display: none; }
+.fx-group > summary::before { content: ''; width: 6px; height: 6px; border-right: 2px solid currentColor; border-bottom: 2px solid currentColor; transform: rotate(-45deg); transition: transform .15s; }
+.fx-group[open] > summary::before { transform: rotate(45deg); }
+html[data-reduce-motion] .fx-group > summary::before { transition: none; }
+.fx-buffer:empty { display: none; }
 
 /* Job dialog (export) */
 #job {
@@ -356,7 +388,9 @@ svg { display: block; }
 }
 .pv-ctl button { flex: none; height: var(--btn); padding: 0 8px; border-radius: var(--radius-btn); font-weight: 600; color: var(--c-text); }
 .pv-ctl button:hover { background: var(--c-panel-3); }
-.pv-ctl input[type="range"] { flex: 1 1 88px; width: 88px; min-width: 44px; height: var(--btn); margin: 0; accent-color: var(--c-accent); }
+.pv-ctl .pv-full { padding: 0 6px; }
+.pv-ctl .pv-full svg { width: 18px; height: 18px; }
+.pv-ctl input[type="range"] { flex: 1 1 64px; width: 64px; min-width: 36px; height: var(--btn); margin: 0; accent-color: var(--c-accent); }
 .pv-ctl span { flex: none; min-width: 4.5ch; text-align: right; }
 #app[data-mode="horizontal"] .pv-ctl { padding-right: 4px; border-right: 1px solid var(--c-line); }
 #app[data-mode="vertical"] .pv-ctl { flex: 1 1 100%; }
@@ -427,6 +461,7 @@ svg { display: block; }
     <div class="stage">
       <canvas id="preview-canvas"></canvas>
     </div>
+    <button type="button" class="pv-exit" id="pv-exit" aria-label="Exit full view" title="Exit full view (Esc)" hidden><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
   </section>
   <section id="timeline" class="panel" aria-label="Timeline">
     <div class="card">
@@ -438,8 +473,8 @@ svg { display: block; }
       <div class="tl-menu clip-menu" id="clip-menu" role="menu" aria-label="Clip" hidden>
         <button type="button" role="menuitem" data-cm="split"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v18"/><path d="M5 8l-3 4 3 4M19 8l3 4-3 4"/></svg>Split</button>
         <button type="button" role="menuitem" data-cm="duplicate"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 4H6a2 2 0 0 0-2 2v10"/></svg>Duplicate</button>
-        <button type="button" role="menuitem" data-cm="delete" class="danger"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg>Delete</button>
         <button type="button" role="menuitem" data-cm="detach"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 10v4M8 7v10M12 9v6M16 5v14M20 10v4"/></svg>Detach audio</button>
+        <button type="button" role="menuitem" data-cm="delete" class="danger"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg>Delete</button>
       </div>
       <div class="tl-menu" id="tl-menu" role="menu" hidden>
         <div class="tl-menu-hint" id="tl-menu-hint"></div>
@@ -455,6 +490,7 @@ svg { display: block; }
     <div class="card">
       <div class="transport" id="transport">
         <div class="pv-ctl" id="pv-ctl">
+          <button type="button" id="pv-full" class="pv-full" aria-label="Full view" title="Full view: the preview fills the tab (Esc to return)"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg></button>
           <button type="button" id="pv-fit" aria-label="Fit preview" title="Fit preview">Fit</button>
           <input type="range" id="pv-zoom" min="10" max="400" step="1" value="100" aria-label="Preview zoom">
           <span id="pv-zoom-val">100%</span>
@@ -470,7 +506,7 @@ svg { display: block; }
 
 <script>
 'use strict';
-const APP_VERSION = '1.3.0';
+const APP_VERSION = '1.6.0';
 const MAX_VIDEO_TRACKS = 2;   // §1.1
 const MAX_AUDIO_TRACKS = 4;   // §1.1: start with 2
 
@@ -698,7 +734,8 @@ const Store = (() => {
         fadeIn: 0, fadeOut: 0, mute: false,
         params: { ...DEFAULT_PARAMS },
         keys: {},
-        text: null
+        text: null,
+        effect: null          // one effect module (§17): { id, kind, on, params }
       };
       if (type === 'text') { c.text = { ...DEFAULT_TEXT }; c.fit = 'native'; }
       if (type === 'generator') c.gen = { kind: gen, ...DEFAULT_GEN[gen], seed: (Math.random() * 2 ** 31) | 0 };
@@ -815,11 +852,20 @@ const Store = (() => {
 const Keys = (() => {
   const snap = (t, fps) => Math.round(t * fps) / fps;
   const has = (clip, param) => !!(clip.keys && clip.keys[param] && clip.keys[param].length);
+  // The static value of a parameter: clip.params, or an effect number ('fx.' + path into effect.params, §17.2).
+  function base(clip, param) {
+    if (param.startsWith('fx.')) return clip.effect ? Fx.get(clip.effect.params, param.slice(3)) : 0;
+    return clip.params[param];
+  }
+  function setBase(clip, param, v) {
+    if (param.startsWith('fx.')) { if (clip.effect) Fx.set(clip.effect.params, param.slice(3), v); }
+    else clip.params[param] = v;
+  }
 
   // Value at timeline time t: hold before the first and after the last key, linear between.
   function value(clip, param, t) {
     const list = clip.keys && clip.keys[param];
-    if (!list || !list.length) return clip.params[param];
+    if (!list || !list.length) return base(clip, param);
     const local = t - clip.start;
     if (local <= list[0].t) return list[0].v;
     const last = list[list.length - 1];
@@ -833,7 +879,7 @@ const Keys = (() => {
   function params(clip, t) {
     if (!clip.keys || !Object.keys(clip.keys).length) return clip.params;
     const out = { ...clip.params };
-    for (const k of Object.keys(clip.keys)) if (has(clip, k)) out[k] = value(clip, k, t);
+    for (const k of Object.keys(clip.keys)) if (has(clip, k) && !k.startsWith('fx.')) out[k] = value(clip, k, t);
     return out;
   }
   // Local time of the playhead in a clip, on the grid, kept inside the clip (first to last frame).
@@ -861,7 +907,7 @@ const Keys = (() => {
   function remove(clip, param, i) {
     const list = clip.keys[param];
     const [k] = list.splice(i, 1);
-    if (!list.length) { delete clip.keys[param]; clip.params[param] = k.v; }
+    if (!list.length) { delete clip.keys[param]; setBase(clip, param, k.v); }
   }
   // Nearest key strictly before / after local time lt (null if none).
   function prev(clip, param, lt, fps) {
@@ -879,7 +925,7 @@ const Keys = (() => {
     for (const list of Object.values(clip.keys || {})) for (const k of list) set.add(k.t);
     return [...set].sort((a, b) => a - b);
   }
-  return { value, params, localAt, indexAt, set, remove, prev, next, times, has };
+  return { value, params, localAt, indexAt, set, remove, prev, next, times, has, base, setBase };
 })();
 /* ===== END MODULE: Keys ===== */
 
@@ -2989,11 +3035,12 @@ void main() { o = texture(u_t, gl_FragCoord.xy / u_size); }`;
     }
   }
   // The canvas of generator clip c at clip time tl (s), for a W×H project.
-  function genCanvas(c, tl, W, H) {
+  // key: the cache entry (default the clip id; effects use their own, so the preview layer keeps its canvas).
+  function genCanvas(c, tl, W, H, key = c.id) {
     const gen = c.gen;
     const ver = JSON.stringify(gen) + '|' + W + 'x' + H + '|' + gridStep(gen, tl) + '|' + fontsSeen;
-    let e = genCache.get(c.id);
-    if (e) { genCache.delete(c.id); genCache.set(c.id, e); }     // most recent last
+    let e = genCache.get(key);
+    if (e) { genCache.delete(key); genCache.set(key, e); }     // most recent last
     if (e && e.ver === ver) return e;
     if (gen.charset !== 'dots' && document.fonts && !document.fonts.check(gridFont(gen.font, 20))) {
       // When it is ready, draw again; the new version uploads the texture again.
@@ -3002,7 +3049,7 @@ void main() { o = texture(u_t, gl_FragCoord.xy / u_size); }`;
     if (!e || e.canvas.width !== W || e.canvas.height !== H) e = { canvas: new OffscreenCanvas(W, H), ver: '' };
     drawGrid(e.canvas.getContext('2d'), gen, W, H, gridStep(gen, tl));
     e.ver = ver;
-    genCache.set(c.id, e);
+    genCache.set(key, e);
     while (genCache.size > GEN_CACHE) genCache.delete(genCache.keys().next().value);
     return e;
   }
@@ -3014,7 +3061,7 @@ void main() { o = texture(u_t, gl_FragCoord.xy / u_size); }`;
       preserveDrawingBuffer: !!opts.preserveDrawingBuffer
     });
     if (!gl) return null;
-    let P = null, quad = null, targets = null, texSlots = new Map();
+    let P = null, quad = null, targets = null, texSlots = new Map(), fx = null;
     let barRGB = opts.bar ? hexToRgb(opts.bar) : null;
 
     function shader(type, src) {
@@ -3058,6 +3105,7 @@ void main() { o = texture(u_t, gl_FragCoord.xy / u_size); }`;
       gl.enableVertexAttribArray(0);
       gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
       targets = null; texSlots = new Map();
+      fx = Fx.renderer(gl, { preview: !!opts.preview });     // effects (§17): textures of this context
     }
     // Accumulators (2) and the temp layer target, at canvas size.
     function ensureTargets(W, H) {
@@ -3082,6 +3130,7 @@ void main() { o = texture(u_t, gl_FragCoord.xy / u_size); }`;
     }
     // Texture slot per layer key. A still source (image, text canvas) uploads only when it changes.
     function upload(key, L) {
+      if (L.fxTex) { gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, L.fxTex); return; }   // effect output (§17)
       if (!texSlots.has(key)) texSlots.set(key, { tex: texture(), src: null });
       const slot = texSlots.get(key);
       gl.activeTexture(gl.TEXTURE0);
@@ -3100,6 +3149,13 @@ void main() { o = texture(u_t, gl_FragCoord.xy / u_size); }`;
     function render(layers, frame, project) {
       if (gl.isContextLost()) return;
       const W = canvas.width, H = canvas.height, PW = project.width, PH = project.height;
+      // Effects first (§17): each effect layer gets its output texture. A layer whose effect has no frame
+      // yet (the first frames are loading): nothing is drawn, the canvas keeps the last picture.
+      for (const L of layers) for (const x of [L, L.trans && L.trans.b]) {
+        if (!x || !x.clip || !x.clip.effect || !x.clip.effect.on) continue;
+        x.fxTex = fx.layerTexture(x);
+        if (!x.fxTex) return false;
+      }
       if (!barRGB) barRGB = hexToRgb(getComputedStyle(document.documentElement).getPropertyValue('--c-preview-bar'));
       ensureTargets(W, H);
       gl.bindVertexArray(quad);
@@ -3128,7 +3184,7 @@ void main() { o = texture(u_t, gl_FragCoord.xy / u_size); }`;
         gl.uniformMatrix3fv(u.u_m, false, layerMatrix(L, PW, PH, frame, W, H));
         gl.uniform4fv(u.u_crop, cropRect(p));
         gl.uniform2f(u.u_flip, L.flipH ? 1 : 0, L.flipV ? 1 : 0);
-        gl.uniform1i(u.u_rot, (L.rot || 0) / 90 | 0);
+        gl.uniform1i(u.u_rot, L.fxTex ? 0 : (L.rot || 0) / 90 | 0);
         gl.uniform1f(u.u_ev, p.exposure);
         gl.uniform1f(u.u_bri, p.brightness / 200);
         gl.uniform1f(u.u_con, 1 + p.contrast / 100);
@@ -3203,12 +3259,13 @@ void main() { o = texture(u_t, gl_FragCoord.xy / u_size); }`;
       gl.uniform2f(P.copy.u.u_size, W, H);
       gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
       gl.disable(gl.SCISSOR_TEST);
+      return true;
     }
 
     canvas.addEventListener('webglcontextlost', e => e.preventDefault());
     canvas.addEventListener('webglcontextrestored', () => { setup(); if (opts.onRestore) opts.onRestore(); });
     setup();
-    return { gl, render };
+    return { gl, render, get fx() { return fx; } };
   }
 
   let preview = null;
@@ -3216,12 +3273,1870 @@ void main() { o = texture(u_t, gl_FragCoord.xy / u_size); }`;
     BLEND_MODES, TRANSITIONS, BUILTIN_FONTS, DEVICE_FONTS, fontList, fontString, textLayout, textCanvas,
     GENERATORS, CHARSETS, genCanvas, gridStep, cellHash, gridFont,
     create, hexToRgb, fitScale, layerAffine, applyAffine, layerMatrix, cropRect,
-    init(c) { preview = create(c, { onRestore: () => Engine.invalidate() }); return !!preview; },
-    drawFrame(layers, frame) { if (preview) preview.render(layers, frame, Store.project.settings); },
+    init(c) { preview = create(c, { preview: true, onRestore: () => Engine.invalidate() }); return !!preview; },
+    drawFrame(layers, frame) { return preview ? preview.render(layers, frame, Store.project.settings) : false; },
+    get fx() { return preview && preview.fx; },
     get gl() { return preview && preview.gl; }
   };
 })();
 /* ===== END MODULE: Gfx ===== */
+
+/* ===== MODULE: Mosh ===== */
+// Datamosh (§17.4, §17.10): the neomosh H.264 codec in a worker. A clip's frames are encoded once, in the
+// background, at the Mosh size (the proxy: frame 0 an IDR, then P-frames); the effect then decodes those
+// P-frames on top of another picture (the reference), so the motion of the clip moves the pixels of the
+// picture before it. The codec and its WebAssembly kernels are bundled in by the build.
+const Mosh = (() => {
+  const SRC = "@MOSH_WORKER@";
+  const KERNELS = "@KERNELS_GZ@";
+  const LOOK = { qp: 30, searchRange: 32, precision: 'quarter', skipBias: 50, heal: 'low', denoise: 'low' };
+  const SIZES = [360, 480, 720, 1080];
+  const RANGES = [8, 16, 32, 64];
+  const CACHE_BYTES = 96 << 20;        // packets of proxies kept in memory (least recently used go first)
+
+  let url = null, kernelsP = null;
+  // The compiled kernels (null: the codec runs in JavaScript, the same results, slower).
+  function kernels() {
+    if (!kernelsP) kernelsP = (async () => {
+      try {
+        if (typeof DecompressionStream !== 'function' || !KERNELS || KERNELS[0] === '@') return null;
+        const bin = Uint8Array.from(atob(KERNELS), ch => ch.charCodeAt(0));
+        const buf = await new Response(new Blob([bin]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer();
+        return await WebAssembly.compile(buf);
+      } catch (e) { console.warn('Mosh kernels', e); return null; }
+    })();
+    return kernelsP;
+  }
+  // A new codec worker, its kernels already posted (messages after this one see them).
+  async function worker() {
+    if (!url) url = URL.createObjectURL(new Blob([SRC], { type: 'text/javascript' }));
+    const w = new Worker(url);
+    w.postMessage({ cmd: 'kernels', module: await kernels() });
+    return w;
+  }
+
+  // The Mosh size of a picture w x h: its short side is `size` (at most the picture's own), even sides.
+  function dims(w, h, size) {
+    const k = Math.min(1, size / Math.min(w, h));
+    return [Math.max(16, Math.round(w * k / 2) * 2), Math.max(16, Math.round(h * k / 2) * 2)];
+  }
+  const lookOf = P => ({ qp: P.qp, searchRange: P.searchRange, precision: P.precision, skipBias: P.skipBias, heal: P.heal, denoise: P.denoise });
+
+  // Draw picture pic ({ src, rot }) upright, filling w x h, on ctx (black behind it).
+  function drawPic(ctx, pic, w, h) {
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.fillStyle = '#000'; ctx.fillRect(0, 0, w, h);
+    if (!pic) return;
+    const r = ((pic.rot || 0) % 360 + 360) % 360;
+    ctx.translate(w / 2, h / 2);
+    ctx.rotate(r * Math.PI / 180);
+    const sw = r % 180 ? h : w, sh = r % 180 ? w : h;
+    ctx.drawImage(pic.src, -sw / 2, -sh / 2, sw, sh);
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+  }
+  // The picture of clip x at time t, for the codec ({ src, rot } or null). Video uses stream `vs`.
+  async function picture(x, t, vs) {
+    const fps = Store.fps(), s = Store.project.settings;
+    if (x.type === 'text') return x.text ? { src: Gfx.textCanvas(x.text).canvas } : null;
+    if (x.type === 'generator') return x.gen ? { src: Gfx.genCanvas(x, Math.max(0, t - x.start) + x.inPoint, s.width, s.height, 'mosh:' + x.id).canvas } : null;
+    const m = Media.forClip(x) || Media.get(x.mediaId);
+    if (!m) return null;
+    if (x.type === 'image') { await Media.bitmapReady(m); const b = Media.bitmap(m); return b ? { src: b } : null; }
+    if (!vs.s || vs.s.m !== m) { if (vs.s) vs.s.close(); vs.s = await Codec.videoSource(m); vs.s.m = m; }
+    const f = await vs.s.frameAt(Math.max(0, Engine.sourceTime(x, Math.min(t, Store.clipEnd(x) - 0.5 / fps), m)));
+    return f ? { src: f, rot: vs.s.rot || 0 } : null;
+  }
+  const frameCount = c => Math.max(1, Math.ceil((Store.clipEnd(c) - c.start) * Store.fps() - 1e-6));
+
+  // ---------- proxies ----------
+  // A proxy is the encode of one clip's frames (its media, in-point, speed, direction, length, frame rate,
+  // Mosh size and look). { key, w, h, n, pkts, done, error, bytes, used, job, listeners }
+  const proxies = new Map();
+  let nextPid = 1;
+  function proxyKey(c) {
+    const P = c.effect.params, info = Fx.sourceInfo(c);
+    if (!info) return null;
+    const [w, h] = dims(info.w, info.h, P.size);
+    const src = c.type === 'text' ? JSON.stringify(c.text) : c.type === 'generator' ? JSON.stringify(c.gen) + ':' + c.inPoint : `${c.mediaId}:${c.reversed}:${c.speed}:${c.inPoint}`;
+    return `${c.type}:${src}:${frameCount(c)}:${Store.fps()}:${w}x${h}:${JSON.stringify(lookOf(P))}`;
+  }
+  const listeners = new Set();
+  const emit = () => { for (const f of listeners) f(); };
+  function evict() {
+    let total = 0;
+    for (const p of proxies.values()) total += p.bytes;
+    if (total <= CACHE_BYTES) return;
+    const keep = new Set(Store.project.clips.filter(c => c.effect && c.effect.kind === 'datamosh').map(proxyKey));
+    for (const p of [...proxies.values()].sort((a, b) => a.used - b.used)) {
+      if (total <= CACHE_BYTES) break;
+      if (keep.has(p.key) || p.job) continue;
+      total -= p.bytes; proxies.delete(p.key);
+    }
+  }
+  // The proxy of clip c: started in the background if there is none. ({ ...proxy } or null.)
+  function proxy(c, start = true) {
+    const key = proxyKey(c);
+    if (!key) return null;
+    let p = proxies.get(key);
+    if (p) { p.used = performance.now(); return p; }
+    if (!start) return null;
+    const info = Fx.sourceInfo(c), [w, h] = dims(info.w, info.h, c.effect.params.size);
+    p = { key, pid: nextPid++, w, h, n: frameCount(c), pkts: [], done: false, error: null, bytes: 0, used: performance.now(), job: null, cancelled: false };
+    proxies.set(key, p);
+    p.job = encode(p, JSON.parse(JSON.stringify(c)), lookOf(c.effect.params)).finally(() => { p.job = null; evict(); emit(); });
+    emit();
+    return p;
+  }
+  async function encode(p, c, look) {
+    const w = await worker(), vs = { s: null };
+    const cv = new OffscreenCanvas(p.w, p.h), ctx = cv.getContext('2d', { willReadFrequently: true });
+    const waiting = new Map();
+    w.onmessage = e => {
+      const m = e.data, r = waiting.get(m.index);
+      if (!r) return;
+      waiting.delete(m.index);
+      if (m.cmd === 'error') r.reject(new Error(m.message)); else r.resolve(m.pkt);
+    };
+    try {
+      w.postMessage({ cmd: 'encStart', w: p.w, h: p.h, settings: look });
+      const fps = Store.fps();
+      let last = 0;
+      for (let k = 0; k < p.n; k++) {
+        if (p.cancelled) throw new Error('cancelled');
+        drawPic(ctx, await picture(c, c.start + k / fps, vs), p.w, p.h);
+        const rgba = ctx.getImageData(0, 0, p.w, p.h).data;
+        const got = new Promise((resolve, reject) => waiting.set(k, { resolve, reject }));
+        w.postMessage({ cmd: 'encFrame', index: k, rgba: rgba.buffer }, [rgba.buffer]);
+        // One frame ahead: the next picture is decoded while this one encodes.
+        const pkt = await got;
+        p.pkts[k] = pkt; p.bytes += pkt.bits.byteLength + 32;
+        if (performance.now() - last > 150) { last = performance.now(); emit(); }
+      }
+      p.done = true;
+    } catch (e) {
+      p.error = p.cancelled ? 'cancelled' : String(e.message || e);
+      proxies.delete(p.key);
+      if (!p.cancelled) console.warn('Mosh proxy', e);
+    } finally {
+      w.terminate();
+      if (vs.s) vs.s.close();
+    }
+  }
+  function cancel(c) { const p = proxy(c, false); if (p && p.job) p.cancelled = true; }
+  // Waits for the proxy of c (started if needed). Throws when it fails.
+  async function ready(c) {
+    const p = proxy(c);
+    if (!p) return null;
+    if (p.job) await p.job;
+    if (!p.done) throw new Error(p.error || 'The mosh proxy could not be made');
+    return p;
+  }
+  function status(c) {
+    const p = proxy(c, false);
+    if (!p) return { state: 'none' };
+    if (p.done) return { state: 'ready', frames: p.n };
+    return { state: 'encoding', done: p.pkts.filter(Boolean).length, frames: p.n };
+  }
+
+  // ---------- decoding (one decoder per renderer) ----------
+  // A decoder: { render(c, k) -> RGBA of frame k of Datamosh clip c, at its Mosh size }.
+  function decoder() {
+    let wp = null, req = 1;
+    const pending = new Map(), sent = new Map();     // pid -> packets sent
+    const refs = new Map();                          // clip id -> { key, rgba }
+    async function w() {
+      if (!wp) wp = worker().then(x => {
+        x.onmessage = e => { const m = e.data, r = pending.get(m.req); if (r) { pending.delete(m.req); r(m); } };
+        return x;
+      });
+      return wp;
+    }
+    async function call(msg, transfer) {
+      const x = await w(), id = req++;
+      return new Promise(r => { pending.set(id, r); x.postMessage({ ...msg, req: id }, transfer || []); });
+    }
+    // The name of clip c's reference, without its pixels: the cut, the clip before and (moshed) its own.
+    function refKey(c, depth = 0) {
+      const prev = Fx.clipBefore(c), fps = Store.fps();
+      if (!prev || depth > 8) return 'self';
+      const moshed = prev.effect && prev.effect.on && prev.effect.kind === 'datamosh';
+      return JSON.stringify([prev.id, prev.type, prev.start, prev.inPoint, prev.speed, prev.reversed, prev.mediaId, prev.fit, prev.flipH, prev.flipV, prev.text, prev.gen,
+        Keys.params(prev, c.start - 1 / fps), c.fit, c.flipH, c.flipV, Keys.params(c, c.start), Store.clipEnd(prev)]) +
+        (moshed ? '<' + proxyKey(prev) + '<' + refKey(prev, depth + 1) : '');
+    }
+    // The reference of clip c (§17.10): the last frame of the clip before (moshed, when it is a Datamosh
+    // clip itself), in c's picture through both transforms at the cut; without one, c's own frame 0.
+    async function reference(c, p, depth) {
+      const prev = Fx.clipBefore(c), fps = Store.fps();
+      const cv = new OffscreenCanvas(p.w, p.h), ctx = cv.getContext('2d', { willReadFrequently: true });
+      const vs = { s: null };
+      try {
+        if (!prev || depth > 8) { drawPic(ctx, await picture(c, c.start, vs), p.w, p.h); return ctx.getImageData(0, 0, p.w, p.h).data; }
+        const infoC = Fx.sourceInfo(c), infoP = Fx.sourceInfo(prev);
+        if (!infoP) { drawPic(ctx, null, p.w, p.h); return ctx.getImageData(0, 0, p.w, p.h).data; }
+        // The picture of the clip before, upright at its own size (or its Mosh size when moshed).
+        let img, iw, ih;
+        if (prev.effect && prev.effect.on && prev.effect.kind === 'datamosh') {
+          const pp = await ready(prev);
+          const r = await render(prev, frameCount(prev) - 1, depth + 1);
+          iw = pp.w; ih = pp.h; img = new OffscreenCanvas(iw, ih);
+          img.getContext('2d').putImageData(new ImageData(new Uint8ClampedArray(r.rgba), iw, ih), 0, 0);
+        } else {
+          iw = infoP.w; ih = infoP.h; img = new OffscreenCanvas(iw, ih);
+          drawPic(img.getContext('2d'), await picture(prev, Store.clipEnd(prev) - 1 / fps, vs), iw, ih);
+        }
+        const M = Fx.prevMapping(c, prev, infoC, infoP);
+        // M maps c's UV to prev's UV. Canvas: prev pixels -> c pixels = S_c * M^-1 * S_p^-1.
+        const m = M.m, a = m[0], b = m[1], cc = m[3], d = m[4], e = m[6], f = m[7];
+        const det = a * d - b * cc || 1e-12;
+        const ia = d / det, ib = -b / det, ic = -cc / det, id = a / det, ie = (cc * f - d * e) / det, iff = (b * e - a * f) / det;
+        ctx.fillStyle = '#000'; ctx.fillRect(0, 0, p.w, p.h);
+        ctx.setTransform(p.w * ia / iw, p.h * ib / iw, p.w * ic / ih, p.h * id / ih, p.w * ie, p.h * iff);
+        const [x0, y0, x1, y1] = M.crop;
+        ctx.beginPath(); ctx.rect(x0 * iw, y0 * ih, (x1 - x0) * iw, (y1 - y0) * ih); ctx.clip();
+        ctx.drawImage(img, 0, 0, iw, ih);
+        ctx.setTransform(1, 0, 0, 1, 0, 0);
+        return ctx.getImageData(0, 0, p.w, p.h).data;
+      } finally { if (vs.s) vs.s.close(); }
+    }
+    // The reference pixels of c under `key` (made once; renders at the same time share them).
+    function refPixels(c, p, key, depth) {
+      let r = refs.get(c.id);
+      if (!r || r.key !== key) { r = { key, rgba: reference(c, p, depth) }; refs.set(c.id, r); r.rgba.catch(() => { if (refs.get(c.id) === r) refs.delete(c.id); }); }
+      return r.rgba;
+    }
+    // Frame k of Datamosh clip c: { rgba, w, h, key } (key: the reference and proxy it came from).
+    async function render(c, k, depth = 0) {
+      const p = await ready(c);
+      if (!sent.has(p.pid)) { (await w()).postMessage({ cmd: 'packets', pid: p.pid, from: 0, pkts: p.pkts }); sent.set(p.pid, p); }
+      const key = p.key + '|' + refKey(c, depth), kk = Math.min(k, p.n - 1);
+      const msg = { cmd: 'render', sid: c.id, pid: p.pid, w: p.w, h: p.h, refKey: key, ref: null, off: 0, k: kk, budget: 48 << 20 };
+      let m = await call(msg);
+      if (m.cmd === 'need' && m.what === 'ref') {
+        const copy = (await refPixels(c, p, key, depth)).slice();
+        m = await call({ ...msg, ref: copy.buffer }, [copy.buffer]);
+      }
+      if (m.cmd !== 'frame') throw new Error(m.message || 'Datamosh: ' + m.what);
+      return { rgba: m.rgba, w: p.w, h: p.h, key, k: kk };
+    }
+    function drop(id) { refs.delete(id); if (wp) wp.then(x => x.postMessage({ cmd: 'drop', sid: id })); }
+    function dispose() {
+      if (wp) wp.then(x => x.terminate());
+      wp = null; refs.clear(); sent.clear();
+      for (const r of pending.values()) r({ cmd: 'error', message: 'closed' });
+      pending.clear();
+    }
+    // Packets of proxies that are no longer cached go from the worker too.
+    function prune() {
+      for (const [pid, p] of sent) if (proxies.get(p.key) !== p) { sent.delete(pid); if (wp) wp.then(x => x.postMessage({ cmd: 'dropProxy', pid })); }
+    }
+    return { render, drop, dispose, prune, refKey };
+  }
+
+  function defaults() { return { size: 480, ...LOOK }; }
+  return {
+    LOOK, SIZES, RANGES, defaults, dims, lookOf, kernels, worker, proxy, ready, cancel, status, decoder, frameCount,
+    on(fn) { listeners.add(fn); return () => listeners.delete(fn); },
+    get proxies() { return proxies; }
+  };
+})();
+/* ===== END MODULE: Mosh ===== */
+
+/* ===== MODULE: Fx ===== */
+// Clip effects (§17), ported from neofx. v1.4.0: Time Map. Settings are plain JSON on the clip
+// (clip.effect = { id, kind, on, params }); nothing is rendered when a setting changes: each renderer (the
+// preview and the export have one each, Fx.renderer(gl)) computes the effect live from the clip's frames.
+//   Frame source: the clip's own picture before Transform (§17.3), frame k = timeline time start + k / fps,
+//   decoded in order (Codec decoder streams). Frames go to a GPU frame store (a ring of N layers, YUV 4:2:0
+//   and, for pictures with alpha, an alpha layer). Frames of the clip before (Fill from previous clip) are
+//   stored with negative frame numbers, mapped into this clip's picture through both clips' transforms.
+//   The effect output is a premultiplied RGBA texture in the clip's source shape (upright); Gfx draws it
+//   with the clip's transform, color and compositing as usual.
+const Fx = (() => {
+  // ---------- settings ----------
+  const C = [['x', 'Center x', 0, 1, 0.01, 0.5], ['y', 'Center y', 0, 1, 0.01, 0.5]];
+  const SEED = ['seed', 'Seed', 0, 999, 1, 1];
+  // Built-in maps (neofx maps/builtin.js). A param: [key, label, min, max, step, default, unit]. The order of
+  // MAPS is the u_type of the map shader; the order of the params is its u_k[] order.
+  const MAPS = [
+    { id: 'linear', name: 'Linear', params: [['angle', 'Angle', 0, 360, 1, 90, '°'], ['x', 'Position x', 0, 1, 0.01, 0.5], ['y', 'Position y', 0, 1, 0.01, 0.5], ['width', 'Width', 0.05, 4, 0.01, 1]] },
+    { id: 'mirrored', name: 'Mirrored', params: [['angle', 'Angle', 0, 360, 1, 90, '°'], ['x', 'Center x', 0, 1, 0.01, 0.5], ['y', 'Center y', 0, 1, 0.01, 0.5], ['width', 'Width', 0.05, 4, 0.01, 1]] },
+    { id: 'radial', name: 'Radial', params: [...C, ['radius', 'Radius', 0.05, 2, 0.01, 0.7], ['aspect', 'Aspect', 0.25, 4, 0.01, 1]] },
+    { id: 'angular', name: 'Angular', params: [...C, ['start', 'Start angle', 0, 360, 1, 0, '°'], ['turns', 'Turns', 1, 16, 1, 1]] },
+    { id: 'spiral', name: 'Spiral', params: [...C, ['arms', 'Arms', 1, 12, 1, 2], ['tightness', 'Tightness', 0, 20, 0.1, 4]] },
+    { id: 'box', name: 'Diamond / Box', params: [...C, ['size', 'Size', 0.05, 2, 0.01, 0.5], ['roundness', 'Roundness', 0, 1, 0.01, 0]] },
+    { id: 'corners', name: 'Four corners', params: [['tl', 'Top left', 0, 1, 0.01, 0], ['tr', 'Top right', 0, 1, 0.01, 0.33], ['bl', 'Bottom left', 0, 1, 0.01, 0.66], ['br', 'Bottom right', 0, 1, 0.01, 1]] },
+    { id: 'stripes', name: 'Stripes', params: [['count', 'Count', 1, 64, 1, 8], ['angle', 'Angle', 0, 360, 1, 0, '°'], ['softness', 'Softness', 0, 1, 0.01, 0], ['duty', 'Duty', 0, 1, 0.01, 0.5]] },
+    { id: 'sine', name: 'Sine waves', params: [['fx', 'Frequency x', 0, 32, 0.1, 4], ['fy', 'Frequency y', 0, 32, 0.1, 0], ['angle', 'Angle', 0, 360, 1, 0, '°'], ['phase', 'Phase', 0, 1, 0.01, 0]] },
+    { id: 'rings', name: 'Rings', params: [...C, ['count', 'Count', 1, 64, 1, 8], ['softness', 'Softness', 0, 1, 0.01, 0]] },
+    { id: 'checker', name: 'Checkerboard', params: [['cells', 'Cells', 1, 64, 1, 8], ['softness', 'Softness', 0, 1, 0.01, 0]] },
+    { id: 'fbm', name: 'Value noise', params: [['scale', 'Scale', 0.5, 64, 0.1, 4], ['octaves', 'Octaves', 1, 8, 1, 4], ['roughness', 'Roughness', 0, 1, 0.01, 0.5], SEED] },
+    { id: 'ridged', name: 'Ridged noise', params: [['scale', 'Scale', 0.5, 64, 0.1, 3], ['octaves', 'Octaves', 1, 8, 1, 4], SEED] },
+    { id: 'worley', name: 'Cellular', params: [['scale', 'Scale', 1, 64, 0.1, 6], SEED, ['metric', 'Metric', 0, 2, 1, 0]] },
+    { id: 'voronoi', name: 'Voronoi cells', params: [['scale', 'Scale', 1, 64, 0.1, 6], SEED] },
+    { id: 'blocks', name: 'Random blocks', params: [['bw', 'Block width', 1, 256, 1, 32, ' px'], ['bh', 'Block height', 1, 256, 1, 32, ' px'], SEED] },
+    { id: 'rows', name: 'Random rows', params: [['size', 'Size', 1, 256, 1, 16, ' px'], ['direction', 'Columns', 0, 1, 1, 0], SEED] },
+    { id: 'bayer', name: 'Bayer dither', params: [['matrix', 'Matrix (2^n)', 1, 3, 1, 2], ['base', 'Base value', 0, 1, 0.01, 0.5]] },
+    { id: 'self', name: 'Video luminance', params: [] },
+    { id: 'motion', name: 'Motion', params: [['gain', 'Gain', 0.5, 20, 0.1, 4], ['frames', 'Smooth (frames)', 1, 8, 1, 2]] }
+  ];
+  const MAP_INDEX = Object.fromEntries(MAPS.map((m, i) => [m.id, i]));
+  const mapParam = (type, key) => MAPS[MAP_INDEX[type]].params.find(p => p[0] === key);
+  // The value of map param key (the default when the map has no value for it yet).
+  function mapValue(map, type, key) {
+    const own = map.params && map.params[type];
+    if (own && own[key] != null) return Number(own[key]);
+    const p = mapParam(type, key);
+    return p ? p[5] : 0;
+  }
+
+  // Curves (neofx maps/curve.js): monotone cubic through points; the GPU gets 256 values.
+  const CURVES = {
+    linear: ['Linear', [[0, 0], [1, 1]]], easeIn: ['Ease in', [[0, 0], [0.5, 0.2], [1, 1]]], easeOut: ['Ease out', [[0, 0], [0.5, 0.8], [1, 1]]],
+    sCurve: ['S-curve', [[0, 0], [0.25, 0.1], [0.75, 0.9], [1, 1]]], step: ['Step', [[0, 0], [0.49, 0], [0.51, 1], [1, 1]]]
+  };
+  function monotoneCurve(points) {
+    const p = points.slice().sort((a, b) => a[0] - b[0]), n = p.length;
+    if (n < 2) return () => (n ? p[0][1] : 0);
+    const dx = [], m = [];
+    for (let i = 0; i < n - 1; i++) { dx.push(p[i + 1][0] - p[i][0]); m.push(dx[i] > 0 ? (p[i + 1][1] - p[i][1]) / dx[i] : 0); }
+    const t = new Array(n);
+    t[0] = m[0]; t[n - 1] = m[n - 2];
+    for (let i = 1; i < n - 1; i++) t[i] = m[i - 1] * m[i] <= 0 ? 0 : (m[i - 1] + m[i]) / 2;
+    for (let i = 0; i < n - 1; i++) {
+      if (m[i] === 0) { t[i] = t[i + 1] = 0; continue; }
+      const a = t[i] / m[i], b = t[i + 1] / m[i], h = a * a + b * b;
+      if (h > 9) { const s = 3 / Math.sqrt(h); t[i] = s * a * m[i]; t[i + 1] = s * b * m[i]; }
+    }
+    return x => {
+      if (x <= p[0][0]) return p[0][1];
+      if (x >= p[n - 1][0]) return p[n - 1][1];
+      let i = 0;
+      while (i < n - 2 && x > p[i + 1][0]) i++;
+      const h = dx[i], u = (x - p[i][0]) / h, u2 = u * u, u3 = u2 * u;
+      return (2 * u3 - 3 * u2 + 1) * p[i][1] + (u3 - 2 * u2 + u) * h * t[i] + (-2 * u3 + 3 * u2) * p[i + 1][1] + (u3 - u2) * h * t[i + 1];
+    };
+  }
+  // A curve setting: a preset name or its own points [[x, y], ...] (x 0..1, both ends kept).
+  const curvePoints = v => Array.isArray(v) && v.length >= 2 ? v : (CURVES[v] || CURVES.linear)[1];
+  const isLinear = v => !Array.isArray(v) ? v === 'linear' || !CURVES[v] : v.length === 2 && v[0][0] === 0 && v[0][1] === 0 && v[1][0] === 1 && v[1][1] === 1;
+  // Delay steps: 1..64, a continuous range (user decision). 1 = smooth (no steps); 0 from older projects
+  // and presets means the same.
+  const fixSteps = v => Math.max(1, Math.min(64, Math.round(v) || 1));
+  function curveTable(name) {
+    const f = monotoneCurve(curvePoints(name)), out = new Float32Array(256);
+    for (let i = 0; i < 256; i++) out[i] = Math.max(0, Math.min(1, f(i / 255)));
+    return out;
+  }
+
+  // The 19 blend modes of the effect composite (neofx gpu/blend.js; W3C formulas). Index = shader mode.
+  const BLENDS = [['normal', 'Normal'], ['add', 'Add'], ['screen', 'Screen'], ['lighten', 'Lighten'], ['dodge', 'Color dodge'],
+    ['overlay', 'Overlay'], ['softlight', 'Soft light'], ['hardlight', 'Hard light'], ['multiply', 'Multiply'], ['darken', 'Darken'],
+    ['burn', 'Color burn'], ['subtract', 'Subtract'], ['difference', 'Difference'], ['exclusion', 'Exclusion'], ['divide', 'Divide'],
+    ['hue', 'Hue'], ['saturation', 'Saturation'], ['color', 'Color'], ['luminosity', 'Luminosity']];
+
+  // Time Map settings (neofx settings.js, Mode 1). Opacity and tint amount are 0..100 here (%).
+  function timemapDefaults() {
+    return {
+      maxDelay: 30, steps: 1, frameBlend: true, fill: true,
+      map: {
+        source: 'builtin', type: 'linear', params: {},
+        mediaId: null, fit: 'fill', outside: 0, x: 0, y: 0, scale: 1, rotation: 0, flipX: false, flipY: false,
+        speed: 1, offset: 0, end: 'loop',
+        adjust: { invert: false, black: 0, white: 1, gamma: 1, contrast: 0, curve: 'linear', posterize: 0, blur: 0, tileX: 1, tileY: 1, mirrorTile: false, offsetX: 0, offsetY: 0 },
+        anim: { phaseSpeed: 0, rotSpeed: 0, pulseAmount: 0, pulsePeriod: 60, seedEvery: 0 }
+      },
+      composite: { mode: 'replace', blend: 'normal', opacity: 100, linear: false, decay: 'full', decayLength: 0, decayCurve: 'linear' },
+      look: { tint: false, tintColors: ['#ffffff', '#ff7a00'], tintAmount: 100, ageBrightness: 1, offset: 0, offsetAngle: 0 }
+    };
+  }
+  // Slit Scan settings (neofx settings.js, Mode 2). Pixel numbers (rate, slit width, wave) are in source px
+  // (the clip's own picture), so the look is the same in the preview and the export. Max age in frames.
+  function slitDefaults() {
+    const t = timemapDefaults();
+    return {
+      x: 0.5, y: 0.5, angle: 90, flip: false, width: 1,
+      time: true, rateType: 'constant', rate: 1, rateEnd: 4, curve: 'easeIn', maxAge: 600, sampling: 'sharp', fill: true,
+      warp: { twist: 0, drift: 0, spread: 0, wave: 0, waveLength: 120, waveSpeed: 0 },
+      composite: t.composite, look: { tint: false, tintColors: ['#ffffff', '#ff7a00'], tintAmount: 100, ageBrightness: 1 }
+    };
+  }
+  const KINDS = [['timemap', 'Time Map'], ['slitscan', 'Slit Scan'], ['datamosh', 'Datamosh']];
+  const DEFAULTS = { timemap: timemapDefaults, slitscan: slitDefaults, datamosh: () => Mosh.defaults() };
+  const isMosh = c => !!(c && c.effect && c.effect.on && c.effect.kind === 'datamosh');
+  // A Datamosh clip shows as it is until its proxy is made (§17.10).
+  const moshPending = c => isMosh(c) && Mosh.status(c).state !== 'ready';
+  // Effects work on pictures: video, image, text and generator clips (§17.3).
+  const appliesTo = c => !!c && c.type !== 'audio';
+  function make(kind, id) { return { id, kind, on: true, params: DEFAULTS[kind]() }; }
+
+  // Paths into effect.params ('map.adjust.blur').
+  function get(obj, path) { return path.split('.').reduce((o, k) => o == null ? o : o[k], obj); }
+  function set(obj, path, v) {
+    const ks = path.split('.'), last = ks.pop();
+    let o = obj;
+    for (const k of ks) { if (o[k] == null || typeof o[k] !== 'object') o[k] = {}; o = o[k]; }
+    o[last] = v;
+  }
+  // Keyframe names of effect numbers: 'fx.' + path (§17.2). Keys.value reads the static value through base().
+  const KEYED = ['maxDelay', 'composite.opacity', 'look.tintAmount', 'look.ageBrightness', 'look.offset', 'look.offsetAngle'];
+  // Slit Scan: the line and Max age are not keyed (they set the history).
+  const SLIT_KEYED = ['rate', 'rateEnd', 'warp.twist', 'warp.drift', 'warp.spread', 'warp.wave', 'composite.opacity', 'look.tintAmount', 'look.ageBrightness'];
+  const isKey = name => name.startsWith('fx.');
+  // The value of an effect number at timeline time t (keyframes, §4.5).
+  function value(c, path, t) {
+    const k = 'fx.' + path;
+    return c.keys && c.keys[k] && c.keys[k].length ? Keys.value(c, k, t) : get(c.effect.params, path);
+  }
+  // The largest Max delay the clip can need (its keys too): the depth of the frame store.
+  function maxDelayOf(c) {
+    if (c.effect.kind !== 'timemap') return 0;
+    let d = c.effect.params.maxDelay;
+    for (const k of (c.keys && c.keys['fx.maxDelay']) || []) d = Math.max(d, k.v);
+    return Math.max(0, Math.round(d));
+  }
+
+  // Presets (neofx app/presets.js, the 28 Time Map looks). A preset is the defaults with its changes;
+  // Fill from previous clip and the map file stay the user's.
+  function merge(base, over) {
+    for (const [k, x] of Object.entries(over || {})) {
+      if (x && typeof x === 'object' && !Array.isArray(x) && base[k] && typeof base[k] === 'object' && !Array.isArray(base[k])) merge(base[k], x);
+      else base[k] = structuredClone(x);
+    }
+    return base;
+  }
+  const m1 = (type, params = {}, time = {}, more = {}) => {
+    const o = { map: { source: 'builtin', type, params: { [type]: params } } };
+    if (time.maxDelay != null) o.maxDelay = time.maxDelay;
+    if (time.steps != null) o.steps = time.steps;
+    o.frameBlend = time.blend !== false;
+    if (more.look && more.look.tintAmount != null) more.look.tintAmount *= 100;
+    return merge(o, more);
+  };
+  const tint = (colors, amount = 1) => ({ look: { tint: true, tintColors: colors, tintAmount: amount } });
+  const PRESETS = [
+    ['wave', 'Time wave', m1('linear', { angle: 90 }, { maxDelay: 30 })],
+    ['ripple', 'Ripple', m1('rings', { count: 6, softness: 1 }, { maxDelay: 24 })],
+    ['vortex', 'Vortex', m1('spiral', { arms: 3, tightness: 6 }, { maxDelay: 40 })],
+    ['shatter', 'Shattered time', m1('voronoi', { scale: 5 }, { maxDelay: 45, blend: false })],
+    ['blinds', 'Blinds', m1('stripes', { count: 12, angle: 0 }, { maxDelay: 20, blend: false })],
+    ['fog', 'Time fog', m1('fbm', { scale: 3, octaves: 4 }, { maxDelay: 60 }, { map: { anim: { phaseSpeed: 0.01 } } })],
+    ['echo', 'Motion echo', m1('motion', { gain: 6, frames: 2 }, { maxDelay: 20 }, { composite: { mode: 'blend', blend: 'screen', decay: 'linear' } })],
+    ['kaleido', 'Kaleidoscope', m1('mirrored', { angle: 45 }, { maxDelay: 36 }, { map: { adjust: { tileX: 3, tileY: 3, mirrorTile: true } } })],
+    ['pulse', 'Pulse rings', m1('rings', { count: 3, softness: 1 }, { maxDelay: 40 }, { map: { anim: { phaseSpeed: 0.02 } }, look: { tint: true, tintColors: ['#ffffff', '#eee100', '#ff3d7f'], tintAmount: 0.6 } })],
+    ['twister', 'Twister', m1('angular', { turns: 2 }, { maxDelay: 48 }, { map: { anim: { rotSpeed: 2 } } })],
+    ['liquid', 'Liquid time', m1('sine', { fx: 3, fy: 2 }, { maxDelay: 40 }, { map: { anim: { phaseSpeed: 0.015 } } })],
+    ['tunnel', 'Time tunnel', m1('radial', { radius: 0.9 }, { maxDelay: 60 }, { look: { ageBrightness: 0.35 } })],
+    ['mosaic', 'Time mosaic', m1('blocks', { bw: 48, bh: 48 }, { maxDelay: 60, steps: 8, blend: false }, { map: { anim: { seedEvery: 30 } } })],
+    ['glitch', 'Scanline glitch', m1('rows', { size: 6 }, { maxDelay: 24, blend: false }, { map: { anim: { seedEvery: 4 } }, look: { offset: 6, offsetAngle: 0 } })],
+    ['dither', 'Dither time', m1('bayer', { matrix: 3 }, { maxDelay: 16, blend: false })],
+    ['thermal', 'Thermal echo', m1('self', {}, { maxDelay: 45 }, { look: { tint: true, tintColors: ['#2b00ff', '#ff2d55', '#eee100'] } })],
+    ['shutter', 'Rolling shutter', m1('linear', { angle: 90 }, { maxDelay: 8 })],
+    ['stutter', 'Stutter steps', m1('linear', { angle: 0 }, { maxDelay: 32, steps: 4, blend: false })],
+    ['diamond', 'Diamond time', m1('box', { size: 0.6, roundness: 0 }, { maxDelay: 40, steps: 6, blend: false })],
+    ['corners', 'Corner clock', m1('corners', { tl: 0, tr: 0.33, bl: 0.66, br: 1 }, { maxDelay: 45 })],
+    ['checker', 'Checker time', m1('checker', { cells: 6 }, { maxDelay: 20, blend: false })],
+    ['smoke', 'Ridged smoke', m1('ridged', { scale: 3, octaves: 5 }, { maxDelay: 50 }, { map: { anim: { phaseSpeed: 0.008 } }, ...tint(['#ffffff', '#8a7cff'], 0.5) })],
+    ['cells', 'Cell echo', m1('worley', { scale: 5, metric: 1 }, { maxDelay: 36 }, { map: { anim: { seedEvery: 45 } } })],
+    ['galaxy', 'Spiral galaxy', m1('spiral', { arms: 5, tightness: 12 }, { maxDelay: 50 }, { map: { anim: { rotSpeed: 1 } }, ...tint(['#ffffff', '#ff7a00', '#5b2bff'], 0.7) })],
+    ['heartbeat', 'Heartbeat', m1('radial', { radius: 0.8 }, { maxDelay: 30 }, { map: { anim: { pulseAmount: 0.35, pulsePeriod: 30 } } })],
+    ['difference', 'Time difference', m1('linear', { angle: 0, width: 4 }, { maxDelay: 6 }, { composite: { mode: 'blend', blend: 'difference' } })],
+    ['prism', 'Prism', m1('radial', { radius: 1 }, { maxDelay: 12 }, { look: { offset: 14, offsetAngle: 0, tint: true, tintColors: ['#ffffff', '#00e5ff', '#ff2bd6'], tintAmount: 0.8 } })],
+    ['exposure', 'Long exposure', m1('motion', { gain: 10, frames: 4 }, { maxDelay: 40 }, { composite: { mode: 'blend', blend: 'lighten', decay: 'exp' } })]
+  ].map(([id, name, s]) => ({ id, name, s }));
+  // The 14 Slit Scan presets of neofx (its Mosh presets come with the Mosh sub-effect, v1.7.0).
+  const m2 = (slit, more = {}) => {
+    if (more.look && more.look.tintAmount != null) more.look.tintAmount *= 100;
+    return merge(structuredClone(slit), more);
+  };
+  const SLIT_PRESETS = [
+    ['smear', 'Slit smear', m2({ time: false, angle: 90, x: 0.5 })],
+    ['timeline', 'Slit timeline', m2({ time: true, rate: 1, angle: 90, x: 0.3 })],
+    ['accel', 'Accelerated scan', m2({ time: true, rateType: 'accelerate', rate: 0.5, rateEnd: 6, angle: 0, y: 0.6 }, tint(['#ffffff', '#3060ff']))],
+    ['twistscan', 'Twisted scan', m2({ time: true, rate: 2, angle: 90, x: 0.5, y: 0.5, warp: { twist: 140 } })],
+    ['ribbon', 'Wavy ribbon', m2({ time: true, rate: 1.5, angle: 90, x: 0.25, warp: { spread: 0.6, wave: 36, waveLength: 220, waveSpeed: 3 } })],
+    ['finish', 'Photo finish', m2({ time: true, rate: 2, angle: 90, x: 0.5 }, tint(['#ffffff', '#eee100'], 0.5))],
+    ['melt', 'Melt', m2({ time: true, rateType: 'decelerate', rate: 4, rateEnd: 0.5, angle: 0, y: 0.4 })],
+    ['stretch', 'Time stretch', m2({ time: true, rate: 0.25, angle: 90, x: 0.5, sampling: 'blend' })],
+    ['warpspeed', 'Warp speed', m2({ time: true, rateType: 'exponential', rate: 0.5, rateEnd: 16, angle: 90, x: 0.5, warp: { spread: 2 } }, tint(['#ffffff', '#3d7bff'], 0.6))],
+    ['spiralscan', 'Spiral scan', m2({ time: true, rate: 1, angle: 90, x: 0.5, y: 0.5, warp: { twist: 540 } })],
+    ['sidewinder', 'Sidewinder', m2({ time: true, rate: 1.5, angle: 0, y: 0.35, warp: { drift: 0.6, wave: 20, waveLength: 160, waveSpeed: 2 } })],
+    ['horizon', 'Horizon melt', m2({ time: true, rate: 1, angle: 0, y: 0.5, sampling: 'blend' }, { composite: { mode: 'blend', blend: 'normal', decay: 'linear' } })],
+    ['diagonal', 'Diagonal scan', m2({ time: true, rate: 2, angle: 45, x: 0.3, y: 0.3 }, tint(['#ffffff', '#ff7a00'], 0.5))],
+    ['frozen', 'Frozen wave', m2({ time: false, angle: 90, x: 0.6, warp: { wave: 24, waveLength: 90, waveSpeed: 4 } })]
+  ].map(([id, name, s]) => ({ id, name, s }));
+  const presetsFor = kind => kind === 'slitscan' ? SLIT_PRESETS : kind === 'timemap' ? PRESETS : [];
+  const keyedFor = kind => kind === 'slitscan' ? SLIT_KEYED : kind === 'datamosh' ? [] : KEYED;
+  // Apply preset id to effect e: defaults + the preset; Fill and the map file are kept.
+  function applyPreset(e, id) {
+    const p = presetsFor(e.kind).find(x => x.id === id);
+    if (!p) return false;
+    const keep = { fill: e.params.fill, mediaId: e.params.map && e.params.map.mediaId };
+    e.params = merge(DEFAULTS[e.kind](), p.s);
+    e.params.fill = keep.fill;
+    if (e.params.map) e.params.map.mediaId = keep.mediaId;
+    return true;
+  }
+
+  // ---------- Slit Scan geometry (neofx modes/slit.js, §17.7) ----------
+  const RATE_TYPES = [['constant', 'Constant'], ['accelerate', 'Accelerate'], ['decelerate', 'Decelerate'], ['exponential', 'Exponential'], ['curve', 'Curve']];
+  const MAX_HISTORY = 4096;
+  // The rate (px/frame) at age a of M frames. sl: { rateType, rate, rateEnd, curve }.
+  function rateAt(sl, a, M) {
+    const u = Math.min(1, Math.max(0, a / Math.max(1, M))), r0 = sl.rate, r1 = sl.rateEnd;
+    switch (sl.rateType) {
+      case 'accelerate': return r0 + (r1 - r0) * u * u;
+      case 'decelerate': return r0 + (r1 - r0) * (1 - (1 - u) * (1 - u));
+      case 'exponential': return r0 * (r1 / r0) ** u;
+      case 'curve': return r0 + (r1 - r0) * monotoneCurve(curvePoints(sl.curve))(u);
+      default: return r0;
+    }
+  }
+  // S(a): the distance a pixel moves by age a, a = 0 .. M (Float32Array of M + 1).
+  function distanceTable(sl, M) {
+    M = Math.max(1, Math.round(M));
+    const S = new Float32Array(M + 1);
+    for (let a = 1; a <= M; a++) S[a] = S[a - 1] + Math.max(1e-4, rateAt(sl, a - 0.5, M));
+    return S;
+  }
+  // The inverse of S (as the shader does it): the age at distance s, or Infinity beyond S(M).
+  function ageAt(S, s) {
+    const M = S.length - 1;
+    if (s > S[M]) return Infinity;
+    let lo = 0, hi = M;
+    while (lo < hi) { const m = (lo + hi + 1) >> 1; if (S[m] <= s) lo = m; else hi = m - 1; }
+    return lo >= M ? M : lo + (s - S[lo]) / (S[lo + 1] - S[lo]);
+  }
+  // The line in effect px: point L (a pixel centre), line direction e (90° = vertical), scan direction d
+  // (90° clockwise from e; Flip turns it). A history row has len samples; sample i is at L + (i − c) e.
+  function lineGeometry(sl, w, h, len) {
+    const a = sl.angle * Math.PI / 180;
+    const snap = v => Math.abs(v - Math.round(v)) < 1e-9 ? Math.round(v) : v;
+    const e = [snap(Math.cos(a)), snap(Math.sin(a))];
+    let d = [snap(Math.sin(a)), snap(-Math.cos(a))];
+    if (sl.flip) d = [-d[0], -d[1]];
+    const L = [Math.min(w - 1, Math.floor(sl.x * w)) + 0.5, Math.min(h - 1, Math.floor(sl.y * h)) + 0.5];
+    return { L, d, e, len, c: len >> 1 };
+  }
+  // Show line (§17.7): a view setting of the preview, per clip; not saved, not an undo step.
+  const linesShown = new Set();
+
+  // Video map (§17.6): the map frame for effect frame k. end: 'loop' | 'hold' | 'pingpong'.
+  function videoMapFrame(k, count, speed, offset, end) {
+    if (count <= 1) return 0;
+    const m = Math.round(k * speed + offset);
+    if (end === 'hold') return Math.max(0, Math.min(count - 1, m));
+    if (end === 'pingpong') { const p = 2 * (count - 1), r = ((m % p) + p) % p; return r < count ? r : p - r; }
+    return ((m % count) + count) % count;
+  }
+  // The map changes from frame to frame (it is made again each frame).
+  function dynamicMap(p) {
+    const m = p.map, a = m.anim;
+    if (m.source === 'video') return true;
+    if (m.source !== 'builtin') return false;
+    return m.type === 'self' || m.type === 'motion' || !!(a.phaseSpeed || a.rotSpeed || a.pulseAmount || a.seedEvery);
+  }
+
+  // ---------- geometry ----------
+  // The clip's picture size (source px, upright) and whether it can have alpha.
+  function sourceInfo(c) {
+    const s = Store.project.settings;
+    if (c.type === 'text') { const tx = c.text && Gfx.textCanvas(c.text); return tx ? { w: tx.w, h: tx.h, alpha: true } : null; }
+    if (c.type === 'generator') return { w: s.width, h: s.height, alpha: true };
+    const m = Media.forClip(c) || Media.get(c.mediaId);
+    if (!m || !m.width) return null;
+    return { w: m.width, h: m.height, alpha: c.type === 'image' };
+  }
+  // The clip on the same track that ends where c starts (within one frame), or null (§17.3).
+  function clipBefore(c, p = Store.project) {
+    const fps = p.settings.fps;
+    let best = null;
+    for (const x of p.clips) {
+      if (x === c || x.trackId !== c.trackId || x.type === 'audio') continue;
+      const end = Store.clipEnd(x);
+      if (Math.abs(end - c.start) < 0.5 / fps && x.start < c.start) best = x;
+    }
+    return best;
+  }
+  // 2D affine as [a b c d e f]: p = (a*x + c*y + e, b*x + d*y + f).
+  const inv = A => { const det = A.a * A.d - A.b * A.c || 1e-12; return { a: A.d / det, b: -A.b / det, c: -A.c / det, d: A.a / det, e: (A.c * A.f - A.d * A.e) / det, f: (A.b * A.e - A.a * A.f) / det }; };
+  const mul = (A, B) => ({ a: A.a * B.a + A.c * B.b, b: A.b * B.a + A.d * B.b, c: A.a * B.c + A.c * B.d, d: A.b * B.c + A.d * B.d, e: A.a * B.e + A.c * B.f + A.e, f: A.b * B.e + A.d * B.f + A.f });
+  const FLIP = (h, v) => ({ a: h ? -1 : 1, b: 0, c: 0, d: v ? -1 : 1, e: h ? 1 : 0, f: v ? 1 : 0 });
+  // Map from this clip's picture UV to the clip before's picture UV, through both transforms at the cut
+  // (a point that lines up on the screen lines up in the effect). Column-major mat3 for the shader.
+  function prevMapping(c, prev, infoC, infoP) {
+    const s = Store.project.settings, fps = s.fps;
+    const Lc = { fit: c.fit, sw: infoC.w, sh: infoC.h, params: Keys.params(c, c.start) };
+    const Lp = { fit: prev.fit, sw: infoP.w, sh: infoP.h, params: Keys.params(prev, c.start - 1 / fps) };
+    const Ac = mul(Gfx.layerAffine(Lc, s.width, s.height), FLIP(c.flipH, c.flipV));
+    const Ap = mul(Gfx.layerAffine(Lp, s.width, s.height), FLIP(prev.flipH, prev.flipV));
+    const M = mul(inv(Ap), Ac);
+    return { m: new Float32Array([M.a, M.b, 0, M.c, M.d, 0, M.e, M.f, 1]), crop: Gfx.cropRect(Lp.params) };
+  }
+
+  // ---------- GLSL ----------
+  const VS = `#version 300 es
+out vec2 v_uv;
+void main() {
+  vec2 p = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2));
+  v_uv = p;
+  gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);
+}`;
+  // Store write: the source picture (premultiplied, its MP4 rotation), through u_map (target UV -> source
+  // UV), to BT.709 Y (mode 0), CbCr (mode 1) or alpha (mode 2). Outside the source crop: transparent black.
+  const FS_STORE = `#version 300 es
+precision highp float;
+uniform sampler2D u_src;
+uniform int u_rot, u_mode;
+uniform mat3 u_map;
+uniform vec4 u_crop;
+in vec2 v_uv;
+out vec4 o;
+vec2 rotUv(vec2 d) { return u_rot == 1 ? vec2(d.y, 1.0 - d.x) : u_rot == 2 ? 1.0 - d : u_rot == 3 ? vec2(1.0 - d.y, d.x) : d; }
+void main() {
+  vec2 d = (u_map * vec3(v_uv, 1.0)).xy;
+  bool out_ = any(lessThan(d, u_crop.xy)) || any(greaterThan(d, u_crop.zw));
+  vec4 s = out_ ? vec4(0.0) : texture(u_src, rotUv(d));
+  vec3 c = s.a > 0.0 ? clamp(s.rgb / s.a, 0.0, 1.0) : vec3(0.0);
+  float y = dot(c, vec3(0.2126, 0.7152, 0.0722));
+  if (u_mode == 0) o = vec4(y, 0.0, 0.0, 1.0);
+  else if (u_mode == 1) o = vec4((c.b - y) / 1.8556 + 0.5, (c.r - y) / 1.5748 + 0.5, 0.0, 1.0);
+  else o = vec4(s.a, 0.0, 0.0, 1.0);
+}`;
+  // Read the frame store (neofx store.glsl), with alpha.
+  const STORE_GLSL = `
+uniform highp sampler2DArray u_storeY, u_storeC, u_storeA;
+uniform highp isampler2D u_layers;
+uniform int u_n;
+uniform bool u_hasA;
+int layerOf(int k) {
+  if (u_n < 1) return -1;
+  int l = ((k % u_n) + u_n) % u_n;
+  return texelFetch(u_layers, ivec2(l, 0), 0).r == k ? l : -1;
+}
+vec4 frameAt(int k, vec2 uv) {
+  int l = layerOf(k);
+  if (l < 0) return vec4(0.0);
+  float y = texture(u_storeY, vec3(uv, float(l))).r;
+  vec2 c = texture(u_storeC, vec3(uv, float(l))).rg - 0.5;
+  vec3 rgb = clamp(vec3(y + 1.5748 * c.y, y - 0.187324 * c.x - 0.468124 * c.y, y + 1.8556 * c.x), 0.0, 1.0);
+  return vec4(rgb, u_hasA ? texture(u_storeA, vec3(uv, float(l))).r : 1.0);
+}
+float lumaAt(int k, vec2 uv) {
+  int l = layerOf(k);
+  return l < 0 ? 0.0 : texture(u_storeY, vec3(uv, float(l))).r;
+}`;
+  // Map generator (neofx mapgen.frag). u_res: the clip's picture size in source px (so px params and the
+  // look match between the preview and the export). The custom map is an RGBA picture (luma, BT.709).
+  const FS_MAPGEN = `#version 300 es
+precision highp float;
+#define PI 3.14159265359
+${STORE_GLSL}
+uniform vec2 u_res;
+uniform int u_src, u_type, u_t;
+uniform float u_k[12];
+uniform float u_phase, u_rot, u_pulse, u_seed;
+uniform vec2 u_offset, u_tile;
+uniform bool u_mirror;
+uniform sampler2D u_custom;
+uniform vec2 u_csize;
+uniform int u_fit;
+uniform float u_outside, u_scale, u_crot;
+uniform vec2 u_pos, u_flip;
+in vec2 v_uv;
+out vec4 o;
+uint hash3(uvec3 v) {
+  v = v * 1664525u + 1013904223u;
+  v.x += v.y * v.z; v.y += v.z * v.x; v.z += v.x * v.y;
+  v ^= v >> 16u;
+  v.x += v.y * v.z; v.y += v.z * v.x; v.z += v.x * v.y;
+  return v.x ^ v.y ^ v.z;
+}
+float rnd(vec2 cell, float seed) {
+  return float(hash3(uvec3(ivec3(int(floor(cell.x)) + 32768, int(floor(cell.y)) + 32768, int(seed)))) & 0xffffffu) / 16777216.0;
+}
+float vnoise(vec2 p, float seed) {
+  vec2 i = floor(p), f = fract(p);
+  vec2 u = f * f * (3.0 - 2.0 * f);
+  return mix(mix(rnd(i, seed), rnd(i + vec2(1, 0), seed), u.x), mix(rnd(i + vec2(0, 1), seed), rnd(i + vec2(1, 1), seed), u.x), u.y);
+}
+vec2 rnd2(vec2 cell, float seed) { return vec2(rnd(cell, seed), rnd(cell, seed + 7919.0)); }
+float ramp(float s) { return u_phase == 0.0 ? clamp(s, 0.0, 1.0) : fract(s - u_phase); }
+vec2 dir(float deg) { float a = radians(deg); return vec2(cos(a), sin(a)); }
+float builtin(vec2 P) {
+  vec2 R = u_res;
+  float seed = u_k[3] + u_seed;
+  if (u_type == 0) { vec2 d = dir(u_k[0]); float span = abs(R.x * d.x) + abs(R.y * d.y); return ramp(dot(P - vec2(u_k[1], u_k[2]) * R, d) / max(u_k[3] * span, 1e-3) + 0.5); }
+  if (u_type == 1) { vec2 d = dir(u_k[0]); float span = abs(R.x * d.x) + abs(R.y * d.y); return ramp(abs(dot(P - vec2(u_k[1], u_k[2]) * R, d)) / max(0.5 * u_k[3] * span, 1e-3)); }
+  vec2 q = (P - vec2(u_k[0], u_k[1]) * R) / R.y;
+  if (u_type == 2) { q.x /= u_k[3]; return ramp(length(q) / u_k[2]); }
+  if (u_type == 3) { float a = atan(q.y, q.x) - radians(u_k[2]); return fract(a / (2.0 * PI) * u_k[3] - u_phase); }
+  if (u_type == 4) { float a = atan(q.y, q.x); return fract(a / (2.0 * PI) * u_k[2] + length(q) * u_k[3] - u_phase); }
+  if (u_type == 5) {
+    float r = u_k[3];
+    float n = r < 0.5 ? exp2(4.0 - 6.0 * r) : 2.0 - 2.0 * (r - 0.5);
+    vec2 a = abs(q) / u_k[2];
+    float m = max(a.x, a.y);
+    return ramp(m <= 0.0 ? 0.0 : m * pow(pow(a.x / m, n) + pow(a.y / m, n), 1.0 / n));
+  }
+  vec2 uv = P / R;
+  if (u_type == 6) { float v = mix(mix(u_k[0], u_k[1], uv.x), mix(u_k[2], u_k[3], uv.x), uv.y); return u_phase == 0.0 ? v : fract(v - u_phase); }
+  vec2 h = P / R.y;
+  if (u_type == 7) {
+    float f = fract(dot(h, dir(u_k[1])) * u_k[0] - u_phase);
+    float duty = u_k[3];
+    float f2 = f > 0.5 * (1.0 + duty) ? f - 1.0 : f;
+    return clamp(min(f2, duty - f2) / max(u_k[2], 1e-4) + 0.5, 0.0, 1.0);
+  }
+  if (u_type == 8) {
+    vec2 d = dir(u_k[2]);
+    float x = dot(h, d), y = dot(h, vec2(-d.y, d.x));
+    float ph = u_k[3] + u_phase, s = 0.0, n = 0.0;
+    if (u_k[0] > 0.0) { s += sin(2.0 * PI * (u_k[0] * x + ph)); n += 1.0; }
+    if (u_k[1] > 0.0) { s += sin(2.0 * PI * (u_k[1] * y + ph)); n += 1.0; }
+    return 0.5 + 0.5 * s / max(n, 1.0);
+  }
+  if (u_type == 9) { float f = fract(length(q) * u_k[2] - u_phase); return mix(f, 0.5 - 0.5 * cos(2.0 * PI * f), u_k[3]); }
+  if (u_type == 10) {
+    vec2 c = h * u_k[0] + vec2(u_phase, 0.0);
+    float s = sin(PI * c.x) * sin(PI * c.y);
+    return u_k[1] < 1e-4 ? step(0.0, s) : clamp(0.5 + s / (2.0 * u_k[1]), 0.0, 1.0);
+  }
+  if (u_type == 11) {
+    vec2 p = h * u_k[0] + vec2(u_phase, 0.0);
+    float sum = 0.0, amp = 1.0, total = 0.0;
+    for (int i = 0; i < 8; i++) { if (float(i) >= u_k[1]) break; sum += amp * vnoise(p, seed + float(i) * 101.0); total += amp; amp *= u_k[2]; p *= 2.0; }
+    return sum / max(total, 1e-4);
+  }
+  if (u_type == 12) {
+    vec2 p = h * u_k[0] + vec2(u_phase, 0.0);
+    float sum = 0.0, amp = 1.0, total = 0.0;
+    for (int i = 0; i < 8; i++) {
+      if (float(i) >= u_k[1]) break;
+      float n = 1.0 - abs(2.0 * vnoise(p, u_k[2] + u_seed + float(i) * 101.0) - 1.0);
+      sum += amp * n * n; total += amp; amp *= 0.5; p *= 2.0;
+    }
+    return sum / max(total, 1e-4);
+  }
+  if (u_type == 13 || u_type == 14) {
+    vec2 p = h * u_k[0] + vec2(u_phase, 0.0);
+    vec2 i = floor(p);
+    float best = 1e9, val = 0.0;
+    for (int y = -1; y <= 1; y++) for (int x = -1; x <= 1; x++) {
+      vec2 c = i + vec2(x, y);
+      vec2 d = c + rnd2(c, u_k[1] + u_seed) - p;
+      float m = u_type == 13 && u_k[2] > 1.5 ? max(abs(d.x), abs(d.y)) : u_type == 13 && u_k[2] > 0.5 ? abs(d.x) + abs(d.y) : length(d);
+      if (m < best) { best = m; val = rnd(c, u_k[1] + u_seed + 31.0); }
+    }
+    return u_type == 13 ? clamp(best, 0.0, 1.0) : val;
+  }
+  if (u_type == 15) return rnd(floor((P + vec2(u_phase * u_k[0], 0.0)) / vec2(u_k[0], u_k[1])), u_k[2] + u_seed);
+  if (u_type == 16) { float c = u_k[1] > 0.5 ? P.x : P.y; return rnd(vec2(floor(c / u_k[0] + u_phase), 0.0), u_k[2] + u_seed); }
+  if (u_type == 17) {
+    int n = int(u_k[0] + 0.5);
+    ivec2 ip = ivec2(floor(P));
+    int b = 0;
+    for (int i = 0; i < 3; i++) {
+      if (i >= n) break;
+      int sh = n - 1 - i;
+      int x = (ip.x >> i) & 1, y = (ip.y >> i) & 1;
+      b |= ((x ^ y) << (2 * sh + 1)) | (y << (2 * sh));
+    }
+    return u_k[1] > (float(b) + 0.5) / float(1 << (2 * n)) ? 1.0 : 0.0;
+  }
+  if (u_type == 18) return lumaAt(u_t, P / R);
+  if (u_type == 19) {
+    float s = 0.0;
+    int K = int(u_k[1] + 0.5);
+    for (int k = 0; k < 8; k++) {
+      if (k >= K) break;
+      if (layerOf(u_t - k - 1) < 0) break;
+      s += abs(lumaAt(u_t - k, P / R) - lumaAt(u_t - k - 1, P / R));
+    }
+    return clamp(s / float(K) * u_k[0], 0.0, 1.0);
+  }
+  return 0.0;
+}
+float custom(vec2 P) {
+  vec2 R = u_res;
+  vec2 p = P - R * 0.5 - u_pos * R;
+  float a = radians(-u_crot);
+  p = mat2(cos(a), sin(a), -sin(a), cos(a)) * p / max(u_scale, 1e-3);
+  p *= u_flip;
+  vec2 uv;
+  if (u_fit == 2) uv = p / R + 0.5;
+  else {
+    float s = u_fit == 0 ? max(R.x / u_csize.x, R.y / u_csize.y) : min(R.x / u_csize.x, R.y / u_csize.y);
+    uv = p / (u_csize * s) + 0.5;
+  }
+  if (any(lessThan(uv, vec2(0.0))) || any(greaterThan(uv, vec2(1.0)))) return u_outside;
+  vec4 c = texture(u_custom, uv);
+  return dot(c.a > 0.0 ? c.rgb / c.a : vec3(0.0), vec3(0.2126, 0.7152, 0.0722));
+}
+void main() {
+  vec2 R = u_res;
+  vec2 tu = (v_uv + u_offset) * u_tile;
+  vec2 f = fract(tu);
+  if (u_mirror) f = mix(f, 1.0 - f, mod(floor(tu), 2.0));
+  vec2 P = f * R;
+  if (u_src == 1) { o = vec4(custom(P)); return; }
+  vec2 c = R * 0.5;
+  float a = radians(-u_rot);
+  P = c + mat2(cos(a), sin(a), -sin(a), cos(a)) * (P - c) / u_pulse;
+  o = vec4(builtin(P));
+}`;
+  // Map blur, one direction (neofx mapblur.frag).
+  const FS_BLUR = `#version 300 es
+precision highp float;
+uniform highp sampler2D u_in;
+uniform vec2 u_dir;
+uniform float u_radius;
+in vec2 v_uv;
+out vec4 o;
+void main() {
+  ivec2 size = textureSize(u_in, 0);
+  ivec2 p = ivec2(floor(v_uv * vec2(size)));
+  float sigma = max(u_radius * 0.5, 0.5), sum = 0.0, wsum = 0.0;
+  int r = int(ceil(u_radius));
+  for (int i = -64; i <= 64; i++) {
+    if (i < -r || i > r) continue;
+    ivec2 q = clamp(p + ivec2(u_dir) * i, ivec2(0), size - 1);
+    float w = exp(-float(i * i) / (2.0 * sigma * sigma));
+    sum += w * texelFetch(u_in, q, 0).r;
+    wsum += w;
+  }
+  o = vec4(sum / wsum);
+}`;
+  // Map adjust (neofx mapadjust.frag): levels, gamma and contrast, curve, posterize, invert.
+  const FS_ADJUST = `#version 300 es
+precision highp float;
+uniform highp sampler2D u_in, u_curve;
+uniform bool u_useCurve, u_invert;
+uniform float u_black, u_white, u_gamma, u_contrast;
+uniform int u_posterize;
+in vec2 v_uv;
+out vec4 o;
+void main() {
+  float v = texelFetch(u_in, ivec2(floor(v_uv * vec2(textureSize(u_in, 0)))), 0).r;
+  v = clamp((v - u_black) / max(u_white - u_black, 1e-4), 0.0, 1.0);
+  v = pow(v, 1.0 / max(u_gamma, 1e-3));
+  float k = tan((u_contrast + 1.0) * 0.785398);
+  v = clamp((v - 0.5) * k + 0.5, 0.0, 1.0);
+  if (u_useCurve) {
+    float x = v * 255.0, i = floor(min(x, 254.0));
+    v = mix(texelFetch(u_curve, ivec2(int(i), 0), 0).r, texelFetch(u_curve, ivec2(int(i) + 1, 0), 0).r, x - i);
+  }
+  if (u_posterize > 1) v = min(floor(v * float(u_posterize)), float(u_posterize - 1)) / float(u_posterize - 1);
+  if (u_invert) v = 1.0 - v;
+  o = vec4(v);
+}`;
+  // Time Map (neofx timemap.frag + age.glsl + composite.glsl). Output premultiplied RGBA.
+  // Before the clip's start (src < 0): Fill from previous clip (stored frames < 0), the clip's first frame
+  // when there is no clip before, or transparent when Fill is off (§17.6).
+  // Age look and the effect composite (neofx age.glsl + composite.glsl), shared by Time Map and Slit Scan.
+  const LOOK_GLSL = `
+uniform highp sampler2D u_decayCurve;
+uniform int u_decay, u_blendMode, u_tintN;
+uniform float u_opacity, u_decayLen, u_maxAge, u_tintAmount, u_ageBright;
+uniform bool u_comp, u_linear, u_tintOn;
+uniform vec3 u_tint[4];
+float decayAlpha(float age) {
+  float u = age / max(u_decayLen, 1e-3);
+  if (u_decay == 1) return clamp(1.0 - u, 0.0, 1.0);
+  if (u_decay == 2) return exp2(-u);
+  if (u_decay == 3) {
+    float x = clamp(u, 0.0, 1.0) * 255.0, i = floor(min(x, 254.0));
+    return 1.0 - mix(texelFetch(u_decayCurve, ivec2(int(i), 0), 0).r, texelFetch(u_decayCurve, ivec2(int(i) + 1, 0), 0).r, x - i);
+  }
+  return 1.0;
+}
+vec3 ageLook(vec3 c, float age) {
+  float u = clamp(age / max(u_maxAge, 1e-3), 0.0, 1.0);
+  if (u_tintOn) {
+    float x = u * float(u_tintN - 1);
+    int i = min(int(floor(x)), u_tintN - 2);
+    vec3 t = mix(u_tint[i], u_tint[i + 1], x - float(i));
+    c = mix(c, c * t, u_tintAmount);
+  }
+  return clamp(c * mix(1.0, u_ageBright, u), 0.0, 1.0);
+}
+vec3 toLinear(vec3 c) { return mix(c / 12.92, pow((c + 0.055) / 1.055, vec3(2.4)), step(0.04045, c)); }
+vec3 toSrgb(vec3 c) { return mix(c * 12.92, 1.055 * pow(max(c, 0.0), vec3(1.0 / 2.4)) - 0.055, step(0.0031308, c)); }
+float bDodge(float b, float s) { return b == 0.0 ? 0.0 : s >= 1.0 ? 1.0 : min(1.0, b / (1.0 - s)); }
+float bBurn(float b, float s) { return b >= 1.0 ? 1.0 : s == 0.0 ? 0.0 : 1.0 - min(1.0, (1.0 - b) / s); }
+float bHard(float b, float s) { return s <= 0.5 ? b * 2.0 * s : b + (2.0 * s - 1.0) - b * (2.0 * s - 1.0); }
+float bSoft(float b, float s) {
+  if (s <= 0.5) return b - (1.0 - 2.0 * s) * b * (1.0 - b);
+  float d = b <= 0.25 ? ((16.0 * b - 12.0) * b + 4.0) * b : sqrt(b);
+  return b + (2.0 * s - 1.0) * (d - b);
+}
+float bDivide(float b, float s) { return s == 0.0 ? (b == 0.0 ? 0.0 : 1.0) : min(1.0, b / s); }
+float lum(vec3 c) { return dot(c, vec3(0.3, 0.59, 0.11)); }
+vec3 clipColor(vec3 c) {
+  float l = lum(c), n = min(min(c.r, c.g), c.b), x = max(max(c.r, c.g), c.b);
+  if (n < 0.0) c = l + (c - l) * l / (l - n);
+  if (x > 1.0) c = l + (c - l) * (1.0 - l) / (x - l);
+  return c;
+}
+vec3 setLum(vec3 c, float l) { return clipColor(c + (l - lum(c))); }
+float sat(vec3 c) { return max(max(c.r, c.g), c.b) - min(min(c.r, c.g), c.b); }
+vec3 setSat(vec3 c, float s) {
+  float mx = max(max(c.r, c.g), c.b), mn = min(min(c.r, c.g), c.b);
+  if (mx <= mn) return vec3(0.0);
+  return (c - mn) * s / (mx - mn);
+}
+vec3 blendColor(vec3 b, vec3 s, int m) {
+  if (m == 0) return s;
+  if (m == 1) return min(b + s, 1.0);
+  if (m == 2) return b + s - b * s;
+  if (m == 3) return max(b, s);
+  if (m == 4) return vec3(bDodge(b.r, s.r), bDodge(b.g, s.g), bDodge(b.b, s.b));
+  if (m == 5) return vec3(bHard(s.r, b.r), bHard(s.g, b.g), bHard(s.b, b.b));
+  if (m == 6) return vec3(bSoft(b.r, s.r), bSoft(b.g, s.g), bSoft(b.b, s.b));
+  if (m == 7) return vec3(bHard(b.r, s.r), bHard(b.g, s.g), bHard(b.b, s.b));
+  if (m == 8) return b * s;
+  if (m == 9) return min(b, s);
+  if (m == 10) return vec3(bBurn(b.r, s.r), bBurn(b.g, s.g), bBurn(b.b, s.b));
+  if (m == 11) return max(b - s, 0.0);
+  if (m == 12) return abs(b - s);
+  if (m == 13) return b + s - 2.0 * b * s;
+  if (m == 14) return vec3(bDivide(b.r, s.r), bDivide(b.g, s.g), bDivide(b.b, s.b));
+  if (m == 15) return setLum(setSat(s, sat(b)), lum(b));
+  if (m == 16) return setLum(setSat(b, sat(s)), lum(b));
+  if (m == 17) return setLum(s, lum(b));
+  return setLum(b, lum(s));
+}
+vec3 composite(vec3 cb, vec3 cs, float a) {
+  if (u_linear) { cb = toLinear(cb); cs = toLinear(cs); }
+  vec3 r = clamp((1.0 - a) * cb + a * blendColor(cb, cs, u_blendMode), 0.0, 1.0);
+  return u_linear ? toSrgb(r) : r;
+}
+`;
+  const FS_TIMEMAP = `#version 300 es
+precision highp float;
+${STORE_GLSL}
+${LOOK_GLSL}
+uniform highp sampler2D u_map;
+uniform int u_t, u_steps;
+uniform float u_max;
+uniform bool u_frameBlend, u_fill, u_hasPrev;
+uniform vec2 u_shift;
+in vec2 v_uv;
+out vec4 o;
+// Frame k, or the frame that stands for it before the clip's start. a = 0: nothing (transparent).
+vec4 frameFor(int k, vec2 uv) {
+  if (k < 0) {
+    if (!u_fill) return vec4(0.0);
+    if (!u_hasPrev) k = 0;
+  }
+  return frameAt(k, uv);
+}
+void main() {
+  vec2 uv = v_uv;
+  vec4 base = frameAt(u_t, uv);
+  float v = texture(u_map, uv).r;
+  if (u_steps > 1) v = min(floor(v * float(u_steps)), float(u_steps - 1)) / float(u_steps - 1);
+  float d = v * u_max;
+  float src = max(float(u_t) - d, float(u_t) - u_max);
+  vec2 suv = uv + v * u_shift;
+  vec4 c;
+  if (u_frameBlend) {
+    float k0 = floor(src + 1e-3), f = max(src - k0, 0.0);
+    c = frameFor(int(k0), suv);
+    if (f > 1e-3) c = mix(c, frameFor(int(k0) + 1, suv), f);
+  } else c = frameFor(u_t - int(floor(d + 0.5)), suv);
+  vec3 rgb = ageLook(c.rgb, d);
+  float a;
+  if (u_comp) {
+    // Blend over the clip's own picture: not online pixels show it.
+    rgb = composite(base.rgb, rgb, u_opacity * decayAlpha(d) * c.a);
+    a = base.a;
+  } else a = c.a;
+  o = vec4(rgb * a, a);
+}`;
+
+  // Slit history row (neofx slitrow.frag): the pixels of the line of one store layer; Slit width: the mean
+  // of u_width pixels across the line. RGB (not premultiplied) and alpha.
+  const FS_SLITROW = `#version 300 es
+precision highp float;
+uniform highp sampler2DArray u_storeY, u_storeC, u_storeA;
+uniform bool u_hasA;
+uniform float u_layer, u_c;
+uniform vec2 u_res, u_L, u_d, u_e;
+uniform int u_width;
+out vec4 o;
+vec4 px(vec2 p) {
+  vec3 q = vec3(p / u_res, u_layer);
+  float y = texture(u_storeY, q).r;
+  vec2 c = texture(u_storeC, q).rg - 0.5;
+  vec3 rgb = clamp(vec3(y + 1.5748 * c.y, y - 0.187324 * c.x - 0.468124 * c.y, y + 1.8556 * c.x), 0.0, 1.0);
+  float a = u_hasA ? texture(u_storeA, q).r : 1.0;
+  return vec4(rgb * a, a);
+}
+void main() {
+  vec2 q = u_L + (floor(gl_FragCoord.x) - u_c) * u_e;
+  vec4 sum = vec4(0.0);
+  for (int j = 0; j < 16; j++) {
+    if (j >= u_width) break;
+    sum += px(q + u_d * (float(j) - 0.5 * float(u_width - 1)));
+  }
+  sum /= float(u_width);
+  o = vec4(sum.a > 0.0 ? sum.rgb / sum.a : vec3(0.0), sum.a);
+}`;
+  // Slit Scan (neofx slitscan.frag). s: the distance from the line along the scan direction; s < 0 shows the
+  // clip. Time off: the line of frame t. Time on: age a = A(s) (inverse of the distance table S); older than
+  // Max age shows the clip; source frame t − a < 0: Fill from previous clip (rows < 0), the first frame
+  // when there is no clip before, transparent when Fill is off. A row not in the history yet shows the
+  // clip (the preview fills it in). Show line (preview only): the line and an arrow for the scan direction.
+  const FS_SLIT = `#version 300 es
+precision highp float;
+precision highp int;
+${STORE_GLSL}
+${LOOK_GLSL}
+uniform highp sampler2D u_hist, u_S;
+uniform highp isampler2D u_rows;
+uniform vec2 u_res, u_L, u_d, u_e;
+uniform int u_t, u_H, u_M;
+uniform float u_c, u_len, u_lineW, u_arrow;
+uniform bool u_timeOn, u_sharp, u_fill, u_hasPrev, u_line;
+uniform vec4 u_warp;
+uniform vec3 u_wave, u_lineCol;
+in vec2 v_uv;
+out vec4 o;
+vec2 twist(vec2 q) {
+  float th = -u_warp.x * length(q) * u_warp.w, c = cos(th), s = sin(th);
+  return vec2(c * q.x - s * q.y, s * q.x + c * q.y);
+}
+float bend(float u, float s) {
+  u -= u_warp.y * s + u_wave.x * sin(u_wave.y * s + u_wave.z);
+  return u / max(1.0 + u_warp.z * s * u_warp.w, 0.05);
+}
+float S(int i) { return texelFetch(u_S, ivec2(i % 1024, i / 1024), 0).r; }
+float ageOf(float s) {
+  int lo = 0, hi = u_M;
+  for (int k = 0; k < 14; k++) {
+    if (lo >= hi) break;
+    int m = (lo + hi + 1) / 2;
+    if (S(m) <= s) lo = m; else hi = m - 1;
+  }
+  if (lo >= u_M) return float(u_M);
+  return float(lo) + (s - S(lo)) / (S(lo + 1) - S(lo));
+}
+// The history of frame k at x; a = -1: the row is not there yet.
+vec4 row(int k, float x) {
+  if (k < 0) {
+    if (!u_fill) return vec4(0.0);
+    if (!u_hasPrev) k = 0;
+  }
+  int r = ((k % u_H) + u_H) % u_H;
+  if (texelFetch(u_rows, ivec2(r, 0), 0).r != k) return vec4(-1.0);
+  return texture(u_hist, vec2(x, (float(r) + 0.5) / float(u_H)));
+}
+void main() {
+  vec2 uv = v_uv;
+  vec4 base = frameAt(u_t, uv);
+  vec4 res = vec4(base.rgb * base.a, base.a);
+  vec2 p0 = uv * u_res - u_L;
+  vec2 p = twist(p0);
+  float s = dot(p, u_d);
+  if (s >= -1e-3) {
+    s = max(s, 0.0);
+    float x = (bend(dot(p, u_e), s) + u_c + 0.5) / u_len;
+    float a = 0.0;
+    vec4 c = vec4(-1.0);
+    if (!u_timeOn) c = row(u_t, x);
+    else if (s <= S(u_M)) {
+      a = ageOf(s);
+      float src = float(u_t) - a;
+      if (u_sharp) c = row(int(floor(src + 0.5)), x);
+      else {
+        float k0 = floor(src), f = src - k0;
+        c = row(int(k0), x);
+        vec4 c1 = f > 0.0 ? row(int(k0) + 1, x) : c;
+        if (c.a < 0.0) c = c1;
+        else if (c1.a >= 0.0) c = mix(c, c1, f);
+      }
+    }
+    if (c.a >= 0.0) {
+      vec3 rgb = ageLook(c.rgb, a);
+      float al;
+      if (u_comp) { rgb = composite(base.rgb, rgb, u_opacity * decayAlpha(a) * c.a); al = base.a; }
+      else al = c.a;
+      res = vec4(rgb * al, al);
+    }
+  }
+  if (u_line) {
+    float along = dot(p0, u_d), across = abs(dot(p0, u_e));
+    if (abs(along) < u_lineW || (along >= 0.0 && along <= u_arrow && across <= (u_arrow - along) * 0.45)) res = vec4(u_lineCol, 1.0);
+  }
+  o = res;
+}`;
+
+  // ---------- renderer (one per WebGL2 context) ----------
+  const STORE_MAX = 1000;
+  const AHEAD = 6;
+  const budget = () => (navigator.deviceMemory && navigator.deviceMemory <= 4) || /Android|iPhone|iPad/.test(navigator.userAgent) ? 384 << 20 : 1024 << 20;
+
+  function renderer(gl, opts = {}) {
+    let P = null, vao = null;
+    const states = new Map();          // clip id -> state
+    const maxShort = opts.maxShort || 540;
+    const preview = !!opts.preview;
+    const floatMap = !!gl.getExtension('EXT_color_buffer_float');
+
+    function shader(type, src) {
+      const s = gl.createShader(type);
+      gl.shaderSource(s, src); gl.compileShader(s);
+      if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error('Fx shader: ' + gl.getShaderInfoLog(s));
+      return s;
+    }
+    function program(fs) {
+      const pr = gl.createProgram();
+      gl.attachShader(pr, shader(gl.VERTEX_SHADER, VS));
+      gl.attachShader(pr, shader(gl.FRAGMENT_SHADER, fs));
+      gl.linkProgram(pr);
+      if (!gl.getProgramParameter(pr, gl.LINK_STATUS)) throw new Error('Fx program: ' + gl.getProgramInfoLog(pr));
+      const cache = new Map();
+      const u = name => { if (!cache.has(name)) cache.set(name, gl.getUniformLocation(pr, name)); return cache.get(name); };
+      return { pr, u };
+    }
+    function programs() {
+      if (P) return P;
+      P = { store: program(FS_STORE), mapgen: program(FS_MAPGEN), blur: program(FS_BLUR), adjust: program(FS_ADJUST), timemap: program(FS_TIMEMAP) };
+      vao = gl.createVertexArray();
+      return P;
+    }
+    // The Slit Scan programs are made the first time a clip uses it.
+    function slitPrograms() {
+      const p = programs();
+      if (!p.slit) { p.slitrow = program(FS_SLITROW); p.slit = program(FS_SLIT); }
+      return p;
+    }
+    // Texture creation and uploads happen on a spare unit: binding there leaves the units of a pass alone.
+    function scratch(fn) {
+      const was = gl.getParameter(gl.ACTIVE_TEXTURE);
+      gl.activeTexture(gl.TEXTURE15);
+      try { return fn(); } finally { gl.activeTexture(was); }
+    }
+    function tex2D(internal, format, type, w, h, data = null, filter = gl.LINEAR) { return scratch(() => tex2Dnow(internal, format, type, w, h, data, filter)); }
+    function tex2Dnow(internal, format, type, w, h, data, filter) {
+      const t = gl.createTexture();
+      gl.bindTexture(gl.TEXTURE_2D, t);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, filter);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, filter);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      gl.texImage2D(gl.TEXTURE_2D, 0, internal, w, h, 0, format, type, data);
+      return t;
+    }
+    function texArray(internal, w, h, n) { return scratch(() => texArrayNow(internal, w, h, n)); }
+    function texArrayNow(internal, w, h, n) {
+      const t = gl.createTexture();
+      gl.bindTexture(gl.TEXTURE_2D_ARRAY, t);
+      gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      gl.texStorage3D(gl.TEXTURE_2D_ARRAY, 1, internal, w, h, n);
+      return t;
+    }
+    function target(tex) {
+      const fb = gl.createFramebuffer();
+      gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+      return { tex, fb };
+    }
+    const mapFormat = () => floatMap ? [gl.R16F, gl.RED, gl.HALF_FLOAT] : [gl.R8, gl.RED, gl.UNSIGNED_BYTE];
+    const curveTex = name => tex2D(gl.R32F, gl.RED, gl.FLOAT, 256, 1, curveTable(name), gl.NEAREST);
+
+    // The size of the effect picture: the source shape, short side at most maxShort (preview) or the
+    // project's short side (export), never above the source.
+    function sizeFor(info) {
+      const s = Store.project.settings;
+      const cap = preview ? maxShort : Math.min(s.width, s.height);
+      const k = Math.min(1, cap / Math.min(info.w, info.h));
+      return [Math.max(2, Math.round(info.w * k / 2) * 2), Math.max(2, Math.round(info.h * k / 2) * 2)];
+    }
+
+    function freeState(st) {
+      for (const t of [st.Y, st.C, st.A, st.layerTex, st.out && st.out.tex, st.raw && st.raw.tex, st.map && st.map.tex, st.mapTmp && st.mapTmp.tex, st.mapAdj && st.mapAdj.tex, st.curve, st.decay, st.custom, st.srcTex]) if (t) gl.deleteTexture(t);
+      for (const f of [st.out, st.raw, st.map, st.mapTmp, st.mapAdj]) if (f) gl.deleteFramebuffer(f.fb);
+      if (st.fbs) for (const f of st.fbs) gl.deleteFramebuffer(f);
+      for (const s of Object.values(st.streams)) if (s && s.close) s.close();
+      if (st.slit) { for (const t of [st.slit.hist.tex, st.slit.rowsTex, st.slit.Stex]) if (t) gl.deleteTexture(t); gl.deleteFramebuffer(st.slit.hist.fb); }
+      if (st.mapFrames) for (const x of st.mapFrames.values()) x.bmp.close();
+      st.dead = true;
+    }
+    function drop(id) { const st = states.get(id); if (st) { freeState(st); states.delete(id); } if (mdec) mdec.drop(id); }
+
+    // State of clip c, made again when its picture size, depth or source changes.
+    function stateFor(c) {
+      const info = sourceInfo(c);
+      if (!info) return null;
+      const [W, H] = sizeFor(info);
+      const D = maxDelayOf(c);
+      const prev = c.effect.params.fill ? clipBefore(c) : null;
+      const slit = c.effect.kind === 'slitscan';
+      const motion = !slit && c.effect.params.map.source === 'builtin' && c.effect.params.map.type === 'motion' ? 8 : 0;
+      const frameBytes = W * H * (info.alpha ? 2.5 : 1.5);
+      const maxLayers = Math.min(gl.getParameter(gl.MAX_ARRAY_TEXTURE_LAYERS), STORE_MAX, Math.max(3, Math.floor(budget() / frameBytes)));
+      // The delay window, 2 spare slots and AHEAD frames that playback loads before the clock.
+      const N = Math.min(maxLayers, Math.max(D, motion) + 3 + AHEAD);
+      const srcKey = `${c.type}:${c.mediaId}:${c.reversed}:${c.speed}:${c.inPoint}:${c.start}:${info.w}x${info.h}:${c.type === 'text' ? JSON.stringify(c.text) : c.type === 'generator' ? JSON.stringify(c.gen) : ''}`;
+      const prevKey = prev ? `${prev.id}:${prev.type}:${prev.mediaId}:${prev.reversed}:${prev.speed}:${prev.inPoint}:${prev.start}:${prev.fit}:${prev.flipH}:${prev.flipV}:${JSON.stringify(Keys.params(prev, c.start - 1 / Store.fps()))}:${c.fit}:${c.flipH}:${c.flipV}:${JSON.stringify(Keys.params(c, c.start))}:${c.text ? JSON.stringify(c.text) : ''}:${prev.text ? JSON.stringify(prev.text) : ''}:${prev.gen ? JSON.stringify(prev.gen) : ''}` : '';
+      // Slit Scan: the history (one row of line pixels for each frame, row = frame mod rows): the clip's frames
+      // and Max age frames before it (Fill), at most 4096 rows and a quarter of the memory budget.
+      let rows = 0, len = 0;
+      if (slit) {
+        const maxTex = gl.getParameter(gl.MAX_TEXTURE_SIZE);
+        len = Math.min(maxTex, 2 * Math.ceil(Math.hypot(W, H)) + 4);
+        const frames = Math.ceil((Store.clipEnd(c) - c.start) * Store.fps()) + (prev ? Math.round(c.effect.params.maxAge) : 0) + AHEAD + 2;
+        rows = Math.max(AHEAD + 8, Math.min(MAX_HISTORY, maxTex, Math.floor(budget() / 4 / (len * 4)), Math.ceil(frames / 256) * 256));
+      }
+      const key = `${W}x${H}:${N}:${info.alpha}:${srcKey}|${prevKey}|${Store.fps()}|${c.effect.kind}:${rows}`;
+      let st = states.get(c.id);
+      if (st && st.key === key) { st.used = performance.now(); return st; }
+      if (st) freeState(st);
+      programs();
+      // (Slit Scan: one more layer, the staging layer of frames that only write their history row.)
+      const depth = N + (slit ? 1 : 0);
+      st = {
+        key, W, H, N, D: Math.min(D, N - 3), alpha: info.alpha, info, prev, sw: info.w, sh: info.h,
+        Y: texArray(gl.R8, W, H, depth), C: texArray(gl.RG8, W >> 1, H >> 1, depth), A: info.alpha ? texArray(gl.R8, W, H, depth) : null,
+        frames: new Int32Array(N).fill(-0x7fffffff), layerTex: null, streams: {}, fbs: [gl.createFramebuffer(), gl.createFramebuffer(), gl.createFramebuffer()],
+        out: null, map: null, mapTmp: null, mapAdj: null, mapKey: '', shownK: null, outKey: '', curve: null, curveName: '', decay: null, decayName: '',
+        custom: null, customKey: '', customSize: [1, 1], srcTex: null, used: performance.now(), filling: null, want: null, lead: 6, head: null, playing: false, limited: D > N - 3,
+        bytes: frameBytes * depth + rows * len * 4
+      };
+      if (slit) {
+        slitPrograms();
+        st.slit = {
+          len, H: rows, maxM: rows - AHEAD - 3, rowFrame: new Int32Array(rows).fill(-0x7fffffff), ver: 0,
+          hist: target(tex2D(gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, len, rows)), rowsTex: null, Stex: null,
+          geoKey: '', geo: null, width: 1, sKey: '', M: 1
+        };
+        st.slit.rowsTex = tex2D(gl.R32I, gl.RED_INTEGER, gl.INT, rows, 1, st.slit.rowFrame, gl.NEAREST);
+        st.limited = c.effect.params.time && c.effect.params.maxAge > st.slit.maxM;
+      }
+      st.layerTex = tex2D(gl.R32I, gl.RED_INTEGER, gl.INT, N, 1, st.frames, gl.NEAREST);
+      st.out = target(tex2D(gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, W, H));
+      const [mi, mf, mt] = mapFormat();
+      st.map = target(tex2D(mi, mf, mt, W, H, null, gl.NEAREST));
+      st.mapTmp = target(tex2D(mi, mf, mt, W, H, null, gl.NEAREST));
+      st.mapAdj = target(tex2D(mi, mf, mt, W, H, null, gl.LINEAR));
+      st.srcTex = tex2D(gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, 1, 1);
+      states.set(c.id, st);
+      return st;
+    }
+    const has = (st, k) => st.frames[((k % st.N) + st.N) % st.N] === k;
+
+    // ---------- frame sources ----------
+    // The picture of clip x at timeline time t: { src, rot, premul } (the stream owns a video frame until its next call).
+    async function picture(st, x, t, slot) {
+      const fps = Store.fps();
+      if (x.type === 'text') return x.text ? { src: Gfx.textCanvas(x.text).canvas, rot: 0, premul: true } : null;
+      if (x.type === 'generator') {
+        const s = Store.project.settings;
+        return x.gen ? { src: Gfx.genCanvas(x, Math.max(0, t - x.start) + x.inPoint, s.width, s.height, 'fx:' + x.id).canvas, rot: 0, premul: true } : null;
+      }
+      const m = Media.forClip(x) || Media.get(x.mediaId);
+      if (!m) return null;
+      if (x.type === 'image') { await Media.bitmapReady(m); const b = Media.bitmap(m); return b ? { src: b, rot: 0, premul: false } : null; }
+      let s = st.streams[slot];
+      if (!s || s.m !== m) {
+        if (s) s.close();
+        s = await Codec.videoSource(m);
+        // Freed while opening: close the new decoder (nothing else will).
+        if (st.dead) { s.close(); return null; }
+        s.m = m; st.streams[slot] = s;
+      }
+      const f = await s.frameAt(Math.max(0, Engine.sourceTime(x, Math.min(t, Store.clipEnd(x) - 0.5 / fps), m)));
+      return f ? { src: f, rot: s.rot || 0, premul: false } : null;
+    }
+    const IDENT = new Float32Array([1, 0, 0, 0, 1, 0, 0, 0, 1]);
+    // Write picture pic into store frame k. map: target UV -> source UV (frames of the clip before).
+    function writeFrame(st, k, pic, map = IDENT, crop = [0, 0, 1, 1], staging = false) {
+      const p = programs();
+      gl.bindVertexArray(vao);
+      gl.disable(gl.BLEND); gl.disable(gl.SCISSOR_TEST);
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, st.srcTex);
+      gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, !!pic.premul);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, pic.src);
+      gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+      const layer = staging ? st.N : ((k % st.N) + st.N) % st.N;
+      gl.useProgram(p.store.pr);
+      gl.uniform1i(p.store.u('u_src'), 0);
+      gl.uniform1i(p.store.u('u_rot'), (pic.rot || 0) / 90 | 0);
+      gl.uniformMatrix3fv(p.store.u('u_map'), false, map);
+      gl.uniform4fv(p.store.u('u_crop'), crop);
+      const pass = (arr, w, h, mode, fb) => {
+        gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
+        gl.framebufferTextureLayer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, arr, 0, layer);
+        gl.viewport(0, 0, w, h);
+        gl.uniform1i(p.store.u('u_mode'), mode);
+        gl.drawArrays(gl.TRIANGLES, 0, 3);
+      };
+      pass(st.Y, st.W, st.H, 0, st.fbs[0]);
+      pass(st.C, st.W >> 1, st.H >> 1, 1, st.fbs[1]);
+      if (st.A) pass(st.A, st.W, st.H, 2, st.fbs[2]);
+      if (!staging) {
+        st.frames[layer] = k;
+        gl.bindTexture(gl.TEXTURE_2D, st.layerTex);
+        gl.texSubImage2D(gl.TEXTURE_2D, 0, layer, 0, 1, 1, gl.RED_INTEGER, gl.INT, new Int32Array([k]));
+      }
+      if (st.slit && st.slit.geo) writeRow(st, k, layer);
+    }
+    // ---------- Slit Scan history (neofx gpu/slit.js) ----------
+    const hasRow = (st, k) => { const sl = st.slit; return sl.rowFrame[((k % sl.H) + sl.H) % sl.H] === k; };
+    // Write the history row of frame k from store layer `layer`.
+    function writeRow(st, k, layer) {
+      const sl = st.slit, g = sl.geo, q = slitPrograms().slitrow;
+      const r = ((k % sl.H) + sl.H) % sl.H;
+      gl.bindVertexArray(vao);
+      gl.disable(gl.BLEND); gl.disable(gl.SCISSOR_TEST);
+      gl.useProgram(q.pr);
+      gl.activeTexture(gl.TEXTURE3); gl.bindTexture(gl.TEXTURE_2D_ARRAY, st.Y);
+      gl.activeTexture(gl.TEXTURE4); gl.bindTexture(gl.TEXTURE_2D_ARRAY, st.C);
+      gl.activeTexture(gl.TEXTURE5); gl.bindTexture(gl.TEXTURE_2D_ARRAY, st.A || st.Y);
+      gl.uniform1i(q.u('u_storeY'), 3); gl.uniform1i(q.u('u_storeC'), 4); gl.uniform1i(q.u('u_storeA'), 5);
+      gl.uniform1i(q.u('u_hasA'), st.A ? 1 : 0);
+      gl.uniform1f(q.u('u_layer'), layer);
+      gl.uniform2f(q.u('u_res'), st.W, st.H);
+      gl.uniform2f(q.u('u_L'), g.L[0], g.L[1]); gl.uniform2f(q.u('u_d'), g.d[0], g.d[1]); gl.uniform2f(q.u('u_e'), g.e[0], g.e[1]);
+      gl.uniform1f(q.u('u_c'), g.c);
+      gl.uniform1i(q.u('u_width'), sl.width);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, sl.hist.fb);
+      gl.viewport(0, r, sl.len, 1);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+      sl.rowFrame[r] = k;
+      sl.ver++;
+      scratch(() => { gl.bindTexture(gl.TEXTURE_2D, sl.rowsTex); gl.texSubImage2D(gl.TEXTURE_2D, 0, r, 0, 1, 1, gl.RED_INTEGER, gl.INT, new Int32Array([k])); });
+    }
+    // The line (and slit width) of the settings: a change empties the history; the rows of the frames in
+    // the store are written again at once, the others by the fill.
+    const slitWidth = (c, st) => Math.max(1, Math.min(16, Math.round(c.effect.params.width * st.W / st.sw)));
+    const geoKeyOf = (c, st) => { const P = c.effect.params; return JSON.stringify([P.x, P.y, P.angle, P.flip, slitWidth(c, st)]); };
+    function slitSync(c, st) {
+      const P = c.effect.params, sl = st.slit;
+      const key = geoKeyOf(c, st);
+      if (key === sl.geoKey) return;
+      sl.geoKey = key; sl.width = slitWidth(c, st);
+      sl.geo = lineGeometry(P, st.W, st.H, sl.len);
+      sl.rowFrame.fill(-0x7fffffff);
+      scratch(() => { gl.bindTexture(gl.TEXTURE_2D, sl.rowsTex); gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, sl.H, 1, gl.RED_INTEGER, gl.INT, sl.rowFrame); });
+      const order = [];
+      st.frames.forEach((k, l) => { if (k > -0x7fffffff) order.push([k, l]); });
+      order.sort((a, b) => a[0] - b[0]);
+      for (const [k, l] of order) writeRow(st, k, l);
+      sl.ver++;
+    }
+    // Max age in frames, as the history allows.
+    const slitM = (c, st) => Math.max(1, Math.min(Math.round(c.effect.params.maxAge), st.slit.maxM));
+    // The frames whose history rows frame k needs (ascending), not counting k itself.
+    function slitRows(c, st, k) {
+      const P = c.effect.params, out = [];
+      if (!P.time) return out;
+      const lo = Math.max(k - slitM(c, st), st.prev ? -Infinity : 0);
+      for (let i = lo; i < k; i++) if (!hasRow(st, i)) out.push(i);
+      return out;
+    }
+    // Store frame k of clip c (k < 0: a frame of the clip before, at the same distance from the cut).
+    async function loadFrame(c, st, k, staging = false) {
+      const fps = Store.fps();
+      if (k >= 0) {
+        const pic = await picture(st, c, c.start + k / fps, 'own');
+        if (pic && !st.dead) writeFrame(st, k, pic, IDENT, [0, 0, 1, 1], staging);
+        return;
+      }
+      const prev = st.prev;
+      if (!prev) return;
+      const info = sourceInfo(prev);
+      if (!info) return;
+      const t = Math.max(prev.start, c.start + k / fps);
+      const pic = await picture(st, prev, t, 'prev');
+      if (!pic || st.dead) return;
+      const pm = prevMapping(c, prev, st.info, info);
+      writeFrame(st, k, pic, pm.m, pm.crop, staging);
+    }
+    // The frames the effect needs at frame k: k − D .. k (and the frames of the motion map).
+    function needed(c, st, k) {
+      const lo = k - Math.max(st.D, c.effect.params.map.type === 'motion' ? 8 : 0);
+      const out = [];
+      for (let i = st.prev ? lo : Math.max(lo, 0); i <= k; i++) if (!has(st, i)) out.push(i);
+      return out;
+    }
+    const frameOfTime = (c, t) => Math.max(0, Math.round((t - c.start) * Store.fps()));
+
+    // ---------- Datamosh (§17.10): the codec worker makes the picture, uploaded to st.out ----------
+    let mdec = null;
+    const moshDec = () => mdec || (mdec = Mosh.decoder());
+    // The state of Datamosh clip c (its proxy made), or null.
+    function moshState(c) {
+      const p = Mosh.proxy(c);
+      if (!p || !p.done) return null;
+      const key = 'mosh:' + p.key;
+      let st = states.get(c.id);
+      if (st && st.key === key) { st.used = performance.now(); return st; }
+      if (st) freeState(st);
+      st = { key, mosh: true, W: p.w, H: p.h, N: 0, D: 0, frames: [], streams: {}, out: target(tex2D(gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, p.w, p.h)),
+        shown: null, want: 0, filling: null, used: performance.now(), bytes: p.w * p.h * 4, onFrame: null };
+      states.set(c.id, st);
+      return st;
+    }
+    const moshKey = (c, k) => k + '|' + moshDec().refKey(c);
+    function moshUpload(st, r) {
+      scratch(() => {
+        gl.bindTexture(gl.TEXTURE_2D, st.out.tex);
+        gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+        gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, r.w, r.h, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(r.rgba));
+        gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4);
+      });
+    }
+    async function moshFrame(c, st, k) {
+      const key = moshKey(c, k);
+      if (st.shown === key) return;
+      const r = await moshDec().render(c, k);
+      if (st.dead) return;
+      moshUpload(st, r);
+      st.shown = moshKey(c, r.k);
+    }
+    function moshPump(c, t, onFrame) {
+      const st = moshState(c);
+      if (!st) return;
+      st.want = frameOfTime(c, t); st.onFrame = onFrame;
+      if (st.filling) return;
+      const run = (async () => {
+        try {
+          for (;;) {
+            const k = st.want;
+            if (st.dead || st.shown === moshKey(c, k)) return;
+            await moshFrame(c, st, k);
+            if (st.onFrame) st.onFrame();
+          }
+        } catch (e) { console.warn('Datamosh', e); }
+      })();
+      st.filling = run;
+      run.then(() => { if (st.filling === run) st.filling = null; });
+    }
+
+    // Export (and tests): every frame the effect needs at time t, in order. Waits for them.
+    async function prepare(c, t) {
+      if (c.effect.kind === 'datamosh') {
+        await Mosh.ready(c);
+        const st = moshState(c);
+        if (st) { if (st.filling) await st.filling; await moshFrame(c, st, frameOfTime(c, t)); }
+        return;
+      }
+      const st = stateFor(c);
+      if (!st) return;
+      const k = frameOfTime(c, t);
+      if (st.slit) {
+        // The history rows in order (the decoder goes forward), then frame k itself (the store and its row).
+        slitSync(c, st);
+        for (const i of slitRows(c, st, k)) { if (st.dead) return; await loadFrame(c, st, i, true); }
+        if (!has(st, k) || !hasRow(st, k)) await loadFrame(c, st, k);
+        st.want = k;
+        return;
+      }
+      // Frames in order (the decoder goes forward); the frames before the cut come from the clip before.
+      for (const i of needed(c, st, k)) { if (st.dead) return; await loadFrame(c, st, i); }
+      await prepareMap(c, st, k);
+      st.want = k;
+    }
+    // Preview: start filling the frames for time t (and a few ahead while playing) in the background.
+    // onFrame is called after each new frame (the preview draws again).
+    function pump(c, t, playing, onFrame) {
+      if (c.effect.kind === 'datamosh') { moshPump(c, t, onFrame); return; }
+      const st = stateFor(c);
+      if (!st) return;
+      const k = frameOfTime(c, t);
+      st.want = k; st.playing = playing; st.onFrame = onFrame;
+      if (!playing) st.lead = 6;
+      if (st.filling) return;
+      if (st.slit) { pumpSlit(c, st); return; }
+      // The flag is cleared after the assignment (a loop with nothing to do ends before it).
+      const run = (async () => {
+        try {
+          const complete = j => has(st, j) && !needed(c, st, j).length;
+          for (;;) {
+            if (st.dead) return;
+            const kk = st.want, last = Math.max(0, Math.ceil((Store.clipEnd(c) - c.start) * Store.fps()) - 1);
+            if (c.effect.params.map.source === 'video' && !(st.mapFrames && st.mapFrames.has(kk))) { await prepareMap(c, st, kk); if (st.onFrame) st.onFrame(); }
+            let target, list;
+            if (!st.playing) { target = kk; list = needed(c, st, kk); st.head = null; }
+            else if (st.head != null && st.head >= kk && complete(st.head)) {
+              // Playing and ahead of the clock: slide on one frame at a time, a few frames ahead.
+              const win = Math.max(st.D, c.effect.params.map.type === 'motion' ? 8 : 0);
+              if (st.head >= last || st.head >= kk + Math.max(0, Math.min(AHEAD, st.N - 3 - win))) { await new Promise(r => setTimeout(r, 15)); continue; }
+              target = st.head + 1; list = needed(c, st, target);
+            } else {
+              // Playing, behind the clock (or just started): jump ahead by a lead that grows while loading
+              // falls behind; the preview shows the newest complete frame meanwhile.
+              target = Math.min(last, kk + st.lead); list = needed(c, st, target);
+            }
+            if (!list.length) { if (st.playing) { st.head = target; continue; } return; }
+            let done = true;
+            for (const i of list) {
+              // A seek (back, or past the batch) starts again from the new target.
+              if (st.dead || st.want < kk || (!st.playing && st.want !== kk)) { done = false; break; }
+              await loadFrame(c, st, i);
+              if (st.onFrame) st.onFrame();
+            }
+            if (st.playing && done) {
+              if (list.length > 1 && st.want > target) st.lead = Math.min(90, st.lead * 2);
+              st.head = target;
+            }
+          }
+        } catch (e) { console.warn('Fx fill', e); }
+      })();
+      st.filling = run;
+      run.then(() => { if (st.filling === run) st.filling = null; });
+    }
+
+    // Slit Scan preview fill. Paused: frame k first, then the history rows of its trail (oldest first).
+    // Playing: frames on from the clock (each writes its row); a playhead that falls behind jumps ahead.
+    // Rows left out by a jump are filled when playback stops.
+    function pumpSlit(c, st) {
+      const run = (async () => {
+        try {
+          for (;;) {
+            if (st.dead) return;
+            slitSync(c, st);
+            const kk = st.want, last = Math.max(0, Math.ceil((Store.clipEnd(c) - c.start) * Store.fps()) - 1);
+            if (!st.playing) {
+              st.head = null;
+              if (!has(st, kk) || !hasRow(st, kk)) { await loadFrame(c, st, kk); if (st.onFrame) st.onFrame(); continue; }
+              const list = slitRows(c, st, kk), gk = st.slit.geoKey;
+              if (!list.length) return;
+              for (const i of list) {
+                // A seek, play or a new line starts again.
+                if (st.dead || st.playing || st.want !== kk || geoKeyOf(c, st) !== gk) break;
+                await loadFrame(c, st, i, true);
+                if (st.onFrame) st.onFrame();
+              }
+              continue;
+            }
+            let target;
+            if (st.head != null && st.head >= kk && has(st, st.head)) {
+              if (st.head >= last || st.head >= kk + AHEAD - 1) { await new Promise(r => setTimeout(r, 15)); continue; }
+              target = st.head + 1;
+            } else target = Math.min(last, kk + st.lead);
+            if (!has(st, target) || !hasRow(st, target)) await loadFrame(c, st, target);
+            if (st.onFrame) st.onFrame();
+            if (st.want > target && st.head !== target - 1) st.lead = Math.min(90, st.lead * 2);
+            st.head = target;
+          }
+        } catch (e) { console.warn('Fx slit fill', e); }
+      })();
+      st.filling = run;
+      run.then(() => { if (st.filling === run) st.filling = null; });
+    }
+
+    // ---------- render ----------
+    function draw(fb, w, h) { gl.bindFramebuffer(gl.FRAMEBUFFER, fb); gl.viewport(0, 0, w, h); gl.drawArrays(gl.TRIANGLES, 0, 3); }
+    function bindStore(p, st) {
+      gl.activeTexture(gl.TEXTURE3); gl.bindTexture(gl.TEXTURE_2D_ARRAY, st.Y);
+      gl.activeTexture(gl.TEXTURE4); gl.bindTexture(gl.TEXTURE_2D_ARRAY, st.C);
+      gl.activeTexture(gl.TEXTURE5); gl.bindTexture(gl.TEXTURE_2D_ARRAY, st.A || st.Y);
+      gl.activeTexture(gl.TEXTURE6); gl.bindTexture(gl.TEXTURE_2D, st.layerTex);
+      gl.uniform1i(p.u('u_storeY'), 3); gl.uniform1i(p.u('u_storeC'), 4); gl.uniform1i(p.u('u_storeA'), 5); gl.uniform1i(p.u('u_layers'), 6);
+      gl.uniform1i(p.u('u_n'), st.N);
+      gl.uniform1i(p.u('u_hasA'), st.A ? 1 : 0);
+    }
+    // The custom (image or video) map picture for frame k: an RGBA texture.
+    function customMap(c, st, k) {
+      const M = c.effect.params.map, m = M.mediaId && Media.get(M.mediaId);
+      if (!m) return false;
+      if (M.source === 'image') {
+        const b = Media.bitmap(m);
+        if (!b) { Media.bitmapReady(m).then(() => st.onFrame && st.onFrame()); return false; }
+        if (st.customKey !== 'i:' + m.id) {
+          if (!st.custom) st.custom = tex2D(gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, 1, 1);
+          scratch(() => { gl.bindTexture(gl.TEXTURE_2D, st.custom); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, b); });
+          st.customKey = 'i:' + m.id; st.customSize = [m.width, m.height];
+        }
+        return true;
+      }
+      // Video map: decoded frames, kept per frame number (small cache), filled by prepareMap().
+      const mf = st.mapFrames && st.mapVideoKey === `${m.id}:${M.speed}:${M.offset}:${M.end}` && st.mapFrames.get(k);
+      if (!mf) return false;
+      if (!st.custom) st.custom = tex2D(gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, 1, 1);
+      if (st.customKey !== 'v:' + m.id + ':' + mf.i) {
+        scratch(() => { gl.bindTexture(gl.TEXTURE_2D, st.custom); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, mf.bmp); });
+        st.customKey = 'v:' + m.id + ':' + mf.i; st.customSize = [m.width, m.height];
+      }
+      return true;
+    }
+    // Video map frames: decoded into small bitmaps (the short side at most 270 px).
+    async function prepareMap(c, st, k) {
+      const M = c.effect.params.map, m = M.source === 'video' && M.mediaId && Media.get(M.mediaId);
+      if (!m) return;
+      const vk = `${m.id}:${M.speed}:${M.offset}:${M.end}`;
+      if (!st.mapFrames || st.mapVideoKey !== vk) { if (st.mapFrames) for (const x of st.mapFrames.values()) x.bmp.close(); st.mapFrames = new Map(); st.mapVideoKey = vk; }
+      if (st.mapFrames.has(k)) return;
+      const fps = Store.fps(), count = Math.max(1, Math.round((m.duration || 0) * fps));
+      const i = videoMapFrame(k, count, M.speed, M.offset, M.end);
+      let s = st.streams.map;
+      if (!s || s.m !== m) {
+        if (s) s.close();
+        s = await Codec.videoSource(m);
+        if (st.dead) { s.close(); return; }
+        s.m = m; st.streams.map = s;
+      }
+      const f = await s.frameAt(i / fps);
+      if (!f || st.dead) return;
+      const sc = Math.min(1, 270 / Math.min(m.width, m.height));
+      const cv = new OffscreenCanvas(Math.max(1, Math.round(m.width * sc)), Math.max(1, Math.round(m.height * sc)));
+      const g = cv.getContext('2d');
+      const rot = s.rot || 0;
+      g.translate(cv.width / 2, cv.height / 2); g.rotate(rot * Math.PI / 180);
+      const dw = rot % 180 ? cv.height : cv.width, dh = rot % 180 ? cv.width : cv.height;
+      g.drawImage(f, -dw / 2, -dh / 2, dw, dh);
+      const bmp = cv.transferToImageBitmap();
+      st.mapFrames.set(k, { i, bmp });
+      for (const key of [...st.mapFrames.keys()]) if (st.mapFrames.size > 12 && key !== k) { st.mapFrames.get(key).bmp.close(); st.mapFrames.delete(key); }
+    }
+    // The map of frame k into st.mapAdj (made again only when it changes).
+    function renderMap(c, st, k) {
+      const p = programs(), E = c.effect.params, M = E.map, A = M.adjust, an = M.anim;
+      const custom = M.source !== 'builtin';
+      const haveCustom = custom && customMap(c, st, k);
+      const key = JSON.stringify([M, st.W, st.H, dynamicMap(E) ? k : 0, st.customKey, haveCustom]) + (M.type === 'self' || M.type === 'motion' ? st.frames.join(',') : '');
+      if (key === st.mapKey) return;
+      st.mapKey = key;
+      gl.bindVertexArray(vao);
+      gl.disable(gl.BLEND); gl.disable(gl.SCISSOR_TEST);
+      const g = p.mapgen;
+      gl.useProgram(g.pr);
+      bindStore(g, st);
+      gl.uniform2f(g.u('u_res'), st.sw, st.sh);
+      gl.uniform1i(g.u('u_t'), k);
+      gl.uniform2f(g.u('u_offset'), A.offsetX, A.offsetY);
+      gl.uniform2f(g.u('u_tile'), Math.max(1, A.tileX), Math.max(1, A.tileY));
+      gl.uniform1i(g.u('u_mirror'), A.mirrorTile ? 1 : 0);
+      // Every sampler has its own unit (a sampler2D left on unit 0 would meet other types there).
+      gl.activeTexture(gl.TEXTURE7); gl.bindTexture(gl.TEXTURE_2D, haveCustom ? st.custom : st.srcTex);
+      gl.uniform1i(g.u('u_custom'), 7);
+      if (custom) {
+        gl.uniform1i(g.u('u_src'), 1);
+        gl.uniform2f(g.u('u_csize'), st.customSize[0], st.customSize[1]);
+        gl.uniform1i(g.u('u_fit'), ['fill', 'fit', 'stretch'].indexOf(M.fit));
+        gl.uniform1f(g.u('u_outside'), haveCustom ? M.outside : 0);
+        gl.uniform2f(g.u('u_pos'), M.x, M.y);
+        gl.uniform1f(g.u('u_scale'), M.scale);
+        gl.uniform1f(g.u('u_crot'), M.rotation);
+        gl.uniform2f(g.u('u_flip'), M.flipX ? -1 : 1, M.flipY ? -1 : 1);
+      } else {
+        gl.uniform1i(g.u('u_src'), 0);
+        gl.uniform1i(g.u('u_type'), MAP_INDEX[M.type] || 0);
+        const k12 = new Float32Array(12);
+        MAPS[MAP_INDEX[M.type] || 0].params.forEach((q, i) => { k12[i] = mapValue(M, M.type, q[0]); });
+        gl.uniform1fv(g.u('u_k'), k12);
+        gl.uniform1f(g.u('u_phase'), an.phaseSpeed * k);
+        gl.uniform1f(g.u('u_rot'), an.rotSpeed * k);
+        gl.uniform1f(g.u('u_pulse'), 1 + an.pulseAmount * Math.sin(2 * Math.PI * k / Math.max(1, an.pulsePeriod)));
+        gl.uniform1f(g.u('u_seed'), an.seedEvery > 0 ? Math.floor(k / an.seedEvery) : 0);
+      }
+      draw(st.map.fb, st.W, st.H);
+      let src = st.map;
+      if (A.blur > 0) {
+        // Blur radius in source px, at the effect size.
+        const r = Math.min(64, A.blur * st.W / st.sw);
+        const b = p.blur;
+        gl.useProgram(b.pr);
+        gl.uniform1f(b.u('u_radius'), r);
+        gl.uniform1i(b.u('u_in'), 0);
+        gl.activeTexture(gl.TEXTURE0);
+        gl.bindTexture(gl.TEXTURE_2D, st.map.tex); gl.uniform2f(b.u('u_dir'), 1, 0); draw(st.mapTmp.fb, st.W, st.H);
+        gl.bindTexture(gl.TEXTURE_2D, st.mapTmp.tex); gl.uniform2f(b.u('u_dir'), 0, 1); draw(st.map.fb, st.W, st.H);
+      }
+      const a = p.adjust;
+      gl.useProgram(a.pr);
+      // Make the curve texture first: creating a texture binds it on the active unit.
+      const cn = JSON.stringify(A.curve);
+      if (st.curveName !== cn) { if (st.curve) gl.deleteTexture(st.curve); st.curve = curveTex(A.curve); st.curveName = cn; }
+      gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, src.tex);
+      gl.uniform1i(a.u('u_in'), 0);
+      gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, st.curve);
+      gl.uniform1i(a.u('u_curve'), 1);
+      gl.uniform1i(a.u('u_useCurve'), Fx.isLinear(A.curve) ? 0 : 1);
+      gl.uniform1f(a.u('u_black'), A.black); gl.uniform1f(a.u('u_white'), A.white);
+      gl.uniform1f(a.u('u_gamma'), A.gamma); gl.uniform1f(a.u('u_contrast'), A.contrast);
+      gl.uniform1i(a.u('u_posterize'), A.posterize | 0);
+      gl.uniform1i(a.u('u_invert'), A.invert ? 1 : 0);
+      draw(st.mapAdj.fb, st.W, st.H);
+    }
+    // The effect output of clip c at timeline time t (a premultiplied RGBA texture at W×H), or null when
+    // its frame is not in the store yet (the preview then keeps the last output).
+    // The age look and the effect composite (LOOK_GLSL); decay curve on unit 1. maxAge: frames.
+    function lookUniforms(q, c, st, t, maxAge) {
+      const E = c.effect.params, Cm = E.composite, Lk = E.look;
+      const dn = JSON.stringify(Cm.decayCurve);
+      if (st.decayName !== dn) { if (st.decay) gl.deleteTexture(st.decay); st.decay = curveTex(Cm.decayCurve); st.decayName = dn; }
+      gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, st.decay);
+      gl.uniform1i(q.u('u_decayCurve'), 1);
+      gl.uniform1i(q.u('u_comp'), Cm.mode === 'blend' ? 1 : 0);
+      gl.uniform1i(q.u('u_blendMode'), Math.max(0, BLENDS.findIndex(b => b[0] === Cm.blend)));
+      gl.uniform1i(q.u('u_linear'), Cm.linear ? 1 : 0);
+      gl.uniform1f(q.u('u_opacity'), Math.max(0, Math.min(1, value(c, 'composite.opacity', t) / 100)));
+      gl.uniform1i(q.u('u_decay'), Math.max(0, ['full', 'linear', 'exp', 'curve'].indexOf(Cm.decay)));
+      gl.uniform1f(q.u('u_decayLen'), Cm.decayLength > 0 ? Cm.decayLength : Math.max(1, maxAge));
+      gl.uniform1f(q.u('u_maxAge'), Math.max(1, maxAge));
+      gl.uniform1i(q.u('u_tintOn'), Lk.tint ? 1 : 0);
+      const cols = Lk.tintColors.slice(0, 4), tint = new Float32Array(12);
+      cols.forEach((h, i) => tint.set(Gfx.hexToRgb(h), i * 3));
+      gl.uniform3fv(q.u('u_tint'), tint);
+      gl.uniform1i(q.u('u_tintN'), Math.max(2, cols.length));
+      gl.uniform1f(q.u('u_tintAmount'), Math.max(0, Math.min(1, value(c, 'look.tintAmount', t) / 100)));
+      gl.uniform1f(q.u('u_ageBright'), value(c, 'look.ageBrightness', t));
+    }
+    // The distance table of the rate at time t (rates keyed: a new table when they change).
+    function slitTable(c, st, t) {
+      const P = c.effect.params, sl = st.slit, sc = st.W / st.sw, M = slitM(c, st);
+      const r0 = Math.max(1e-3, value(c, 'rate', t)) * sc, r1 = Math.max(1e-3, value(c, 'rateEnd', t)) * sc;
+      const key = JSON.stringify([P.rateType, r0, r1, P.curve, M]);
+      if (key === sl.sKey) return;
+      sl.sKey = key; sl.M = M;
+      const S = distanceTable({ rateType: P.rateType, rate: r0, rateEnd: r1, curve: P.curve }, M);
+      const rows = Math.ceil(S.length / 1024), data = new Float32Array(rows * 1024);
+      data.set(S);
+      if (sl.Stex) gl.deleteTexture(sl.Stex);
+      sl.Stex = tex2D(gl.R32F, gl.RED, gl.FLOAT, 1024, rows, data, gl.NEAREST);
+    }
+    function outputSlit(c, st, t) {
+      slitSync(c, st);
+      let k = frameOfTime(c, t);
+      if (!has(st, k)) {
+        // Not loaded yet: the newest loaded frame after the one shown, else the last output.
+        let j = k - 1;
+        const lo = st.shownK != null && st.shownK < k ? st.shownK : k - st.N;
+        while (j > lo && !has(st, j)) j--;
+        if (j <= lo || j < 0) return st.shownK != null ? st.out : null;
+        k = j; t = c.start + k / Store.fps();
+      }
+      slitTable(c, st, t);
+      const E = c.effect.params, sl = st.slit, W = E.warp, sc = st.W / st.sw;
+      const show = preview && linesShown.has(c.id);
+      const col = show ? getComputedStyle(document.documentElement).getPropertyValue('--c-accent').trim() || '#ccff00' : '';
+      const tw = value(c, 'warp.twist', t), dr = value(c, 'warp.drift', t), sp = value(c, 'warp.spread', t), wv = value(c, 'warp.wave', t) * sc;
+      const okey = JSON.stringify([E, k, sl.ver, sl.sKey, tw, dr, sp, wv, value(c, 'composite.opacity', t), value(c, 'look.tintAmount', t), value(c, 'look.ageBrightness', t), col, st.frames.join(',')]);
+      if (okey === st.outKey) return st.out;
+      const q = programs().slit, g = sl.geo;
+      gl.bindVertexArray(vao);
+      gl.disable(gl.BLEND); gl.disable(gl.SCISSOR_TEST);
+      gl.useProgram(q.pr);
+      lookUniforms(q, c, st, t, sl.M);
+      bindStore(q, st);
+      gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, sl.hist.tex);
+      gl.uniform1i(q.u('u_hist'), 0);
+      gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, sl.Stex);
+      gl.uniform1i(q.u('u_S'), 2);
+      gl.activeTexture(gl.TEXTURE8); gl.bindTexture(gl.TEXTURE_2D, sl.rowsTex);
+      gl.uniform1i(q.u('u_rows'), 8);
+      gl.uniform2f(q.u('u_res'), st.W, st.H);
+      gl.uniform2f(q.u('u_L'), g.L[0], g.L[1]); gl.uniform2f(q.u('u_d'), g.d[0], g.d[1]); gl.uniform2f(q.u('u_e'), g.e[0], g.e[1]);
+      gl.uniform1f(q.u('u_c'), g.c); gl.uniform1f(q.u('u_len'), sl.len);
+      gl.uniform1i(q.u('u_t'), k); gl.uniform1i(q.u('u_H'), sl.H); gl.uniform1i(q.u('u_M'), sl.M);
+      gl.uniform1i(q.u('u_timeOn'), E.time ? 1 : 0);
+      gl.uniform1i(q.u('u_sharp'), E.sampling === 'blend' ? 0 : 1);
+      gl.uniform1i(q.u('u_fill'), E.fill ? 1 : 0);
+      gl.uniform1i(q.u('u_hasPrev'), st.prev ? 1 : 0);
+      const wl = Math.max(1, W.waveLength * sc);
+      gl.uniform4f(q.u('u_warp'), tw * Math.PI / 180, dr, sp, 1 / Math.hypot(st.W, st.H));
+      gl.uniform3f(q.u('u_wave'), wv, 2 * Math.PI / wl, -2 * Math.PI * W.waveSpeed * sc * k / wl);
+      gl.uniform1i(q.u('u_line'), show ? 1 : 0);
+      if (show) {
+        const m = Math.min(st.W, st.H);
+        gl.uniform3fv(q.u('u_lineCol'), Gfx.hexToRgb(col));
+        gl.uniform1f(q.u('u_lineW'), Math.max(1, m / 300));
+        gl.uniform1f(q.u('u_arrow'), m * 0.08);
+      }
+      draw(st.out.fb, st.W, st.H);
+      st.outKey = okey; st.shownK = k;
+      return st.out;
+    }
+    function output(c, t) {
+      if (c.effect.kind === 'datamosh') { const st = moshState(c); return st && st.shown ? st.out : null; }
+      const st = stateFor(c);
+      if (!st) return null;
+      if (st.slit) return outputSlit(c, st, t);
+      let k = frameOfTime(c, t);
+      if (!has(st, k) || needed(c, st, k).length) {
+        // Not loaded yet: the newest complete frame after the one shown (playback that falls behind keeps
+        // moving), else the last output.
+        let j = k - 1;
+        const lo = st.shownK != null && st.shownK < k ? st.shownK : k - st.N;
+        while (j > lo && (!has(st, j) || needed(c, st, j).length)) j--;
+        if (j <= lo || j < 0) return st.shownK != null ? st.out : null;
+        k = j; t = c.start + k / Store.fps();
+      }
+      const E = c.effect.params;
+      const maxDelay = Math.min(st.D, Math.max(0, value(c, 'maxDelay', t)));
+      const okey = JSON.stringify([E, k, maxDelay, value(c, 'composite.opacity', t), value(c, 'look.tintAmount', t), value(c, 'look.ageBrightness', t), value(c, 'look.offset', t), value(c, 'look.offsetAngle', t), st.frames.join(','), st.customKey]);
+      if (okey === st.outKey) return st.out;
+      renderMap(c, st, k);
+      const p = programs(), q = p.timemap;
+      gl.bindVertexArray(vao);
+      gl.disable(gl.BLEND); gl.disable(gl.SCISSOR_TEST);
+      gl.useProgram(q.pr);
+      lookUniforms(q, c, st, t, maxDelay);
+      bindStore(q, st);
+      gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, st.mapAdj.tex);
+      gl.uniform1i(q.u('u_map'), 0);
+      gl.uniform1i(q.u('u_t'), k);
+      gl.uniform1f(q.u('u_max'), maxDelay);
+      gl.uniform1i(q.u('u_steps'), E.steps | 0);
+      gl.uniform1i(q.u('u_frameBlend'), E.frameBlend ? 1 : 0);
+      gl.uniform1i(q.u('u_fill'), E.fill ? 1 : 0);
+      gl.uniform1i(q.u('u_hasPrev'), st.prev ? 1 : 0);
+      const off = value(c, 'look.offset', t), ang = value(c, 'look.offsetAngle', t) * Math.PI / 180;
+      gl.uniform2f(q.u('u_shift'), off * Math.cos(ang) / st.sw, off * Math.sin(ang) / st.sh);
+      draw(st.out.fb, st.W, st.H);
+      st.outKey = okey; st.shownK = k;
+      return st.out;
+    }
+    // Gfx: the effect texture for layer L ({ tex, w, h }), or null (draw the layer as it is).
+    function layerTexture(L) {
+      const c = L.clip;
+      if (!c || !c.effect || !c.effect.on) return null;
+      const o = output(c, L.t);
+      return o ? o.tex : null;
+    }
+    // Free the states of clips that are not in keep (ids) and were not used for `idleMs`.
+    function prune(keep, idleMs = 2000) {
+      const now = performance.now();
+      for (const [id, st] of states) if (!keep.has(id) && now - st.used > idleMs) drop(id);
+      if (mdec) mdec.prune();
+    }
+    function dispose() { for (const id of [...states.keys()]) drop(id); if (mdec) { mdec.dispose(); mdec = null; } }
+    function info(c) {
+      const st = states.get(c.id);
+      if (!st) return null;
+      if (st.mosh) return { W: st.W, H: st.H, mosh: true, shown: st.shown, mb: Math.round(st.bytes / 1048576) };
+      const o = { W: st.W, H: st.H, N: st.N, D: st.D, limited: st.limited, mb: Math.round(st.bytes / 1048576), stored: [...st.frames].filter(k => k > -0x7fffffff).length };
+      if (st.slit) Object.assign(o, { rows: st.slit.H, maxAge: st.slit.maxM, history: st.slit.rowFrame.filter(k => k > -0x7fffffff).length });
+      return o;
+    }
+    // Tests: write a picture as frame k; read the output pixel at (x, y) (top-left origin), RGBA 0..255.
+    function testWrite(c, k, src) { const st = stateFor(c); if (!st) return; if (st.slit) slitSync(c, st); writeFrame(st, k, { src, rot: 0, premul: true }); }
+    function testRead(c, x, y) {
+      const st = states.get(c.id), px = new Uint8Array(4);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, st.out.fb);
+      gl.readPixels(x, y, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);
+      return [...px];
+    }
+    function testRows(c) { const st = states.get(c.id); return st && st.slit ? [...st.slit.rowFrame].filter(k => k > -0x7fffffff).sort((a, b) => a - b) : []; }
+    return { testRows, prepare, prepareMap, pump, output, layerTexture, prune, dispose, drop, info, testWrite, testRead, get states() { return states; } };
+  }
+
+  return {
+    MAPS, MAP_INDEX, CURVES, BLENDS, KINDS, KEYED, SLIT_KEYED, keyedFor, PRESETS, SLIT_PRESETS, presetsFor, RATE_TYPES, MAX_HISTORY, rateAt, distanceTable, ageAt, lineGeometry,
+    lineShown: id => linesShown.has(id), setLineShown(id, on) { if (on) linesShown.add(id); else linesShown.delete(id); }, DEFAULTS, appliesTo, make, get, set, isKey, value, mapValue, mapParam,
+    maxDelayOf, applyPreset, isMosh, moshPending, videoMapFrame, curvePoints, isLinear, fixSteps, dynamicMap, clipBefore, prevMapping, sourceInfo, renderer, curveTable, monotoneCurve
+  };
+})();
+/* ===== END MODULE: Fx ===== */
 
 /* ===== MODULE: Preview ===== */
 // Preview panel: 16:9 canvas at device pixel ratio, preview zoom and pan, overlay controls (§2.3).
@@ -3337,6 +5252,20 @@ const Preview = (() => {
     stage.addEventListener('auxclick', e => { if (e.button === 1) e.preventDefault(); });
   }
 
+  // Full view: the preview fills the browser tab (user decision).
+  let full = false;
+  function setFull(on) {
+    on = !!on;
+    if (on === full) return;
+    full = on;
+    const app = document.getElementById('app');
+    app.toggleAttribute('data-full', on);
+    const x = document.getElementById('pv-exit');
+    x.hidden = !on;
+    (on ? x : document.getElementById('pv-full')).focus({ preventScroll: true, focusVisible: false });
+    resize();
+  }
+
   function init() {
     canvas = document.getElementById('preview-canvas');
     stage = canvas.parentElement;
@@ -3345,6 +5274,8 @@ const Preview = (() => {
     slider.min = String(ZOOM_MIN * 100); slider.max = String(ZOOM_MAX * 100);
     slider.addEventListener('input', () => zoomAt(+slider.value / 100));
     document.getElementById('pv-fit').addEventListener('click', setFit);
+    document.getElementById('pv-full').addEventListener('click', () => setFull(true));
+    document.getElementById('pv-exit').addEventListener('click', () => setFull(false));
     Gfx.init(canvas);
     initGestures();
     new ResizeObserver(resize).observe(stage);
@@ -3353,7 +5284,8 @@ const Preview = (() => {
   }
 
   return {
-    init, resize, frameRect, zoomAt, setFit, panBy, fitZoom, zoom, view,
+    init, resize, frameRect, zoomAt, setFit, panBy, fitZoom, zoom, view, setFull,
+    get full() { return full; },
     // Space + drag pans with the mouse. spaceUp() returns true if the Space press was used for a pan.
     spaceDown() { spaceHeld = true; spaceUsed = false; },
     spaceUp() { spaceHeld = false; return spaceUsed; },
@@ -3551,7 +5483,8 @@ const Engine = (() => {
   // One layer for clip c at time t: a layer, null (nothing to draw) or 'wait'.
   // frameOf (export): clip -> { source, rot } for video clips, instead of the preview's media elements.
   function layerFor(c, t, frameOf) {
-    const L = { clip: c, fit: c.fit, blend: c.blend, flipH: c.flipH, flipV: c.flipV, params: params(c, t) };
+    const L = { clip: c, t, fit: c.fit, blend: c.blend, flipH: c.flipH, flipV: c.flipV, params: params(c, t) };
+    const fx = !!(c.effect && c.effect.on && Fx.appliesTo(c)) && !Fx.moshPending(c);     // the effect makes the picture (§17)
     if (c.type === 'text') {
       if (!c.text) return null;
       const tx = Gfx.textCanvas(c.text);
@@ -3569,6 +5502,7 @@ const Engine = (() => {
       if (!bmp) return 'wait';
       return Object.assign(L, { source: bmp, sw: m.width, sh: m.height, video: false });
     }
+    if (c.type === 'video' && fx) return Object.assign(L, { source: null, sw: m.width, sh: m.height, video: false });
     if (c.type === 'video' && frameOf) {
       const f = frameOf(c);
       if (!f) return null;
@@ -3627,12 +5561,26 @@ const Engine = (() => {
     }
     sync();
     const ls = layers();
-    if (ls !== 'wait') { Gfx.drawFrame(ls, Preview.frameRect()); stats.frames++; }
+    pumpEffects(ls);
+    if (ls !== 'wait' && Gfx.drawFrame(ls, Preview.frameRect())) stats.frames++;
     releaseHolds();
     emit();
     if (playing) invalidate();
   }
   function invalidate() { if (!raf) raf = requestAnimationFrame(render); }
+  // Effects (§17): load the frames the visible effect clips need (in the background), draw again for each
+  // new one. States of clips that are no longer near the playhead are freed.
+  function pumpEffects(ls) {
+    const fx = Gfx.fx;
+    if (!fx) return;
+    const keep = new Set();
+    if (ls !== 'wait') for (const L of ls) for (const x of [L, L.trans && L.trans.b]) {
+      if (!x || !x.clip || !x.clip.effect || !x.clip.effect.on) continue;
+      keep.add(x.clip.id);
+      fx.pump(x.clip, x.t, playing, invalidate);
+    }
+    fx.prune(keep);
+  }
 
   async function play() {
     if (playing) return;
@@ -3676,8 +5624,15 @@ const Engine = (() => {
     // A removed file's object URL is revoked: detach it from pool elements so their decoders are freed.
     // Image bitmaps no clip uses are released (undo decodes them again).
     Store.on(() => {
-      const used = new Set(Store.project.clips.map(c => c.mediaId));
+      const used = new Set(Store.project.clips.flatMap(c => [c.mediaId, c.effect && c.effect.params.map && c.effect.params.map.mediaId]));
       for (const m of Media.all()) if (m.bitmap && !used.has(m.id)) Media.releaseBitmap(m);
+    });
+    // A clip that lost its effect (or is gone) frees its effect store now, not at the next idle prune.
+    Store.on(() => {
+      const fx = Gfx.fx;
+      if (!fx) return;
+      const on = new Set(Store.project.clips.filter(c => c.effect && c.effect.on).map(c => c.id));
+      for (const id of [...fx.states.keys()]) if (!on.has(id)) fx.drop(id);
     });
     Media.on((kind, m) => {
       if (kind === 'bitmap') { invalidate(); return; }
@@ -4073,6 +6028,7 @@ const Timeline = (() => {
       const [l, r] = side === 'start' ? [n.prev, c] : [c, n.next];
       if (!l || !r) return { error: side === 'start' ? 'There is no clip before this one.' : 'There is no clip after this one.' };
       if (p.transitions.some(t => t.leftClipId === l.id && t.rightClipId === r.id)) return { error: 'This cut has a transition.' };
+      if (moshed(r)) return { error: 'A Datamosh clip has no transition at its start: the mosh is the change.' };
       const max = maxTransition(p, l, r);
       if (max < minTransition(p) - EPS) return { error: 'Not enough media beyond the cut for a transition.' };
       const duration = Math.min(TR_DEFAULT, max);
@@ -4090,12 +6046,14 @@ const Timeline = (() => {
     }
     // Before each commit: drop transitions whose clips are gone or no longer meet at a cut on V1,
     // one per cut, and limit the duration to the handles (a trim can shorten them).
+    // A Datamosh clip (§17.10): no transition at its start (turning Datamosh on removes it).
+    const moshed = c => !!(c && c.effect && c.effect.on && c.effect.kind === 'datamosh');
     function fixTransitions(p) {
       if (!p.transitions) { p.transitions = []; return; }
       const fps = fpsOf(p), seen = new Set();
       p.transitions = p.transitions.filter(tr => {
         const l = find(p, tr.leftClipId), r = find(p, tr.rightClipId);
-        if (!l || !r || l.trackId !== 'V1' || r.trackId !== 'V1') return false;
+        if (!l || !r || l.trackId !== 'V1' || r.trackId !== 'V1' || moshed(r)) return false;
         if (Math.abs(r.start - end(l, fps)) > 0.5 / fps) return false;
         const k = l.id + '>' + r.id;
         if (seen.has(k)) return false;
@@ -4664,7 +6622,7 @@ const Timeline = (() => {
   function closeMenu() { menu.hidden = true; }
 
   // ---------- clip menu (user decision, v1.1) ----------
-  // Split, Duplicate, Delete, Detach audio. Opens with a right click (mouse) or a tap on the selected clip
+  // Split, Duplicate, Detach audio, Delete. Opens with a right click (mouse) or a tap on the selected clip
   // (touch). Delete on V1 closes the gap (V1 has no gaps); on other tracks it leaves the gap.
   function openClipMenu(clip, cx, cy) {
     closeMenu();
@@ -5501,7 +7459,7 @@ const Drawer = (() => {
       if (!c) return resetValue();
       if (def.get) return def.get(c);
       if (field) return c[param];
-      return Keys.has(c, param) ? Keys.value(c, param, c.start + lt(c)) : c.params[param];
+      return Keys.has(c, param) ? Keys.value(c, param, c.start + lt(c)) : Keys.base(c, param);
     };
     const show = v => { const t = fmt(def, v); if (val.textContent !== t) val.textContent = t; };
     const set = (v, commit) => edit(c => {
@@ -5509,11 +7467,15 @@ const Drawer = (() => {
       if (def.put) { def.put(c, roundTo(v, def.dec)); return; }
       if (field) { c[param] = roundTo(Math.max(0, def.clamp ? def.clamp(c, v) : v), def.dec); return; }
       if (Keys.has(c, param)) Keys.set(c, param, lt(c), v, fps());   // auto-key (§4.3)
-      else c.params[param] = v;
+      else Keys.setBase(c, param, v);
     }, def.label, commit, def.target);
 
     input.addEventListener('input', () => { const v = fromPos(def, +input.value); set(v, false); show(v); });
-    input.addEventListener('change', () => Store.commit(def.label));     // one undo step per drag (§1.3)
+    let tap = null;            // double-tap on the slider (below)
+    let sliding = false;       // a pointer is on the slider: do not move its thumb from the store
+    input.addEventListener('pointerdown', () => { sliding = true; });
+    for (const ev of ['pointerup', 'pointercancel', 'lostpointercapture']) input.addEventListener(ev, () => { sliding = false; });
+    input.addEventListener('change', () => { if (Store.commit(def.label) && tap) tap.commits++; });   // one undo step per drag (§1.3)
 
     keyB.addEventListener('click', () => {
       const c = Store.selectedClip();
@@ -5553,19 +7515,41 @@ const Drawer = (() => {
       val.replaceWith(box);
       box.focus(); box.select();
     });
-    // Double-tap the label to reset (pointer timing: works for touch and mouse).
+    // Double-tap the label or the slider to reset (pointer timing: works for touch and mouse).
     let lastTap = 0;
     label.addEventListener('pointerup', () => {
       const now = performance.now();
       if (now - lastTap < 350) { set(resetValue(), true); update(); lastTap = 0; }
       else lastTap = now;
     });
+    // On the slider, the taps also move the value: those steps are undone, so the reset is one step.
+    // (The range input sends 'change' around pointerup, so the reset waits one task.)
+    input.addEventListener('pointerdown', e => {
+      const now = performance.now();
+      if (tap && tap.t && now - tap.t < 350 && Math.hypot(e.clientX - tap.x, e.clientY - tap.y) < 24) { tap.second = true; return; }
+      tap = { t: 0, x: e.clientX, y: e.clientY, down: now, commits: 0, second: false };
+    });
+    input.addEventListener('pointerup', e => {
+      if (!tap) return;
+      const now = performance.now(), still = Math.hypot(e.clientX - tap.x, e.clientY - tap.y) < 24;
+      if (tap.second && still) {
+        const t = tap;
+        setTimeout(() => {
+          if (tap === t) tap = null;
+          for (let i = 0; i < Math.min(2, t.commits); i++) Store.undo();
+          set(resetValue(), true); update();
+        }, 0);
+        return;
+      }
+      // A tap, not a drag: short and in place.
+      if (!tap.second && now - tap.down < 300 && Math.hypot(e.clientX - tap.x, e.clientY - tap.y) < 12) tap.t = now; else tap = null;
+    });
 
     let shownState = '';
     function update() {
       const v = current();
       const pos = String(toPos(def, v));
-      if (document.activeElement !== input && input.value !== pos) input.value = pos;
+      if (!sliding && input.value !== pos) input.value = pos;       // not under the finger: follow the value (undo, reset)
       if (val.isConnected) show(v);
       // Keyframe buttons. Written only when their state changes (this runs every frame while playing).
       if (field) return;
@@ -5788,17 +7772,411 @@ const Drawer = (() => {
       b.setAttribute('aria-pressed', String(v === undefined ? !!x : x === v));
     }
   }
-  const built = {};     // panel id -> { clipId, update }
+  // ---------- Effects panel (§17.11) ----------
+  // One effect module per clip (§17.1). Its settings are in groups that open and close (neofx: Time, Map,
+  // Adjust, Animation, Mix, Look); settings that do not apply are hidden.
+  const fxOpen = { time: true, line: true };       // the groups that are open (kept across rebuilds)
+  const fxDefault = (c, path) => Fx.get(Fx.DEFAULTS[c.effect.kind](), path);
+  // A slider for an effect number. keyed: it can have keyframes ('fx.' + path, §17.2).
+  function fxSlider(path, label, min, max, dec, unit = '', o = {}) {
+    const name = 'fx.' + path;
+    if (!PARAM_DEFS[name]) {
+      PARAM_DEFS[name] = o.keyed
+        ? { label, min, max, unit, dec, curve: o.curve, reset: () => fxDefault(c0(), path) }
+        : { label, field: true, min, max, unit, dec, curve: o.curve,
+            get: c => c.effect ? (o.get ? o.get(c) : Fx.get(c.effect.params, path)) : 0,
+            put: (c, v) => { if (c.effect) Fx.set(c.effect.params, path, o.put ? o.put(c, v) : o.int ? Math.round(v) : v); },
+            reset: () => o.reset ? o.reset(c0()) : fxDefault(c0(), path) };
+    }
+    return slider(name);
+  }
+  // A select on an effect setting.
+  function fxSelect(label, path, options, after) {
+    const wrap = document.createElement('label'); wrap.className = 'dp-field';
+    const t = document.createElement('span'); t.textContent = label;
+    const sel = document.createElement('select'); sel.className = 'dp-select'; sel.setAttribute('aria-label', label);
+    for (const [v, text] of options) { const op = document.createElement('option'); op.value = v; op.textContent = text; sel.appendChild(op); }
+    sel.onchange = () => edit(c => { Fx.set(c.effect.params, path, sel.value); if (after) after(c, sel.value); }, label);
+    wrap.append(t, sel);
+    return { el: wrap, update: c => { const v = String(Fx.get(c.effect.params, path)); if (sel.value !== v) sel.value = v; } };
+  }
+  // Curve editor (neofx ui/curve.js): drag a point; tap the line to add one; double-tap or long-press a
+  // point to remove it (the ends stay, and keep x 0 and 1). The preset buttons set a named curve.
+  // A drag is one undo step.
+  function fxCurve(label, path) {
+    const wrap = document.createElement('div'); wrap.className = 'fx-curve';
+    const t = document.createElement('div'); t.className = 'dp-label'; t.textContent = label;
+    const cv = document.createElement('canvas'); cv.className = 'fx-curve-canvas'; cv.setAttribute('aria-label', label + ' curve');
+    const presets = buttonRow(Object.entries(Fx.CURVES).map(([k, v]) => [v[0], () => { pts = Fx.curvePoints(k).map(q => q.slice()); name = k; draw(); edit(c => Fx.set(c.effect.params, path, k), label); }]));
+    presets.classList.add('fx-curve-presets');
+    const keys = Object.keys(Fx.CURVES);
+    let pts = [[0, 0], [1, 1]], name = 'linear', W = 0, H = 0;
+    const PAD = 10, HIT = 16;
+    const toPx = ([x, y]) => [PAD + x * (W - 2 * PAD), H - PAD - y * (H - 2 * PAD)];
+    const toVal = (px, py) => [Math.min(1, Math.max(0, (px - PAD) / (W - 2 * PAD))), Math.min(1, Math.max(0, (H - PAD - py) / (H - 2 * PAD)))];
+    function draw() {
+      const r = cv.getBoundingClientRect(), dpr = window.devicePixelRatio || 1;
+      W = r.width || 240; H = r.height || 120;
+      if (cv.width !== Math.round(W * dpr)) cv.width = Math.round(W * dpr);
+      if (cv.height !== Math.round(H * dpr)) cv.height = Math.round(H * dpr);
+      const g = cv.getContext('2d'), css = getComputedStyle(wrap);
+      g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, W, H);
+      g.strokeStyle = css.getPropertyValue('--c-line').trim() || '#333'; g.lineWidth = 1;
+      for (let i = 0; i <= 4; i++) {
+        const a = PAD + i * (W - 2 * PAD) / 4, b = PAD + i * (H - 2 * PAD) / 4;
+        g.beginPath(); g.moveTo(a, PAD); g.lineTo(a, H - PAD); g.stroke();
+        g.beginPath(); g.moveTo(PAD, b); g.lineTo(W - PAD, b); g.stroke();
+      }
+      const f = Fx.monotoneCurve(pts);
+      g.strokeStyle = css.getPropertyValue('--c-accent').trim() || '#d7ff00'; g.lineWidth = 2; g.beginPath();
+      for (let i = 0; i <= 100; i++) { const [x, y] = toPx([i / 100, Math.min(1, Math.max(0, f(i / 100)))]); if (i) g.lineTo(x, y); else g.moveTo(x, y); }
+      g.stroke();
+      g.fillStyle = css.getPropertyValue('--c-text').trim() || '#fff';
+      for (const q of pts) { const [x, y] = toPx(q); g.beginPath(); g.arc(x, y, 5, 0, 2 * Math.PI); g.fill(); }
+      [...presets.querySelectorAll('button')].forEach((b, i) => b.setAttribute('aria-pressed', String(keys[i] === name)));
+    }
+    const value = () => name || pts.map(q => [+q[0].toFixed(4), +q[1].toFixed(4)]);
+    const put = commit => edit(c => Fx.set(c.effect.params, path, value()), label, commit);
+    const local = e => { const r = cv.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; };
+    const nearest = (px, py) => { let best = -1, bd = HIT; pts.forEach((q, i) => { const [x, y] = toPx(q); const d = Math.hypot(x - px, y - py); if (d < bd) { best = i; bd = d; } }); return best; };
+    const remove = i => { if (i <= 0 || i >= pts.length - 1) return; pts.splice(i, 1); name = null; draw(); put(true); };
+    let drag = -1, moved = false, press = 0, lastTap = 0, lastIdx = -1, added = false;
+    cv.addEventListener('pointerdown', e => {
+      e.preventDefault(); e.stopPropagation();
+      const [px, py] = local(e);
+      let i = nearest(px, py);
+      added = false;
+      // Double-tap on a point removes it.
+      const now = performance.now();
+      if (i > 0 && i === lastIdx && now - lastTap < 350) { lastTap = 0; remove(i); return; }
+      lastTap = now; lastIdx = i;
+      if (i < 0) {
+        const [x] = toVal(px, py), [, cy] = toPx([x, Fx.monotoneCurve(pts)(x)]);
+        if (Math.abs(cy - py) > HIT * 1.5 || x <= 0 || x >= 1) return;
+        pts.push([x, toVal(px, py)[1]]); pts.sort((a, b) => a[0] - b[0]);
+        i = pts.findIndex(q => q[0] === x); name = null; added = true; lastIdx = -1;
+        draw(); put(false);
+      }
+      drag = i; moved = false;
+      cv.setPointerCapture(e.pointerId);
+      clearTimeout(press);
+      press = setTimeout(() => { if (!moved && drag > 0 && !added) { const k = drag; drag = -1; remove(k); } }, 600);
+    });
+    cv.addEventListener('pointermove', e => {
+      if (drag < 0) return;
+      const [px, py] = local(e);
+      let [x, y] = toVal(px, py);
+      if (!moved && Math.hypot(e.movementX || 0, e.movementY || 0) === 0) return;
+      moved = true; clearTimeout(press);
+      if (drag === 0) x = 0; else if (drag === pts.length - 1) x = 1;
+      else x = Math.min(pts[drag + 1][0] - 0.01, Math.max(pts[drag - 1][0] + 0.01, x));
+      pts[drag] = [x, y]; name = null;
+      draw(); put(false);
+    });
+    const end = () => { clearTimeout(press); if (drag >= 0 && (moved || added)) Store.commit(label); drag = -1; };
+    cv.addEventListener('pointerup', end); cv.addEventListener('pointercancel', end);
+    wrap.append(t, cv, presets);
+    new ResizeObserver(() => draw()).observe(cv);
+    return {
+      el: wrap,
+      update: c => {
+        if (drag >= 0) return;
+        const v = Fx.get(c.effect.params, path), nn = Array.isArray(v) ? null : (Fx.CURVES[v] ? v : 'linear');
+        const np = Fx.curvePoints(v).map(q => q.slice());
+        if (nn === name && JSON.stringify(np) === JSON.stringify(pts)) return;
+        name = nn; pts = np; draw();
+      }
+    };
+  }
+  // A toggle button on an effect setting (true/false).
+  function fxToggle(label, path) {
+    const r = buttonRow([[label, () => edit(c => { Fx.set(c.effect.params, path, !Fx.get(c.effect.params, path)); }, label), 'effect.params.' + path]]);
+    return { el: r, update: () => pressState([r]) };
+  }
+  // A group that opens and closes.
+  function fxGroup(id, title, items) {
+    const d = document.createElement('details'); d.className = 'fx-group'; d.dataset.group = id;
+    d.open = !!fxOpen[id];
+    d.addEventListener('toggle', () => { fxOpen[id] = d.open; });
+    const s = document.createElement('summary'); s.textContent = title;
+    d.append(s, ...items.map(x => x.el));
+    return { el: d, items };
+  }
+  // A map file (image or video) for the Time Map (§17.6): imported to the media registry.
+  async function pickMapFile(kind) {
+    const inp = document.createElement('input');
+    inp.type = 'file'; inp.accept = kind === 'image' ? 'image/*' : 'video/*,.mp4,.mov,.m4v,.webm';
+    inp.onchange = async () => {
+      const f = inp.files && inp.files[0];
+      if (!f) return;
+      let m;
+      try { m = await Media.add(f); } catch (e) { Env.notice(e.message); return; }
+      if (m.kind !== kind) { Env.notice(`${f.name} is not ${kind === 'image' ? 'an image' : 'a video'}.`); return; }
+      const c = Store.selectedClip();
+      if (!c || !c.effect) return;
+      c.effect.params.map.mediaId = m.id;
+      c.effect.params.map.source = kind;
+      Store.emit('param');
+      Store.commit('Map file');
+    };
+    inp.click();
+  }
+  // Set or replace the effect of the selected clip (one undo step). Effect keys of the old one go.
+  function setEffect(kind) {
+    edit(c => {
+      for (const k of Object.keys(c.keys || {})) if (Fx.isKey(k)) delete c.keys[k];
+      c.effect = kind ? Fx.make(kind, Store.nextId('fx')) : null;
+    }, kind ? 'Add effect' : 'Remove effect');
+  }
+  builders.effects = () => {
+    const c = Store.selectedClip();
+    if (!c || !Fx.appliesTo(c)) {
+      const n = document.createElement('div'); n.className = 'dp-note';
+      n.textContent = 'Effects are for pictures: video, image, text and generator clips.';
+      return { els: [n], update() {} };
+    }
+    if (!c.effect) {
+      const n = document.createElement('div'); n.className = 'dp-label'; n.textContent = 'Add effect';
+      const r = buttonRow(Fx.KINDS.map(([k, label]) => [label, () => setEffect(k)]));
+      r.dataset.act = 'fx-add'; r.classList.add('fx-kinds');
+      const note = document.createElement('div'); note.className = 'dp-note';
+      note.textContent = 'One effect per clip. It works on the clip’s own picture, before Transform.';
+      return { els: [n, r, note], update() {} };
+    }
+    const E = c.effect, P = E.params, M = P.map, slit = E.kind === 'slitscan';
+    // Header: on/off, change, remove.
+    // (Two rows: the kinds get a row of their own, so the buttons fit a narrow drawer.)
+    const head = buttonRow([
+      ['On', () => edit(x => { x.effect.on = !x.effect.on; }, 'Effect on'), 'effect.on'],
+      ['Remove', () => setEffect(null)]
+    ]);
+    head.dataset.act = 'fx-head';
+    const kinds = buttonRow(Fx.KINDS.map(([k, label]) => [label, () => { if (k !== E.kind) setEffect(k); }, 'effect.kind:' + k]));
+    kinds.dataset.act = 'fx-kind'; kinds.classList.add('fx-kinds');
+    if (E.kind === 'datamosh') return moshPanel(c, head, kinds);
+    // Presets.
+    const pr = document.createElement('label'); pr.className = 'dp-field';
+    const prT = document.createElement('span'); prT.textContent = 'Preset';
+    const prS = document.createElement('select'); prS.className = 'dp-select'; prS.setAttribute('aria-label', 'Preset');
+    const none = document.createElement('option'); none.value = ''; none.textContent = 'Choose…'; prS.appendChild(none);
+    for (const p of Fx.presetsFor(E.kind)) { const o = document.createElement('option'); o.value = p.id; o.textContent = p.name; prS.appendChild(o); }
+    prS.onchange = () => { const id = prS.value; prS.value = ''; if (id) edit(x => { Fx.applyPreset(x.effect, id); for (const k of Object.keys(x.keys)) if (Fx.isKey(k)) delete x.keys[k]; }, 'Preset'); };
+    pr.append(prT, prS);
+    const reset = buttonRow([['Reset to defaults', () => edit(x => { x.effect.params = Object.assign(Fx.DEFAULTS[x.effect.kind](), { fill: x.effect.params.fill }); for (const k of Object.keys(x.keys)) if (Fx.isKey(k)) delete x.keys[k]; }, 'Reset effect')]]);
+    const items = [];
+    const add = x => { items.push(x); return x; };
+    const buf = document.createElement('div'); buf.className = 'dp-note fx-buffer';
+    let kindGroups;
+    if (slit) kindGroups = slitGroups(c, P, add, buf);
+    else {
+    // Time.
+    const time = fxGroup('time', 'Time', [
+      add(fxSlider('maxDelay', 'Max delay', 0, 300, 0, ' frames', { keyed: true })),
+      add(fxSlider('steps', 'Delay steps', 1, 64, 0, '', { int: true, get: x => Fx.fixSteps(x.effect.params.steps), put: (c, v) => Fx.fixSteps(v), reset: () => 1 })),
+      add(fxToggle('Frame blend', 'frameBlend')),
+      add(fxToggle('Fill from previous clip', 'fill')),
+      { el: buf }
+    ]);
+    // Map.
+    const mapItems = [add(fxSelect('Map source', 'map.source', [['builtin', 'Built-in'], ['image', 'Image'], ['video', 'Video']]))];
+    if (M.source === 'builtin') {
+      mapItems.push(add(fxSelect('Map', 'map.type', Fx.MAPS.map(m => [m.id, m.name]))));
+      for (const q of Fx.MAPS[Fx.MAP_INDEX[M.type]].params) {
+        const [key, label, min, max, step, , unit] = q;
+        const dec = step >= 1 ? 0 : step >= 0.1 ? 1 : 2;
+        mapItems.push(add(fxSlider(`map.params.${M.type}.${key}`, label, min, max, dec, unit || '', { int: step >= 1, get: x => Fx.mapValue(x.effect.params.map, M.type, key), reset: () => q[5] })));
+      }
+      if (M.type === 'self') { const n = document.createElement('div'); n.className = 'dp-note'; n.textContent = 'Bright = old. Use Invert (Map adjust) for bright = new.'; mapItems.push({ el: n }); }
+    } else {
+      const m = M.mediaId && Media.get(M.mediaId);
+      const name = document.createElement('div'); name.className = 'dp-note';
+      name.textContent = m && m.kind === M.source ? m.name : 'No file yet: choose one.';
+      mapItems.push({ el: name }, { el: buttonRow([[M.source === 'image' ? 'Choose image…' : 'Choose video…', () => pickMapFile(M.source)]]) });
+      mapItems.push(add(fxSelect('Fit', 'map.fit', [['fill', 'Fill'], ['fit', 'Fit'], ['stretch', 'Stretch']])));
+      mapItems.push(add(fxSlider('map.outside', 'Outside value', 0, 1, 2)));
+      mapItems.push(add(fxSlider('map.x', 'Position x', -1, 1, 2)), add(fxSlider('map.y', 'Position y', -1, 1, 2)));
+      mapItems.push(add(fxSlider('map.scale', 'Scale', 0.1, 10, 2, '×', { curve: 'log' })), add(fxSlider('map.rotation', 'Rotation', -180, 180, 0, '°')));
+      mapItems.push(add(fxToggle('Flip x', 'map.flipX')), add(fxToggle('Flip y', 'map.flipY')));
+      if (M.source === 'video') {
+        mapItems.push(add(fxSlider('map.speed', 'Map speed', -4, 4, 2, '×')), add(fxSlider('map.offset', 'Map offset', -300, 300, 0, ' frames', { int: true })));
+        mapItems.push(add(fxSelect('At the end', 'map.end', [['loop', 'Loop'], ['hold', 'Hold last'], ['pingpong', 'Ping-pong']])));
+      }
+    }
+    const map = fxGroup('map', 'Map', mapItems);
+    const A = 'map.adjust.';
+    const adjust = fxGroup('adjust', 'Map adjust', [
+      add(fxToggle('Invert', A + 'invert')),
+      add(fxSlider(A + 'black', 'Black point', 0, 1, 2)), add(fxSlider(A + 'white', 'White point', 0, 1, 2)),
+      add(fxSlider(A + 'gamma', 'Gamma', 0.1, 10, 2, '', { curve: 'log' })), add(fxSlider(A + 'contrast', 'Contrast', -1, 1, 2)),
+      add(fxCurve('Curve', A + 'curve')),
+      add(fxSlider(A + 'posterize', 'Posterize', 0, 64, 0, '', { int: true })),
+      add(fxSlider(A + 'blur', 'Blur', 0, 64, 0, ' px')),
+      add(fxSlider(A + 'tileX', 'Tile x', 1, 16, 0, '', { int: true })), add(fxSlider(A + 'tileY', 'Tile y', 1, 16, 0, '', { int: true })),
+      add(fxToggle('Mirror tiles', A + 'mirrorTile')),
+      add(fxSlider(A + 'offsetX', 'Offset x', -1, 1, 2)), add(fxSlider(A + 'offsetY', 'Offset y', -1, 1, 2))
+    ]);
+    const N = 'map.anim.';
+    const anim = M.source === 'builtin' ? fxGroup('anim', 'Map animation', [
+      add(fxSlider(N + 'phaseSpeed', 'Phase speed', -0.2, 0.2, 3, ' /frame')),
+      add(fxSlider(N + 'rotSpeed', 'Rotation speed', -10, 10, 1, '°/frame')),
+      add(fxSlider(N + 'pulseAmount', 'Pulse', 0, 1, 2)), add(fxSlider(N + 'pulsePeriod', 'Pulse period', 2, 600, 0, ' frames', { int: true, curve: 'log' })),
+      add(fxSlider(N + 'seedEvery', 'New seed every', 0, 300, 0, ' frames', { int: true }))
+    ]) : null;
+    kindGroups = [time, map, adjust, anim];
+    }
+    // Mix (the effect composite, §17.11).
+    const blendItems = [add(fxSelect('Composite', 'composite.mode', [['replace', 'Replace'], ['blend', 'Blend']]))];
+    if (P.composite.mode === 'blend') {
+      blendItems.push(add(fxSelect('Blend mode', 'composite.blend', Fx.BLENDS)));
+      blendItems.push(add(fxSlider('composite.opacity', 'Opacity', 0, 100, 0, '%', { keyed: true })));
+      blendItems.push(add(fxToggle('Linear blend', 'composite.linear')));
+      blendItems.push(add(fxSelect('Age decay', 'composite.decay', [['full', 'Full'], ['linear', 'Linear'], ['exp', 'Exponential'], ['curve', 'Curve']])));
+      if (P.composite.decay !== 'full') blendItems.push(add(fxSlider('composite.decayLength', P.composite.decay === 'exp' ? 'Half-life' : 'Decay length', 0, 300, 0, ' frames', { int: true })));
+      if (P.composite.decay === 'curve') blendItems.push(add(fxCurve('Decay curve', 'composite.decayCurve')));
+    }
+    const mix = fxGroup('mix', 'Mix', blendItems);
+    // Look: age tint (2–4 colours), age brightness, spatial offset.
+    const lookItems = [add(fxToggle('Age tint', 'look.tint'))];
+    if (P.look.tint) {
+      P.look.tintColors.forEach((col, i) => {
+        const w = document.createElement('label'); w.className = 'dp-field';
+        const t = document.createElement('span'); t.textContent = i === 0 ? 'Tint new' : i === P.look.tintColors.length - 1 ? 'Tint old' : 'Tint ' + (i + 1);
+        const inp = document.createElement('input'); inp.type = 'color'; inp.className = 'dp-color'; inp.setAttribute('aria-label', t.textContent);
+        inp.addEventListener('input', () => edit(x => { x.effect.params.look.tintColors[i] = inp.value; }, 'Tint color', false));
+        inp.addEventListener('change', () => Store.commit('Tint color'));
+        w.append(t, inp);
+        lookItems.push(add({ el: w, update: x => { const v = x.effect.params.look.tintColors[i]; if (v && document.activeElement !== inp && inp.value !== v) inp.value = v; } }));
+      });
+      lookItems.push({ el: buttonRow([
+        ['+ Colour', () => edit(x => { const a = x.effect.params.look.tintColors; if (a.length < 4) a.splice(a.length - 1, 0, a[a.length - 1]); }, 'Tint colors')],
+        ['− Colour', () => edit(x => { const a = x.effect.params.look.tintColors; if (a.length > 2) a.splice(a.length - 2, 1); }, 'Tint colors')]
+      ]) });
+      lookItems.push(add(fxSlider('look.tintAmount', 'Tint amount', 0, 100, 0, '%', { keyed: true })));
+    }
+    lookItems.push(add(fxSlider('look.ageBrightness', 'Age brightness', 0, 2, 2, '×', { keyed: true })));
+    if (!slit) lookItems.push(add(fxSlider('look.offset', 'Spatial offset', 0, 64, 0, ' px', { keyed: true })));
+    // The angle only matters with an offset (a value above 0, or keys).
+    if (!slit && offsetUsed(c)) lookItems.push(add(fxSlider('look.offsetAngle', 'Offset angle', 0, 360, 0, '°', { keyed: true })));
+    const look = fxGroup('look', 'Look', lookItems);
+    const groups = [...kindGroups, mix, look].filter(Boolean);
+    return {
+      els: [head, kinds, pr, reset, ...groups.map(g => g.el)],
+      update: () => {
+        const x = Store.selectedClip();
+        if (!x || !x.effect) return;
+        pressState([head, kinds]);
+        for (const it of items) if (it.update) it.update(x);
+        const info = Gfx.fx && Gfx.fx.info(x);
+        const t = !info ? '' : info.rows
+          ? `History: ${info.history} of ${info.rows} frames at ${info.W}×${info.H} (≈ ${info.mb} MB)` + (info.limited ? ` — Max age limited to ${info.maxAge} frames` : '')
+          : `Buffer: ${info.N} frames at ${info.W}×${info.H} (≈ ${info.mb} MB)` + (info.limited ? ` — Max delay limited to ${info.D} frames by memory` : '');
+        if (buf.textContent !== t) buf.textContent = t;
+      }
+    };
+  };
+  // Datamosh (§17.10): the look of the encode (neomosh settings), the Mosh size and the proxy.
+  function moshPanel(c, head, kinds) {
+    const items = [];
+    const add = x => { items.push(x); return x; };
+    const num = path => (x, v) => Fx.set(x.effect.params, path, +v);
+    const look = fxGroup('mosh', 'Mosh', [
+      add(fxSelect('Mosh size', 'size', Mosh.SIZES.map(v => [String(v), v + 'p']), num('size'))),
+      add(fxSlider('qp', 'Quantizer', 16, 44, 0, '', { int: true })),
+      add(fxSelect('Search range', 'searchRange', Mosh.RANGES.map(v => [String(v), v + ' px']), num('searchRange'))),
+      add(fxSelect('Motion precision', 'precision', [['full', 'Full pixel'], ['half', 'Half pixel'], ['quarter', 'Quarter pixel']])),
+      add(fxSlider('skipBias', 'Skip bias', 0, 100, 0, '', { int: true })),
+      add(fxSelect('Heal', 'heal', [['off', 'Off'], ['low', 'Low'], ['high', 'High']])),
+      add(fxSelect('Denoise', 'denoise', [['off', 'Off'], ['low', 'Low'], ['high', 'High']])),
+      { el: buttonRow([['Default look', () => edit(x => { Object.assign(x.effect.params, Mosh.LOOK); }, 'Default look')]]) }
+    ]);
+    fxOpen.mosh = fxOpen.mosh !== false;
+    look.el.open = fxOpen.mosh;
+    const reset = buttonRow([['Reset to defaults', () => edit(x => { x.effect.params = Mosh.defaults(); }, 'Reset effect')]]);
+    const st = document.createElement('div'); st.className = 'dp-note fx-buffer'; st.dataset.act = 'mosh-status';
+    const cancel = buttonRow([['Cancel', () => { const x = Store.selectedClip(); if (x && x.effect) Mosh.cancel(x); }]]);
+    cancel.dataset.act = 'mosh-cancel';
+    const note = document.createElement('div'); note.className = 'dp-note';
+    note.textContent = 'The clip’s motion moves the picture of the clip before it. A transition at its start is replaced.';
+    return {
+      els: [head, kinds, reset, st, cancel, look.el, note],
+      update: () => {
+        const x = Store.selectedClip();
+        if (!x || !x.effect || x.effect.kind !== 'datamosh') return;
+        pressState([head, kinds]);
+        for (const it of items) if (it.update) it.update(x);
+        const s = x.effect.on ? Mosh.status(x) : { state: 'off' }, p = Mosh.proxy(x, false);
+        const t = s.state === 'encoding' ? `Encoding the mosh: ${s.done} of ${s.frames} frames…`
+          : s.state === 'ready' ? `Mosh ready: ${s.frames} frames at ${p.w}×${p.h}`
+          : s.state === 'off' ? 'Effect off.' : 'The mosh is encoded when the clip is near the playhead.';
+        if (st.textContent !== t) st.textContent = t;
+        cancel.hidden = s.state !== 'encoding';
+      }
+    };
+  }
+  // Slit Scan groups (neofx inspector, Mode 2): Line, Time, Trail shape. Pixel numbers are in source px.
+  function slitGroups(c, P, add, buf) {
+    // Show line: a view setting of the preview (not saved, not an undo step).
+    const show = buttonRow([['Show line', () => {
+      const x = Store.selectedClip();
+      if (!x) return;
+      Fx.setLineShown(x.id, !Fx.lineShown(x.id));
+      show.querySelector('button').setAttribute('aria-pressed', String(Fx.lineShown(x.id)));
+      Engine.invalidate();
+    }]]);
+    show.dataset.act = 'fx-showline';
+    const showItem = { el: show, update: x => show.querySelector('button').setAttribute('aria-pressed', String(Fx.lineShown(x.id))) };
+    const line = fxGroup('line', 'Line', [
+      add(fxSlider('x', 'Line x', 0, 1, 3)), add(fxSlider('y', 'Line y', 0, 1, 3)),
+      add(fxSlider('angle', 'Line angle', 0, 360, 1, '°')),
+      add(fxToggle('Flip direction', 'flip')),
+      add(fxSlider('width', 'Slit width', 1, 16, 0, ' px', { int: true })),
+      add(showItem)
+    ]);
+    const timeItems = [add(fxToggle('Time', 'time'))];
+    if (P.time) {
+      timeItems.push(add(fxSelect('Rate type', 'rateType', Fx.RATE_TYPES)));
+      timeItems.push(add(fxSlider('rate', P.rateType === 'constant' ? 'Rate' : 'Rate (start)', 0.05, 32, 2, ' px/f', { keyed: true, curve: 'log' })));
+      if (P.rateType !== 'constant') timeItems.push(add(fxSlider('rateEnd', 'Rate at Max age', 0.05, 32, 2, ' px/f', { keyed: true, curve: 'log' })));
+      if (P.rateType === 'curve') timeItems.push(add(fxCurve('Rate curve', 'curve')));
+      timeItems.push(add(fxSlider('maxAge', 'Max age', 1, Fx.MAX_HISTORY, 0, ' frames', { int: true, curve: 'log' })));
+      timeItems.push(add(fxSelect('Sampling', 'sampling', [['sharp', 'Sharp'], ['blend', 'Blend']])));
+      timeItems.push(add(fxToggle('Fill from previous clip', 'fill')));
+    }
+    timeItems.push({ el: buf });
+    const time = fxGroup('time', 'Time', timeItems);
+    const W = 'warp.';
+    const note = document.createElement('div'); note.className = 'dp-note';
+    note.textContent = 'Twist turns the trail about the line, more with the distance. Drift moves it along the line. Spread makes it wider with the distance. Wave bends it; Wave speed moves the wave.';
+    const warp = fxGroup('warp', 'Trail shape', [
+      add(fxSlider(W + 'twist', 'Twist', -720, 720, 0, '°', { keyed: true })),
+      add(fxSlider(W + 'drift', 'Drift', -2, 2, 2, '', { keyed: true })),
+      add(fxSlider(W + 'spread', 'Spread', -0.9, 4, 2, '', { keyed: true })),
+      add(fxSlider(W + 'wave', 'Wave', 0, 300, 0, ' px', { keyed: true })),
+      add(fxSlider(W + 'waveLength', 'Wave length', 8, 2000, 0, ' px', { int: true, curve: 'log' })),
+      add(fxSlider(W + 'waveSpeed', 'Wave speed', -40, 40, 1, ' px/f')),
+      { el: note }
+    ]);
+    return [line, time, warp];
+  }
+  const offsetUsed = c => c.effect.kind === 'timemap' && c.effect.params.look.offset > 0 || !!(c.keys && c.keys['fx.look.offset'] && c.keys['fx.look.offset'].length);
+  // The panel is built again when the parts that are shown change (§17.11).
+  const builderKeys = {
+    effects: c => !c.effect ? 'none' : c.effect.kind === 'datamosh' ? 'datamosh' : c.effect.kind === 'slitscan' ? [c.effect.kind, c.effect.params.time, c.effect.params.rateType, c.effect.params.composite.mode,
+      c.effect.params.composite.decay, c.effect.params.look.tint, c.effect.params.look.tintColors.length].join(':') : [c.effect.kind, c.effect.params.map.source, c.effect.params.map.type, c.effect.params.composite.mode,
+      c.effect.params.composite.decay, c.effect.params.look.tint, c.effect.params.look.tintColors.length, c.effect.params.map.mediaId, offsetUsed(c)].join(':')
+  };
+  const built = {};     // panel id -> { key, update }
   // Slider values and keyframe buttons follow the playhead (each new frame).
   function updateParamsAt() { for (const b of Object.values(built)) b.update(); if (trPanel) trPanel.update(); }
   function renderParamPanels(c) {
     for (const id of Object.keys(builders)) {
       const e = els[id];
       if (e.sec.hidden) { delete built[id]; continue; }
-      if (!built[id] || built[id].clipId !== c.id) {
+      const key = c.id + (builderKeys[id] ? '|' + builderKeys[id](c) : '');
+      if (!built[id] || built[id].key !== key) {
         const b = builders[id]();
         e.inner.replaceChildren(...b.els);
-        built[id] = { clipId: c.id, update: b.update };
+        built[id] = { key, update: b.update };
       }
       built[id].update();
     }
@@ -5812,7 +8190,7 @@ const Drawer = (() => {
     const inner = els.transition.inner, p = Store.project;
     const nb = c ? Timeline.ops.neighbours(p, c.id) : null;
     const key = tr ? 't:' + tr.id : c ? `c:${c.id}:${nb.prev && nb.prev.id}:${nb.next && nb.next.id}:` +
-      p.transitions.filter(t => t.leftClipId === c.id || t.rightClipId === c.id).map(t => t.id + t.leftClipId).join(',') : '';
+      p.transitions.filter(t => t.leftClipId === c.id || t.rightClipId === c.id).map(t => t.id + t.leftClipId).join(',') + ':' + Fx.isMosh(c) + Fx.isMosh(nb.next) : '';
     if (trPanel && trPanel.key === key) { trPanel.update(); return; }
     if (tr) {
       const wrap = document.createElement('label'); wrap.className = 'dp-field';
@@ -5834,9 +8212,14 @@ const Drawer = (() => {
         return [`Add at ${word}`, () => { const r = Timeline.actions.addTransition(side); if (r.error) Env.notice(r.error);
           else if (r.limited) Env.notice(`Transition limited to ${r.duration.toFixed(2)} s: not enough media beyond the cut.`); }, null, !has];
       };
-      const items = [row('start'), row('end')], r = buttonRow(items);
-      [...r.children].forEach((b, i) => { if (items[i][3]) { b.disabled = true; b.title = i ? 'No clip after this one' : 'No clip before this one'; } });
-      inner.replaceChildren(r);
+      // A Datamosh clip has no transition at its start (§17.10): Add at start is hidden for it, and Add at
+      // end when the next clip is one.
+      const sides = ['start', 'end'].filter(sd => !(sd === 'start' ? Fx.isMosh(c) : Fx.isMosh(nb.next)));
+      const items = sides.map(row), r = buttonRow(items);
+      [...r.children].forEach((b, i) => { if (items[i][3]) { b.disabled = true; b.title = sides[i] === 'end' ? 'No clip after this one' : 'No clip before this one'; } });
+      const els = [r];
+      if (sides.length < 2) { const n = document.createElement('div'); n.className = 'dp-note'; n.textContent = 'Datamosh replaces the transition at the start of its clip.'; els.push(n); }
+      inner.replaceChildren(...els);
       trPanel = { key, update: () => {} };
     }
   }
@@ -5989,6 +8372,8 @@ const Drawer = (() => {
     const fi = document.getElementById('font-input');
     fi.addEventListener('change', () => { if (fi.files[0]) loadFont(fi.files[0]); });
     Store.on(kind => { if (kind === 'reset') { closeAll(); lastSel = null; } refresh(); });
+    // Mosh proxy progress (§17.10): the panel's status line; the preview draws the mosh once it is ready.
+    Mosh.on(() => { if (built.effects) built.effects.update(); Engine.invalidate(); });
     refresh();
   }
 
@@ -6099,6 +8484,7 @@ const Export = (() => {
         for (const c of clips) {
           const m = Media.forClip(c);
           if (c.type === 'image' && m) await Media.bitmapReady(m);
+          if (c.effect && c.effect.on && Fx.appliesTo(c)) { await R.fx.prepare(c, t); continue; }   // the effect decodes its own frames (§17.5)
           if (c.type !== 'video' || !m) continue;
           let x = sources.get(c.id);
           if (!x) {
@@ -6120,6 +8506,7 @@ const Export = (() => {
         }
         // Sources of clips that are no longer visible are closed (frees decoders).
         for (const id of [...sources.keys()]) if (!clips.some(c => c.id === id)) closeSource(id);
+        R.fx.prune(new Set(clips.map(c => c.id)), -1);
         const layers = Engine.layersAt(t, c => got.get(c.id) || null);
         R.render(layers === 'wait' ? [] : layers, frame, s);
         const vf = new VideoFrame(canvas, { timestamp: Math.round(n * usDur), duration: Math.round(usDur) });
@@ -6130,6 +8517,7 @@ const Export = (() => {
       }
     } finally {
       for (const id of [...sources.keys()]) closeSource(id);
+      R.fx.dispose();
       const lose = R.gl.getExtension('WEBGL_lose_context');
       if (lose) lose.loseContext();
     }
@@ -6664,6 +9052,7 @@ const ProjectIO = (() => {
   function mediaList(p, keepUnused = true) {
     const ids = new Set();
     for (const c of p.clips) if (c.mediaId) ids.add(c.mediaId);
+    for (const c of p.clips) { const id = c.effect && c.effect.params.map && c.effect.params.map.mediaId; if (id) ids.add(id); }   // effect maps (§17.6)
     for (const f of p.fonts || []) ids.add(f.mediaId);
     const out = [];
     for (const id of ids) {
@@ -7188,6 +9577,21 @@ const Tests = (() => {
       eq(v1.map(c => c.type).join(','), 'text,generator,text', 'inserted between the two clips');
       eq(v1[1].id, id2); eq(v1[1].start, 5); eq(v1[2].start, 10);
       Store.reset();
+    });
+    test('Preview: full view fills the tab; Esc and the X return (v1.3)', () => {
+      const app = document.getElementById('app'), pv = document.getElementById('preview');
+      ok(!Preview.full && document.getElementById('pv-exit').hidden);
+      document.getElementById('pv-full').click();
+      ok(Preview.full && app.hasAttribute('data-full'), 'on');
+      const r = pv.getBoundingClientRect();
+      eq([r.left, r.top, Math.round(r.width), Math.round(r.height)].join(','), `0,0,${innerWidth},${innerHeight}`, 'fills the tab');
+      eq(getComputedStyle(document.getElementById('drawer')).visibility, 'hidden', 'drawer hidden');
+      ok(!document.getElementById('pv-exit').hidden, 'X shown');
+      eq(getComputedStyle(document.getElementById('pv-exit')).opacity, '0.5', 'X at 50 %');
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape' }));
+      ok(!Preview.full && !app.hasAttribute('data-full'), 'Esc returns');
+      document.getElementById('pv-full').click(); document.getElementById('pv-exit').click();
+      ok(!Preview.full, 'X returns');
     });
     test('App panel: thumbnail and waveform settings (v1.2)', () => {
       const keep = ['thumbnails', 'waveforms'].map(k => [k, Env.pref(k)]);
@@ -8127,6 +10531,202 @@ const Tests = (() => {
       ok(!pitch.closest('.dp-seg').hidden, 'Keep pitch shown at 1.5x');
       p.selection = null; Store.emit('select');
     });
+    // ---- v1.4.0: effects, Time Map (§17) ----
+    test('Fx: model, keys of effect numbers, presets, media of a map (v1.4)', () => {
+      Store.reset();
+      const c = Store.addClip(Store.makeClip({ type: 'generator', trackId: 'V1', start: 0, inPoint: 0, outPoint: 2 }));
+      eq(c.effect, null, 'no effect by default');
+      c.effect = Fx.make('timemap', 'fx1');
+      eq(c.effect.params.maxDelay, 30); eq(c.effect.params.fill, true, 'Fill from previous clip: on by default');
+      eq(Keys.base(c, 'fx.maxDelay'), 30, 'base value through the path');
+      Keys.set(c, 'fx.maxDelay', 0, 10, 30); Keys.set(c, 'fx.maxDelay', 1, 20, 30);
+      eq(Fx.value(c, 'maxDelay', 0.5), 15, 'keyed value interpolates');
+      eq(Fx.maxDelayOf(c), 30, 'store depth: the largest of the keys and the static value');
+      Keys.remove(c, 'fx.maxDelay', 1); Keys.remove(c, 'fx.maxDelay', 0);
+      eq(c.effect.params.maxDelay, 10, 'removing the last key keeps its value');
+      eq(Object.keys(Keys.params(c, 0)).some(k => k.startsWith('fx.')), false, 'clip params stay clean');
+      c.effect.params.fill = false;
+      ok(Fx.applyPreset(c.effect, 'vortex'));
+      eq(c.effect.params.map.type, 'spiral'); eq(c.effect.params.maxDelay, 40); eq(c.effect.params.fill, false, 'a preset keeps Fill');
+      ok(Fx.applyPreset(c.effect, 'pulse')); eq(c.effect.params.look.tintAmount, 60, 'tint amount in %');
+      eq(Fx.PRESETS.length, 28, 'the 28 Time Map presets of neofx');
+      eq(Fx.MAPS.length, 20, 'the 20 built-in maps');
+      c.effect.params.map.mediaId = 'mX';
+      ok(Store.project.clips.flatMap(x => [x.effect && x.effect.params.map.mediaId]).includes('mX'));
+      eq(Fx.videoMapFrame(12, 10, 1, 0, 'loop'), 2); eq(Fx.videoMapFrame(12, 10, 1, 0, 'hold'), 9); eq(Fx.videoMapFrame(12, 10, 1, 0, 'pingpong'), 6);
+      const t = Fx.curveTable('easeIn'); ok(t[0] === 0 && Math.abs(t[255] - 1) < 1e-6 && t[128] < 0.3, 'ease in curve');
+      Store.reset();
+    });
+    test('Fx: the clip before is the one that ends at the start, same track (§17.3)', () => {
+      Store.reset();
+      const a = Store.addClip(Store.makeClip({ type: 'generator', trackId: 'V1', start: 0, inPoint: 0, outPoint: 1 }));
+      const b = Store.addClip(Store.makeClip({ type: 'generator', trackId: 'V1', start: 1, inPoint: 0, outPoint: 1 }));
+      const v2 = Store.addClip(Store.makeClip({ type: 'generator', trackId: 'V2', start: 1.5, inPoint: 0, outPoint: 1 }));
+      eq(Fx.clipBefore(b), a); eq(Fx.clipBefore(a), null, 'the first clip'); eq(Fx.clipBefore(v2), null, 'a gap on V2');
+      // Same transform: the mapping is the identity; a clip twice as big maps to the middle half.
+      const id = Fx.prevMapping(b, a, { w: 64, h: 36 }, { w: 64, h: 36 }).m;
+      ok(Math.abs(id[0] - 1) < 1e-6 && Math.abs(id[4] - 1) < 1e-6 && Math.abs(id[6]) < 1e-6 && Math.abs(id[7]) < 1e-6, 'identity');
+      b.params.scale = 200;
+      const m = Fx.prevMapping(b, a, { w: 64, h: 36 }, { w: 64, h: 36 }).m;
+      ok(Math.abs(m[0] - 2) < 1e-6 && Math.abs(m[6] + 0.5) < 1e-6, 'scaled: u_prev = 2 u - 0.5');
+      Store.reset();
+    });
+    test('Fx: custom curves (points), delay steps skip 1, curve undo (v1.4)', () => {
+      eq(JSON.stringify(Fx.curvePoints('easeIn')), JSON.stringify(Fx.CURVES.easeIn[1]));
+      ok(Fx.isLinear('linear') && Fx.isLinear([[0, 0], [1, 1]]) && !Fx.isLinear([[0, 0], [0.5, 0.9], [1, 1]]) && !Fx.isLinear('sCurve'), 'linear test');
+      const tb = Fx.curveTable([[0, 1], [1, 1]]);
+      ok(tb.every(v => v === 1), 'a flat curve at 1');
+      eq(Fx.fixSteps(0), 1); eq(Fx.fixSteps(1), 1); eq(Fx.fixSteps(7.4), 7); eq(Fx.fixSteps(99), 64);
+      // GPU: a custom map curve flat at 1 makes every pixel 10 frames late (the map itself is a gradient).
+      Store.reset();
+      Object.assign(Store.project.settings, { width: 64, height: 36, fps: 10, fpsNum: 10, fpsDen: 1 });
+      const R = Gfx.create(new OffscreenCanvas(64, 36));
+      ok(R && R.fx, 'renderer'); if (!R) return;
+      const c = Store.addClip(Store.makeClip({ type: 'generator', trackId: 'V1', start: 0, inPoint: 0, outPoint: 3 }));
+      c.effect = Fx.make('timemap', 'fx1');
+      Object.assign(c.effect.params, { maxDelay: 10, frameBlend: false });
+      c.effect.params.map.params.linear = { angle: 0 };
+      const cv = new OffscreenCanvas(64, 36), g = cv.getContext('2d');
+      for (let k = 0; k <= 12; k++) { g.fillStyle = `rgb(${10 + k * 10},0,0)`; g.fillRect(0, 0, 64, 36); R.fx.testWrite(c, k, cv); }
+      const at = x => { R.fx.output(c, 1.2); return R.fx.testRead(c, x, 18)[0]; };
+      ok(Math.abs(at(0) - 130) <= 3 && Math.abs(at(63) - 30) <= 3, `gradient map: ${at(0)} ${at(63)}`);
+      c.effect.params.map.adjust.curve = [[0, 1], [1, 1]];
+      ok(Math.abs(at(0) - 30) <= 3 && Math.abs(at(32) - 30) <= 3 && Math.abs(at(63) - 30) <= 3, `flat curve: every pixel frame 2 (${at(0)} ${at(32)} ${at(63)})`);
+      // The decay curve too: a curve object round-trips through undo.
+      Store.commit('a');
+      c.effect.params.map.adjust.curve = 'sCurve'; Store.commit('b');
+      Store.undo();
+      eq(JSON.stringify(Store.project.clips[0].effect.params.map.adjust.curve), '[[0,1],[1,1]]', 'undo restores the points');
+      R.fx.dispose();
+    });
+    test('Fx: Time Map pixels: delay by the map, fill from the clip before, first frame, off (v1.4)', () => {
+      Store.reset();
+      const s = Store.project.settings;
+      Object.assign(s, { width: 64, height: 36, fps: 10, fpsNum: 10, fpsDen: 1 });
+      const R = Gfx.create(new OffscreenCanvas(64, 36));
+      ok(R && R.fx, 'renderer'); if (!R) return;
+      const prev = Store.addClip(Store.makeClip({ type: 'generator', trackId: 'V1', start: 0, inPoint: 0, outPoint: 2 }));
+      const c = Store.addClip(Store.makeClip({ type: 'generator', trackId: 'V1', start: 2, inPoint: 0, outPoint: 2 }));
+      c.effect = Fx.make('timemap', 'fx1');
+      const P = c.effect.params;
+      P.maxDelay = 10; P.frameBlend = false;
+      P.map.params.linear = { angle: 0 };                  // left = 0 (now), right = 1 (10 frames ago)
+      const cv = new OffscreenCanvas(64, 36), g = cv.getContext('2d');
+      const grey = v => { g.clearRect(0, 0, 64, 36); g.fillStyle = `rgb(${v},${v},${v})`; g.fillRect(0, 0, 64, 36); return cv; };
+      for (let k = 0; k <= 10; k++) R.fx.testWrite(c, k, grey(10 + k * 10));
+      const at = (x, t) => { R.fx.output(c, t); return R.fx.testRead(c, x, 18); };
+      const near = (a, b, msg) => ok(Math.abs(a - b) <= 3, `${msg}: ${a} vs ${b}`);
+      let px = at(0, 2 + 1.0);                               // frame 10
+      near(px[0], 110, 'left: frame 10'); eq(px[3], 255);
+      near(at(63, 3.0)[0], 10, 'right: frame 0');
+      near(at(32, 3.0)[0], 60, 'middle: frame 5');
+      // Frame 3: the right side needs frames before the start: the clip before (200). (The ring holds 13 frames.)
+      for (let k = -7; k <= 3; k++) R.fx.testWrite(c, k, grey(k < 0 ? 200 : 10 + k * 10));
+      near(at(63, 2.3)[0], 200, 'fill from the clip before');
+      // No clip before (it is moved away): the clip's first frame.
+      prev.trackId = 'V2';
+      R.fx.drop(c.id);
+      for (let k = 0; k <= 10; k++) R.fx.testWrite(c, k, grey(10 + k * 10));
+      near(at(63, 2.3)[0], 10, 'no clip before: the first frame');
+      // Fill off: transparent.
+      P.fill = false;
+      eq(at(63, 2.3)[3], 0, 'fill off: transparent');
+      near(at(0, 2.3)[0], 40, 'the delay-free side shows frame 3');
+      // Blend composite: difference of now and 10 frames ago at the right edge.
+      P.fill = true; P.composite = { ...P.composite, mode: 'blend', blend: 'difference' };
+      near(at(63, 3.0)[0], 100, 'difference: |110 - 10|');
+      // Keyframed Max delay: 0 at the playhead -> no delay anywhere.
+      P.composite.mode = 'replace';
+      Keys.set(c, 'fx.maxDelay', 1, 0, 10);
+      near(at(63, 3.0)[0], 110, 'Max delay 0 (keyed): frame 10 everywhere');
+      R.fx.dispose();
+      const lose = R.gl.getExtension('WEBGL_lose_context'); if (lose) lose.loseContext();
+      Store.reset();
+    });
+    test('Fx: Slit Scan model, presets, rate and distance table, line geometry (v1.5)', () => {
+      eq(Fx.KINDS.map(k => k[0]).join(), 'timemap,slitscan,datamosh');
+      eq(Fx.SLIT_PRESETS.length, 14, 'the 14 Slit Scan presets of neofx');
+      const e = Fx.make('slitscan', 'fx1');
+      eq(e.params.maxAge, 600); eq(e.params.fill, true); eq(e.params.time, true);
+      e.params.fill = false;
+      ok(Fx.applyPreset(e, 'warpspeed'));
+      eq(e.params.rateType, 'exponential'); eq(e.params.warp.spread, 2); eq(e.params.look.tintAmount, 60, 'tint in %');
+      eq(e.params.fill, false, 'a preset keeps Fill'); eq(e.params.warp.twist, 0, 'the rest is the defaults');
+      ok(!Fx.applyPreset(e, 'vortex'), 'a Time Map preset is not a Slit Scan preset');
+      const sl = { rateType: 'constant', rate: 2, rateEnd: 4, curve: 'linear' };
+      const S = Fx.distanceTable(sl, 10);
+      eq(S.length, 11); eq(S[10], 20, 'constant 2 px/f: 20 px at age 10');
+      eq(Fx.ageAt(S, 5), 2.5); eq(Fx.ageAt(S, 21), Infinity);
+      eq(Fx.rateAt({ ...sl, rateType: 'accelerate' }, 5, 10), 2.5, 'accelerate: r0 + (r1 - r0) u²');
+      eq(Fx.rateAt({ ...sl, rateType: 'exponential' }, 10, 10), 4);
+      const g = Fx.lineGeometry({ x: 0.5, y: 0.5, angle: 90, flip: false }, 64, 36, 150);
+      eq(JSON.stringify([g.L, g.e, g.d, g.c]), JSON.stringify([[32.5, 18.5], [0, 1], [1, 0], 75]), 'vertical line, scan to the right');
+      eq(JSON.stringify(Fx.lineGeometry({ x: 0.5, y: 0.5, angle: 90, flip: true }, 64, 36, 150).d), JSON.stringify([-1, 0]), 'flip');
+      eq(Fx.maxDelayOf({ effect: e, keys: {} }), 0, 'no Time Map store depth');
+    });
+    test('Fx: Slit Scan pixels: age by distance, blend sampling, fill, time off, missing rows, line (v1.5)', () => {
+      Store.reset();
+      Object.assign(Store.project.settings, { width: 64, height: 36, fps: 10, fpsNum: 10, fpsDen: 1 });
+      const R = Gfx.create(new OffscreenCanvas(64, 36));
+      ok(R && R.fx, 'renderer'); if (!R) return;
+      Store.addClip(Store.makeClip({ type: 'generator', trackId: 'V1', start: 0, inPoint: 0, outPoint: 2 }));
+      const c = Store.addClip(Store.makeClip({ type: 'generator', trackId: 'V1', start: 2, inPoint: 0, outPoint: 2 }));
+      c.effect = Fx.make('slitscan', 'fx1');
+      const P = c.effect.params;
+      P.rate = 1; P.maxAge = 30;                                 // vertical line at x 32.5, 1 px per frame to the right
+      const cv = new OffscreenCanvas(64, 36), g = cv.getContext('2d');
+      const grey = v => { g.clearRect(0, 0, 64, 36); g.fillStyle = `rgb(${v},${v},${v})`; g.fillRect(0, 0, 64, 36); return cv; };
+      for (let k = -25; k <= 10; k++) R.fx.testWrite(c, k, grey(k < 0 ? 200 : 10 + k * 10));
+      const at = (x, t = 3.0) => { R.fx.output(c, t); return R.fx.testRead(c, x, 18); };
+      const near = (a, b, msg) => ok(Math.abs(a - b) <= 3, `${msg}: ${a} vs ${b}`);
+      near(at(10)[0], 110, 'before the line: the clip (frame 10)');
+      near(at(32)[0], 110, 'on the line: frame 10');
+      near(at(37)[0], 60, '5 px on: frame 5');
+      near(at(52)[0], 200, '20 px on: before the start, the clip before');
+      eq(R.gl.getError(), 0, 'no GL error');
+      P.sampling = 'blend'; P.rate = 2;
+      near(at(37)[0], 85, 'blend: age 2.5, frames 7 and 8');
+      P.sampling = 'sharp'; P.rate = 1;
+      Keys.set(c, 'fx.rate', 1, 2, 10);
+      near(at(36)[0], 90, 'keyed rate 2: 4 px is age 2, frame 8');
+      delete c.keys['fx.rate'];
+      P.time = false;
+      near(at(50)[0], 110, 'time off: the line of frame 10 everywhere on the scan side');
+      P.time = true; P.fill = false;
+      R.fx.drop(c.id);
+      for (let k = 0; k <= 10; k++) R.fx.testWrite(c, k, grey(10 + k * 10));
+      eq(at(52)[3], 0, 'fill off: transparent before the start');
+      // Rows not in the history yet show the clip.
+      R.fx.drop(c.id); P.fill = true;
+      for (let k = 8; k <= 10; k++) R.fx.testWrite(c, k, grey(10 + k * 10));
+      near(at(37)[0], 110, 'a missing row shows the clip');
+      eq(R.fx.testRows(c).join(), '8,9,10', 'history rows');
+      // A new line empties the history and writes the rows of the stored frames again.
+      P.x = 0.25; R.fx.output(c, 3.0);
+      eq(R.fx.testRows(c).join(), '8,9,10', 'the rows of the stored frames, written again');
+      R.fx.dispose();
+      const lose = R.gl.getExtension('WEBGL_lose_context'); if (lose) lose.loseContext();
+      Store.reset();
+    });
+    test('Fx: every built-in map renders (v1.4)', () => {
+      Store.reset();
+      Object.assign(Store.project.settings, { width: 64, height: 36, fps: 10, fpsNum: 10, fpsDen: 1 });
+      const R = Gfx.create(new OffscreenCanvas(64, 36));
+      const c = Store.addClip(Store.makeClip({ type: 'generator', trackId: 'V1', start: 0, inPoint: 0, outPoint: 2 }));
+      c.effect = Fx.make('timemap', 'fx1');
+      const cv = new OffscreenCanvas(64, 36), g = cv.getContext('2d');
+      c.effect.params.maxDelay = 10;            // (before the frames: the store depth follows it)
+      for (let k = 0; k <= 10; k++) { g.fillStyle = `rgb(${k * 20},0,0)`; g.fillRect(0, 0, 64, 36); R.fx.testWrite(c, k, cv); }
+      for (const m of Fx.MAPS) {
+        c.effect.params.map.type = m.id;
+        ok(R.fx.output(c, 1.0), 'output: ' + m.id);
+        const err = R.gl.getError();
+        eq(err, 0, 'no GL error: ' + m.id);
+      }
+      R.fx.dispose();
+      const lose = R.gl.getExtension('WEBGL_lose_context'); if (lose) lose.loseContext();
+      Store.reset();
+    });
     // ---- v0.12.0: project file ----
     await testAsync('ProjectIO: save then open gives the same project and media (§11)', async () => {
       Store.reset(); Media.clear(); Engine.setTime(0);
@@ -8230,6 +10830,7 @@ function initKeys() {
     return !!t.closest('input, textarea, select, [contenteditable]');
   };
   window.addEventListener('keydown', e => {
+    if (e.key === 'Escape' && Preview.full && !Jobs.open) { e.preventDefault(); Preview.setFull(false); return; }
     if (typing(e)) return;
     const mod = e.ctrlKey || e.metaKey;
     if (mod && !e.altKey) {
