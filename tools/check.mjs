@@ -340,6 +340,105 @@ if (+version.split('.')[1] >= 4) {
   }
 }
 
+
+// Two stacked clips composite in real time; Transform/Compositing/Color panels drive them (v0.5.0+).
+if (+version.split('.')[1] >= 5) {
+  for (const [w, h] of [[1280, 720], [390, 844]]) {
+    const { p, ctx, errors } = await page(full, { width: w, height: h });
+    const tag = `composite ${w}x${h}`;
+    const b64 = await makeWebm(p, 3);
+    // V1: video. V2: image, left half opaque red, right half transparent.
+    await p.evaluate(async (b64) => {
+      const bin = atob(b64), u = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i);
+      const oc = new OffscreenCanvas(320, 180), g = oc.getContext('2d');
+      g.fillStyle = '#ff0000'; g.fillRect(0, 0, 160, 180);
+      await Timeline.importFiles([new File([u], 'v.webm', { type: 'video/webm' }), new File([await oc.convertToBlob()], 'over.png', { type: 'image/png' })]);
+      const img = Store.project.clips[1];
+      Timeline.ops.move(Store.project, img.id, { trackId: 'V2', start: 0 });
+      Store.commit('Move');
+      Store.select(img.id);
+      Engine.setTime(1);
+    }, b64);
+    for (const id of ['transform', 'compositing', 'color']) {
+      const open = await p.getAttribute(`[data-panel="${id}"]`, 'data-open');
+      if (open === null) await p.click(`#dp-head-${id}`);
+    }
+    await p.waitForTimeout(300);
+    // Read a preview pixel from a screenshot (the WebGL canvas does not keep its buffer).
+    async function pixel(fx, fy) {
+      const box = await p.locator('#preview-canvas').boundingBox();
+      const png = await p.screenshot({ clip: { x: box.x + box.width * fx - 1, y: box.y + box.height * fy - 1, width: 3, height: 3 } });
+      return p.evaluate(async b => {
+        const bin = atob(b), u = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i);
+        const bm = await createImageBitmap(new Blob([u], { type: 'image/png' }));
+        const c = new OffscreenCanvas(bm.width, bm.height), g = c.getContext('2d'); g.drawImage(bm, 0, 0);
+        return [...g.getImageData(1, 1, 1, 1).data.slice(0, 3)];
+      }, png.toString('base64'));
+    }
+    const vid = await pixel(0.75, 0.5);        // right half: video shows through the transparent part
+    const over = await pixel(0.25, 0.5);       // left half: red image over the video
+    if (!(over[0] > 200 && over[1] < 40 && over[2] < 40)) fail(`${tag}: red overlay ${over}`);
+    if (vid[0] > 200 && vid[1] < 40) fail(`${tag}: transparent half is red ${vid}`);
+    // Blend mode multiply via the select: red * video color.
+    await p.selectOption('.dp-select', 'multiply');
+    await p.waitForTimeout(150);
+    const mul = await pixel(0.25, 0.5);
+    const blend = await p.evaluate(() => Store.selectedClip().blend);
+    if (blend !== 'multiply' || mul[1] > 30 || mul[2] > 30) fail(`${tag}: multiply ${blend} ${mul}`);
+    // Opacity slider drag: one undo step.
+    const undoBefore = await p.evaluate(() => Store.canUndo);
+    const sl = p.locator('[data-param="opacity"] .sl-range');
+    const sb = await sl.boundingBox();
+    await sl.scrollIntoViewIfNeeded();
+    const sb2 = await sl.boundingBox();
+    await p.mouse.move(sb2.x + sb2.width - 10, sb2.y + sb2.height / 2); await p.mouse.down();
+    for (let i = 1; i <= 8; i++) await p.mouse.move(sb2.x + sb2.width - 10 - i * (sb2.width * 0.5 - 10) / 8, sb2.y + sb2.height / 2);
+    await p.mouse.up();
+    const op = await p.evaluate(() => Store.selectedClip().params.opacity);
+    if (!(op > 40 && op < 60)) fail(`${tag}: opacity drag ${op}`);
+    await p.click('[data-action="undo"]');
+    const opU = await p.evaluate(() => Store.selectedClip().params.opacity);
+    if (opU !== 100) fail(`${tag}: one undo restores opacity (${opU})`);
+    // Type an exact value: scale 50.
+    await p.click('[data-param="scale"] .sl-val');
+    await p.fill('.sl-edit', '50'); await p.keyboard.press('Enter');
+    const sc = await p.evaluate(() => Store.selectedClip().params.scale);
+    if (sc !== 50) fail(`${tag}: typed scale ${sc}`);
+    // Double-tap the label resets.
+    await p.click('[data-param="scale"] .sl-label'); await p.click('[data-param="scale"] .sl-label');
+    const sc2 = await p.evaluate(() => Store.selectedClip().params.scale);
+    if (sc2 !== 100) fail(`${tag}: double-tap reset ${sc2}`);
+    // Fill and flip buttons.
+    await p.click('.dp-btn:text-is("Fill")');
+    await p.click('.dp-btn:text-is("Flip H")');
+    const tr = await p.evaluate(() => { const c = Store.selectedClip(); return c.fit + ',' + c.flipH; });
+    if (tr !== 'fill,true') fail(`${tag}: fit/flip ${tr}`);
+    // Flip H moves the red half to the right.
+    await p.selectOption('.dp-select', 'normal');
+    await p.waitForTimeout(150);
+    const flipped = await pixel(0.75, 0.5);
+    if (!(flipped[0] > 200 && flipped[1] < 40)) fail(`${tag}: flip H ${flipped}`);
+    // Real time: play with two layers.
+    await p.click('[data-action="first"]');
+    const f0 = await p.evaluate(() => { window.__raf = 0; (function c() { window.__raf++; requestAnimationFrame(c); })(); return Engine.stats.frames; });
+    await p.click('[data-action="play"]');
+    await p.waitForTimeout(1500);
+    const f1 = await p.evaluate(() => Engine.stats.frames);
+    const raf = await p.evaluate(() => window.__raf), played = await p.evaluate(() => Engine.time);
+    if (shots) await p.screenshot({ path: `${shots}/v${version}-composite-${w}x${h}.png` });
+    await p.click('[data-action="play"]');
+    // The renderer must keep up with every frame the browser offers, and the clock must keep real time.
+    // (The absolute rate here is bounded by software GL at DPR 2; it is logged, not asserted.)
+    if (f1 - f0 < 0.85 * raf) fail(`${tag}: drew ${f1 - f0} of ${raf} browser frames with 2 layers`);
+    if (played < 1.35) fail(`${tag}: clock advanced ${played.toFixed(2)} s in 1.5 s`);
+    if (errors.length) fail(`${tag} errors: ` + errors.join(' | '));
+    console.log(`${tag}: overlay ${over} video ${vid} multiply ${mul} opacity ${op} frames/1.5s ${f1 - f0} of ${raf}`);
+    await ctx.close();
+  }
+}
+
 // Error screen when a feature is missing.
 {
   const ctx = await browser.newContext();

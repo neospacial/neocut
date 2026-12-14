@@ -179,6 +179,37 @@ svg { display: block; }
 .dp-btn:active { filter: brightness(1.2); }
 .tp-btn:disabled { opacity: .35; cursor: default; background: none; }
 
+/* Slider rows (§4.3) */
+.sl { padding: 6px 0 2px; }
+.sl-top { display: flex; align-items: center; gap: 6px; min-height: 24px; }
+.sl-label { flex: 1 1 auto; color: var(--c-text); font-size: var(--fs-s); cursor: pointer; touch-action: manipulation; }
+.sl-val {
+  flex: none; min-width: 56px; padding: 2px 6px; border-radius: 4px; text-align: right;
+  color: var(--c-text-dim); font-size: var(--fs-s); font-variant-numeric: tabular-nums;
+}
+.sl-val:hover { background: var(--c-panel-3); color: var(--c-text); }
+.sl-edit {
+  width: 80px; padding: 2px 6px; border: 1px solid var(--c-accent); border-radius: 4px;
+  background: var(--c-panel); color: var(--c-text); font: inherit; font-size: var(--fs-s); text-align: right;
+}
+.sl-keys { flex: none; display: flex; gap: 2px; }
+.sl-range { display: block; width: 100%; height: var(--hit); margin: 0; background: none; cursor: pointer; -webkit-appearance: none; appearance: none; }
+.sl-range::-webkit-slider-runnable-track { height: 4px; border-radius: 2px; background: var(--c-panel-3); }
+.sl-range::-webkit-slider-thumb {
+  -webkit-appearance: none; width: 20px; height: 20px; margin-top: -8px; border-radius: 50%;
+  background: var(--c-text); border: 2px solid var(--c-accent);
+}
+.sl-range:focus-visible { outline: none; }
+.sl-range:focus-visible::-webkit-slider-thumb { box-shadow: 0 0 0 3px var(--c-accent-dim); }
+.dp-seg { display: flex; gap: 6px; padding: 6px 0; }
+.dp-seg .dp-btn { flex: 1 1 0; min-width: 0; }
+.dp-btn[aria-pressed="true"] { background: var(--c-accent-dim); color: var(--c-accent); }
+.dp-field { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 0; color: var(--c-text); }
+.dp-select {
+  min-height: 36px; padding: 0 8px; border-radius: var(--radius-btn); border: 1px solid var(--c-line);
+  background: var(--c-panel-3); color: var(--c-text); font: inherit; font-size: var(--fs-s);
+}
+
 /* Notice */
 #notice {
   position: fixed; left: 50%; bottom: calc(16px + var(--sa-b)); transform: translateX(-50%); z-index: 50;
@@ -296,7 +327,7 @@ svg { display: block; }
 
 <script>
 'use strict';
-const APP_VERSION = '0.4.0';
+const APP_VERSION = '0.5.0';
 
 /* ===== MODULE: Env ===== */
 const Env = (() => {
@@ -795,23 +826,95 @@ const Layout = (() => {
 /* ===== END MODULE: Layout ===== */
 
 /* ===== MODULE: Gfx ===== */
-// v0.2.0: draws bars, the project frame and one source layer (fit mode). The full compositor
-// (transforms, color, blend modes, two layers) arrives in v0.5.0.
+// WebGL2 compositor (§6). One renderer per canvas: Gfx.create(canvas). The preview uses Gfx.init(canvas).
+// Frame steps (§6.1): clear the accumulator to the background, then for each layer from bottom to top:
+// draw the layer (transform + color) into a temp buffer, blend it over the accumulator into the other
+// accumulator (ping-pong). Last, copy the accumulator into the project frame on the canvas, bars outside.
+// Everything renders at canvas size; the project-to-canvas mapping (preview zoom and pan) is in the matrix.
 const Gfx = (() => {
-  let gl = null, canvas = null, prog = null, vao = null, tex = null, texSrc = null, uM = null;
-  let barRGB = null;
+  const BLEND_MODES = ['normal', 'multiply', 'screen', 'overlay', 'softlight', 'add', 'darken', 'lighten', 'difference'];
 
-  const VS = `#version 300 es
+  const VS_LAYER = `#version 300 es
 in vec2 a;
 uniform mat3 u_m;
+uniform vec4 u_crop;      // u0, v0, u1, v1 in source UV
+uniform vec2 u_flip;      // 1 = flip
 out vec2 v_uv;
-void main() { v_uv = a; vec3 p = u_m * vec3(a, 1.0); gl_Position = vec4(p.xy, 0.0, 1.0); }`;
-  const FS = `#version 300 es
-precision mediump float;
+void main() {
+  vec2 uv = mix(u_crop.xy, u_crop.zw, a);
+  vec2 g = mix(uv, 1.0 - uv, u_flip);
+  v_uv = uv;
+  vec3 p = u_m * vec3(g, 1.0);
+  gl_Position = vec4(p.xy, 0.0, 1.0);
+}`;
+  // Color shader, one pass, fixed order (§6.3). Input and output are premultiplied.
+  const FS_LAYER = `#version 300 es
+precision highp float;
 in vec2 v_uv;
 uniform sampler2D u_t;
+uniform float u_ev, u_bri, u_con, u_sat, u_temp, u_tint, u_hue, u_op;
 out vec4 o;
-void main() { o = texture(u_t, v_uv); }`;
+vec3 toLin(vec3 c) { return mix(c / 12.92, pow((c + 0.055) / 1.055, vec3(2.4)), step(0.04045, c)); }
+vec3 toSrgb(vec3 c) { return mix(c * 12.92, 1.055 * pow(max(c, 0.0), vec3(1.0 / 2.4)) - 0.055, step(0.0031308, c)); }
+const mat3 RGB2YIQ = mat3(0.299, 0.596, 0.211, 0.587, -0.274, -0.523, 0.114, -0.322, 0.312);
+const mat3 YIQ2RGB = mat3(1.0, 1.0, 1.0, 0.956, -0.272, -1.106, 0.621, -0.647, 1.703);
+void main() {
+  vec4 s = texture(u_t, v_uv);
+  vec3 c = s.a > 0.0 ? s.rgb / s.a : vec3(0.0);
+  if (u_ev != 0.0) c = toSrgb(toLin(c) * exp2(u_ev));                      // 1. exposure in linear light
+  c *= vec3(1.0 + 0.2 * u_temp, 1.0 - 0.2 * u_tint, 1.0 - 0.2 * u_temp);   // 2. temperature, tint
+  c = (c + u_bri - 0.5) * u_con + 0.5;                                       // 3. brightness, contrast
+  c = mix(vec3(dot(c, vec3(0.2126, 0.7152, 0.0722))), c, u_sat);            // 4. saturation (Rec. 709)
+  if (u_hue != 0.0) {                                                        // 5. hue rotation in YIQ
+    vec3 y = RGB2YIQ * c;
+    float cs = cos(u_hue), sn = sin(u_hue);
+    c = YIQ2RGB * vec3(y.x, y.y * cs - y.z * sn, y.y * sn + y.z * cs);
+  }
+  c = clamp(c, 0.0, 1.0);
+  float al = s.a * u_op;                                                     // 6. opacity
+  o = vec4(c * al, al);
+}`;
+  const VS_FULL = `#version 300 es
+in vec2 a;
+void main() { gl_Position = vec4(a * 2.0 - 1.0, 0.0, 1.0); }`;
+  // Blend modes (§6.4), W3C compositing on premultiplied colors.
+  const FS_BLEND = `#version 300 es
+precision highp float;
+uniform sampler2D u_dst, u_src;
+uniform int u_mode;
+uniform vec2 u_size;
+out vec4 o;
+vec3 screenB(vec3 b, vec3 s) { return b + s - b * s; }
+vec3 hardLight(vec3 b, vec3 s) { return mix(2.0 * b * s, screenB(b, 2.0 * s - 1.0), step(0.5, s)); }
+vec3 softLight(vec3 b, vec3 s) {
+  vec3 d = mix(sqrt(b), ((16.0 * b - 12.0) * b + 4.0) * b, step(b, vec3(0.25)));
+  return mix(b + (2.0 * s - 1.0) * (d - b), b - (1.0 - 2.0 * s) * b * (1.0 - b), step(s, vec3(0.5)));
+}
+vec3 blendFn(vec3 b, vec3 s) {
+  if (u_mode == 1) return b * s;
+  if (u_mode == 2) return screenB(b, s);
+  if (u_mode == 3) return hardLight(s, b);          // overlay
+  if (u_mode == 4) return softLight(b, s);
+  if (u_mode == 5) return min(b + s, 1.0);          // add
+  if (u_mode == 6) return min(b, s);
+  if (u_mode == 7) return max(b, s);
+  if (u_mode == 8) return abs(b - s);
+  return s;
+}
+void main() {
+  vec2 uv = gl_FragCoord.xy / u_size;
+  vec4 d = texture(u_dst, uv), s = texture(u_src, uv);
+  vec3 cb = d.a > 0.0 ? d.rgb / d.a : vec3(0.0);
+  vec3 cs = s.a > 0.0 ? s.rgb / s.a : vec3(0.0);
+  vec3 co = s.a * (1.0 - d.a) * cs + s.a * d.a * blendFn(cb, cs) + (1.0 - s.a) * d.a * cb;
+  o = vec4(co, s.a + d.a * (1.0 - s.a));
+}`;
+  const FS_COPY = `#version 300 es
+precision highp float;
+uniform sampler2D u_t;
+uniform vec2 u_size;
+out vec4 o;
+void main() { o = texture(u_t, gl_FragCoord.xy / u_size); }`;
 
   function hexToRgb(hex) {
     const m = /^#?([0-9a-f]{6})$/i.exec(String(hex).trim());
@@ -819,95 +922,216 @@ void main() { o = texture(u_t, v_uv); }`;
     return [(n >> 16 & 255) / 255, (n >> 8 & 255) / 255, (n & 255) / 255];
   }
 
-  function shader(type, src) {
-    const s = gl.createShader(type);
-    gl.shaderSource(s, src); gl.compileShader(s);
-    if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s));
-    return s;
+  // ---------- geometry (§6.2), pure ----------
+  // Base scale from the fit mode: project px per source px.
+  function fitScale(fit, sw, sh, PW, PH) {
+    if (fit === 'fill') return Math.max(PW / sw, PH / sh);
+    if (fit === 'native') return 1;
+    return Math.min(PW / sw, PH / sh);
+  }
+  // Affine map from g in [0,1]² (full source rect, after flip) to project px: p = [a c; b d] g + [e f].
+  // Order: base size (fit), scale %, rotation around the center, position offset. Crop and flip are in UV.
+  function layerAffine(L, PW, PH) {
+    const p = L.params;
+    const s0 = fitScale(L.fit, L.sw, L.sh, PW, PH) * p.scale / 100;
+    const BW = L.sw * s0, BH = L.sh * s0;
+    const th = p.rotation * Math.PI / 180, cs = Math.cos(th), sn = Math.sin(th);
+    const cx = PW / 2 + p.x, cy = PH / 2 + p.y;
+    return {
+      a: BW * cs, b: BW * sn, c: -BH * sn, d: BH * cs,
+      e: cx + (-BW / 2) * cs - (-BH / 2) * sn,
+      f: cy + (-BW / 2) * sn + (-BH / 2) * cs
+    };
+  }
+  function applyAffine(A, gx, gy) { return [A.a * gx + A.c * gy + A.e, A.b * gx + A.d * gy + A.f]; }
+  // Project px -> canvas px (frame) -> clip space, as a column-major mat3.
+  function layerMatrix(L, PW, PH, frame, W, H) {
+    const A = layerAffine(L, PW, PH), k = frame.w / PW;
+    const sx = 2 * k / W, sy = -2 * k / H;
+    return new Float32Array([
+      sx * A.a, sy * A.b, 0,
+      sx * A.c, sy * A.d, 0,
+      (2 * (k * A.e + frame.x)) / W - 1, 1 - (2 * (k * A.f + frame.y)) / H, 1
+    ]);
+  }
+  function cropRect(p) {
+    const u0 = Math.min(0.999, p.cropL / 100), v0 = Math.min(0.999, p.cropT / 100);
+    return [u0, v0, Math.max(u0 + 0.001, 1 - p.cropR / 100), Math.max(v0 + 0.001, 1 - p.cropB / 100)];
   }
 
-  function setup() {
-    prog = gl.createProgram();
-    gl.attachShader(prog, shader(gl.VERTEX_SHADER, VS));
-    gl.attachShader(prog, shader(gl.FRAGMENT_SHADER, FS));
-    gl.bindAttribLocation(prog, 0, 'a');
-    gl.linkProgram(prog);
-    if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(prog));
-    uM = gl.getUniformLocation(prog, 'u_m');
-    vao = gl.createVertexArray();
-    gl.bindVertexArray(vao);
-    const buf = gl.createBuffer();
-    gl.bindBuffer(gl.ARRAY_BUFFER, buf);
-    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([0, 0, 1, 0, 0, 1, 1, 1]), gl.STATIC_DRAW);
-    gl.enableVertexAttribArray(0);
-    gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
-    tex = gl.createTexture();
-    gl.bindTexture(gl.TEXTURE_2D, tex);
-    for (const [k, v] of [[gl.TEXTURE_MIN_FILTER, gl.LINEAR], [gl.TEXTURE_MAG_FILTER, gl.LINEAR],
-      [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]]) gl.texParameteri(gl.TEXTURE_2D, k, v);
-    texSrc = null;
-  }
+  // ---------- renderer ----------
+  function create(canvas, opts = {}) {
+    const gl = canvas.getContext('webgl2', {
+      alpha: false, antialias: false, premultipliedAlpha: true,
+      preserveDrawingBuffer: !!opts.preserveDrawingBuffer
+    });
+    if (!gl) return null;
+    let P = null, quad = null, targets = null, texSlots = [];
+    let barRGB = opts.bar ? hexToRgb(opts.bar) : null;
 
-  function init(c) {
-    canvas = c;
-    gl = canvas.getContext('webgl2', { alpha: false, antialias: false, premultipliedAlpha: true, preserveDrawingBuffer: false });
-    if (!gl) return false;
-    canvas.addEventListener('webglcontextlost', e => e.preventDefault());
-    canvas.addEventListener('webglcontextrestored', () => { setup(); Engine.invalidate(); });
-    setup();
-    return true;
-  }
-
-  // Canvas-pixel rect (top-left origin) to a matrix that maps the unit quad to clip space.
-  function rectMatrix(x, y, w, h, W, H) {
-    return new Float32Array([2 * w / W, 0, 0, 0, -2 * h / H, 0, 2 * x / W - 1, 1 - 2 * y / H, 1]);
-  }
-
-  function scissor(r, W, H) {
-    const x0 = Math.max(0, Math.round(r.x)), y0 = Math.max(0, Math.round(r.y));
-    const x1 = Math.min(W, Math.round(r.x + r.w)), y1 = Math.min(H, Math.round(r.y + r.h));
-    gl.scissor(x0, H - y1, Math.max(0, x1 - x0), Math.max(0, y1 - y0));
-  }
-
-  // frame: project frame rect in canvas px {x, y, w, h}. layers: [{ source, sw, sh, video }].
-  function drawFrame(layers, frame) {
-    if (!gl || gl.isContextLost()) return;
-    const s = Store.project.settings;
-    const W = canvas.width, H = canvas.height;
-    if (!barRGB) barRGB = hexToRgb(getComputedStyle(document.documentElement).getPropertyValue('--c-preview-bar'));
-    const bg = hexToRgb(s.background);
-    gl.viewport(0, 0, W, H);
-    gl.disable(gl.SCISSOR_TEST);
-    gl.clearColor(barRGB[0], barRGB[1], barRGB[2], 1);
-    gl.clear(gl.COLOR_BUFFER_BIT);
-    gl.enable(gl.SCISSOR_TEST);
-    scissor(frame, W, H);
-    gl.clearColor(bg[0], bg[1], bg[2], 1);
-    gl.clear(gl.COLOR_BUFFER_BIT);
-    if (layers.length) {
-      gl.useProgram(prog);
-      gl.bindVertexArray(vao);
-      gl.activeTexture(gl.TEXTURE0);
-      gl.bindTexture(gl.TEXTURE_2D, tex);
-      gl.enable(gl.BLEND);
-      gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
-      const k = frame.w / s.width;   // canvas px per project px
-      for (const L of layers) {
-        if (L.video || L.source !== texSrc) {
-          gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, !L.video);
-          gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, L.source);
-          texSrc = L.video ? null : L.source;
-        }
-        const r = Layout.fitAspect(s.width, s.height, L.sw / L.sh);   // fit mode (§6.2)
-        gl.uniformMatrix3fv(uM, false, rectMatrix(frame.x + r.l * k, frame.y + r.t * k, r.w * k, r.h * k, W, H));
-        gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
-      }
-      gl.disable(gl.BLEND);
+    function shader(type, src) {
+      const s = gl.createShader(type);
+      gl.shaderSource(s, src); gl.compileShader(s);
+      if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s));
+      return s;
     }
-    gl.disable(gl.SCISSOR_TEST);
+    function program(vs, fs, uniforms) {
+      const pr = gl.createProgram();
+      gl.attachShader(pr, shader(gl.VERTEX_SHADER, vs));
+      gl.attachShader(pr, shader(gl.FRAGMENT_SHADER, fs));
+      gl.bindAttribLocation(pr, 0, 'a');
+      gl.linkProgram(pr);
+      if (!gl.getProgramParameter(pr, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(pr));
+      const u = {};
+      for (const n of uniforms) u[n] = gl.getUniformLocation(pr, n);
+      return { pr, u };
+    }
+    function texture() {
+      const t = gl.createTexture();
+      gl.bindTexture(gl.TEXTURE_2D, t);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      return t;
+    }
+    function setup() {
+      P = {
+        layer: program(VS_LAYER, FS_LAYER, ['u_m', 'u_crop', 'u_flip', 'u_t', 'u_ev', 'u_bri', 'u_con', 'u_sat', 'u_temp', 'u_tint', 'u_hue', 'u_op']),
+        blend: program(VS_FULL, FS_BLEND, ['u_dst', 'u_src', 'u_mode', 'u_size']),
+        copy: program(VS_FULL, FS_COPY, ['u_t', 'u_size'])
+      };
+      quad = gl.createVertexArray();
+      gl.bindVertexArray(quad);
+      const buf = gl.createBuffer();
+      gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+      gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([0, 0, 1, 0, 0, 1, 1, 1]), gl.STATIC_DRAW);
+      gl.enableVertexAttribArray(0);
+      gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+      targets = null; texSlots = [];
+    }
+    // Accumulators (2) and the temp layer target, at canvas size.
+    function ensureTargets(W, H) {
+      if (targets && targets.W === W && targets.H === H) return;
+      if (targets) for (const t of targets.list) { gl.deleteTexture(t.tex); gl.deleteFramebuffer(t.fb); }
+      const make = () => {
+        const tex = texture();
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, W, H, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+        const fb = gl.createFramebuffer();
+        gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
+        gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+        return { tex, fb };
+      };
+      const list = [make(), make(), make()];
+      targets = { W, H, list, acc: [list[0], list[1]], tmp: list[2] };
+    }
+    function scissor(r, W, H) {
+      const x0 = Math.max(0, Math.floor(r.x)), y0 = Math.max(0, Math.floor(r.y));
+      const x1 = Math.min(W, Math.ceil(r.x + r.w)), y1 = Math.min(H, Math.ceil(r.y + r.h));
+      gl.enable(gl.SCISSOR_TEST);
+      gl.scissor(x0, H - y1, Math.max(0, x1 - x0), Math.max(0, y1 - y0));
+    }
+    function upload(i, L) {
+      if (!texSlots[i]) texSlots[i] = { tex: texture(), src: null };
+      const slot = texSlots[i];
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, slot.tex);
+      if (L.video || slot.src !== L.source) {
+        gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, L.source);
+        slot.src = L.video ? null : L.source;
+      }
+    }
+
+    // layers: bottom to top, each { source, sw, sh, video, fit, blend, flipH, flipV, params }.
+    // frame: project frame in canvas px. project: { width, height, background }.
+    function render(layers, frame, project) {
+      if (gl.isContextLost()) return;
+      const W = canvas.width, H = canvas.height, PW = project.width, PH = project.height;
+      if (!barRGB) barRGB = hexToRgb(getComputedStyle(document.documentElement).getPropertyValue('--c-preview-bar'));
+      ensureTargets(W, H);
+      gl.bindVertexArray(quad);
+      gl.viewport(0, 0, W, H);
+      gl.disable(gl.BLEND);
+      const bg = hexToRgb(project.background);
+      let cur = 0;
+      gl.bindFramebuffer(gl.FRAMEBUFFER, targets.acc[cur].fb);
+      gl.disable(gl.SCISSOR_TEST);
+      gl.clearColor(bg[0], bg[1], bg[2], 1);
+      gl.clear(gl.COLOR_BUFFER_BIT);
+      layers.forEach((L, i) => {
+        const p = L.params;
+        // Normal blend: draw straight onto the opaque accumulator with premultiplied source-over
+        // (same result as the blend shader's normal mode, one pass instead of three).
+        // Other modes: layer into the temp target, then blend.
+        const fast = !L.blend || L.blend === 'normal';
+        if (fast) {
+          gl.bindFramebuffer(gl.FRAMEBUFFER, targets.acc[cur].fb);
+          gl.enable(gl.BLEND);
+          gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+        } else {
+          gl.bindFramebuffer(gl.FRAMEBUFFER, targets.tmp.fb);
+          gl.disable(gl.SCISSOR_TEST);
+          gl.clearColor(0, 0, 0, 0);
+          gl.clear(gl.COLOR_BUFFER_BIT);
+        }
+        scissor(frame, W, H);
+        gl.useProgram(P.layer.pr);
+        upload(i, L);
+        const u = P.layer.u;
+        gl.uniform1i(u.u_t, 0);
+        gl.uniformMatrix3fv(u.u_m, false, layerMatrix(L, PW, PH, frame, W, H));
+        gl.uniform4fv(u.u_crop, cropRect(p));
+        gl.uniform2f(u.u_flip, L.flipH ? 1 : 0, L.flipV ? 1 : 0);
+        gl.uniform1f(u.u_ev, p.exposure);
+        gl.uniform1f(u.u_bri, p.brightness / 200);
+        gl.uniform1f(u.u_con, 1 + p.contrast / 100);
+        gl.uniform1f(u.u_sat, p.saturation / 100);
+        gl.uniform1f(u.u_temp, p.temperature / 100);
+        gl.uniform1f(u.u_tint, p.tint / 100);
+        gl.uniform1f(u.u_hue, p.hue * Math.PI / 180);
+        gl.uniform1f(u.u_op, Math.max(0, Math.min(1, p.opacity / 100)));
+        gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+        if (fast) { gl.disable(gl.BLEND); return; }
+        // Blend temp over the accumulator into the other accumulator.
+        gl.bindFramebuffer(gl.FRAMEBUFFER, targets.acc[1 - cur].fb);
+        gl.useProgram(P.blend.pr);
+        gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, targets.acc[cur].tex);
+        gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, targets.tmp.tex);
+        gl.uniform1i(P.blend.u.u_dst, 1);
+        gl.uniform1i(P.blend.u.u_src, 2);
+        gl.uniform1i(P.blend.u.u_mode, Math.max(0, BLEND_MODES.indexOf(L.blend)));
+        gl.uniform2f(P.blend.u.u_size, W, H);
+        gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+        cur = 1 - cur;
+      });
+      // Accumulator into the project frame on the canvas; bars outside.
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      gl.disable(gl.SCISSOR_TEST);
+      gl.clearColor(barRGB[0], barRGB[1], barRGB[2], 1);
+      gl.clear(gl.COLOR_BUFFER_BIT);
+      scissor(frame, W, H);
+      gl.useProgram(P.copy.pr);
+      gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, targets.acc[cur].tex);
+      gl.uniform1i(P.copy.u.u_t, 1);
+      gl.uniform2f(P.copy.u.u_size, W, H);
+      gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+      gl.disable(gl.SCISSOR_TEST);
+    }
+
+    canvas.addEventListener('webglcontextlost', e => e.preventDefault());
+    canvas.addEventListener('webglcontextrestored', () => { setup(); if (opts.onRestore) opts.onRestore(); });
+    setup();
+    return { gl, render };
   }
 
-  return { init, drawFrame, hexToRgb, rectMatrix, get gl() { return gl; } };
+  let preview = null;
+  return {
+    BLEND_MODES, create, hexToRgb, fitScale, layerAffine, applyAffine, layerMatrix, cropRect,
+    init(c) { preview = create(c, { onRestore: () => Engine.invalidate() }); return !!preview; },
+    drawFrame(layers, frame) { if (preview) preview.render(layers, frame, Store.project.settings); },
+    get gl() { return preview && preview.gl; }
+  };
 })();
 /* ===== END MODULE: Gfx ===== */
 
@@ -1191,24 +1415,30 @@ const Engine = (() => {
     for (const pool of [pools.video, pools.audio]) for (const e of pool) if (e.clipId && !needed.has(e)) release(e);
   }
 
-  // Top visible layer. v0.2.0 draws one layer; the compositor (v0.5.0) draws all of them.
-  // Returns a layer, null (nothing to draw), or 'wait' (keep the last frame).
-  function topLayer() {
-    for (const id of ['V2', 'V1']) {
+  // Parameter values of a clip at timeline time t. Keyframes arrive in v0.6.0.
+  function params(c, t) { return c.params; }
+
+  // Visible layers from bottom (V1) to top (V2) at the current time (§6.1).
+  // Returns an array of layers, or 'wait' if a video frame is not ready (keep the last frame).
+  function layers() {
+    const out = [];
+    for (const id of ['V1', 'V2']) {
       const track = Store.track(id);
       if (!track || track.hidden) continue;
       const c = Store.clipAt(id, time);
       if (!c) continue;
       const m = Media.get(c.mediaId);
       if (!m) continue;
-      if (c.type === 'image') return { source: m.bitmap, sw: m.width, sh: m.height, clip: c, video: false };
-      if (c.type === 'video') {
+      const L = { clip: c, fit: c.fit, blend: c.blend, flipH: c.flipH, flipV: c.flipV, params: params(c, time) };
+      if (c.type === 'image') Object.assign(L, { source: m.bitmap, sw: m.width, sh: m.height, video: false });
+      else if (c.type === 'video') {
         const e = entryFor(c.id);
         if (!e || e.el.readyState < 2 || !e.el.videoWidth) return 'wait';
-        return { source: e.el, sw: e.el.videoWidth, sh: e.el.videoHeight, clip: c, video: true };
-      }
+        Object.assign(L, { source: e.el, sw: e.el.videoWidth, sh: e.el.videoHeight, video: true });
+      } else continue;
+      out.push(L);
     }
-    return null;
+    return out;
   }
 
   function lastFrameTime() { return Math.max(0, Store.snapTime(Store.projectEnd() - 1 / Store.fps())); }
@@ -1220,8 +1450,8 @@ const Engine = (() => {
       if (time >= Store.projectEnd()) { time = lastFrameTime(); stop(); }
     }
     sync();
-    const top = topLayer();
-    if (top !== 'wait') { Gfx.drawFrame(top ? [top] : [], Preview.frameRect()); stats.frames++; }
+    const ls = layers();
+    if (ls !== 'wait') { Gfx.drawFrame(ls, Preview.frameRect()); stats.frames++; }
     releaseHolds();
     emit();
     if (playing) invalidate();
@@ -1275,7 +1505,7 @@ const Engine = (() => {
   }
 
   return {
-    init, play, pause, toggle, setTime, step, invalidate, unlock, sourceTime, lastFrameTime, stats,
+    init, play, pause, toggle, setTime, step, invalidate, unlock, sourceTime, lastFrameTime, stats, layers, params,
     on(fn) { listeners.add(fn); return () => listeners.delete(fn); },
     get time() { return time; },
     get playing() { return playing; },
@@ -2434,7 +2664,7 @@ const Drawer = (() => {
     for (const p of PANELS) {
       const e = els[p.id];
       e.sec.hidden = !vis.has(p.id);
-      if (p.id === 'clip' && kind != null) continue;    // built by renderClipPanel
+      if (kind != null && (p.id === 'clip' || p.id in builders)) continue;    // built by renderClipPanel / renderParamPanels
       e.inner.textContent = (p.needsClip && kind == null) ? 'Select a clip' : 'No controls yet.';
     }
   }
@@ -2468,10 +2698,203 @@ const Drawer = (() => {
     inner.replaceChildren(info, grid);
   }
 
+  // ---------- parameter controls (§4.3, §4.4) ----------
+  // Ranges and defaults per §4.4. min/max can depend on the project size.
+  const PARAM_DEFS = {
+    scale: { label: 'Scale', min: 1, max: 1000, unit: '%', dec: 0, curve: 'log' },
+    x: { label: 'Position X', min: s => -2 * s.width, max: s => 2 * s.width, unit: ' px', dec: 0 },
+    y: { label: 'Position Y', min: s => -2 * s.height, max: s => 2 * s.height, unit: ' px', dec: 0 },
+    rotation: { label: 'Rotation', min: -360, max: 360, unit: '°', dec: 1 },
+    cropL: { label: 'Crop left', min: 0, max: 100, unit: '%', dec: 1 },
+    cropR: { label: 'Crop right', min: 0, max: 100, unit: '%', dec: 1 },
+    cropT: { label: 'Crop top', min: 0, max: 100, unit: '%', dec: 1 },
+    cropB: { label: 'Crop bottom', min: 0, max: 100, unit: '%', dec: 1 },
+    opacity: { label: 'Opacity', min: 0, max: 100, unit: '%', dec: 0 },
+    exposure: { label: 'Exposure', min: -4, max: 4, unit: ' EV', dec: 2 },
+    brightness: { label: 'Brightness', min: -100, max: 100, unit: '', dec: 0 },
+    contrast: { label: 'Contrast', min: -100, max: 100, unit: '', dec: 0 },
+    saturation: { label: 'Saturation', min: 0, max: 200, unit: '%', dec: 0 },
+    temperature: { label: 'Temperature', min: -100, max: 100, unit: '', dec: 0 },
+    tint: { label: 'Tint', min: -100, max: 100, unit: '', dec: 0 },
+    hue: { label: 'Hue', min: -180, max: 180, unit: '°', dec: 0 },
+    volume: { label: 'Volume', min: 0, max: 200, unit: '%', dec: 0 },
+    pan: { label: 'Pan', min: -100, max: 100, unit: '', dec: 0 }
+  };
+  const SLIDER_STEPS = 1000;
+  function range(def) {
+    const s = Store.project.settings, f = v => typeof v === 'function' ? v(s) : v;
+    return [f(def.min), f(def.max)];
+  }
+  // Slider position (0..SLIDER_STEPS) <-> value. 'log' curve for scale: fine control near 100 %.
+  function toPos(def, v) {
+    const [lo, hi] = range(def);
+    const k = def.curve === 'log' ? Math.log(v / lo) / Math.log(hi / lo) : (v - lo) / (hi - lo);
+    return Math.round(Math.min(1, Math.max(0, k)) * SLIDER_STEPS);
+  }
+  function fromPos(def, pos) {
+    const [lo, hi] = range(def), k = pos / SLIDER_STEPS;
+    const v = def.curve === 'log' ? lo * Math.pow(hi / lo, k) : lo + (hi - lo) * k;
+    return roundTo(v, def.dec);
+  }
+  function roundTo(v, dec) { const f = 10 ** dec; return Math.round(v * f) / f; }
+  function clampDef(def, v) { const [lo, hi] = range(def); return Math.min(hi, Math.max(lo, v)); }
+  function fmt(def, v) { return v.toFixed(def.dec) + def.unit; }
+
+  // Change the selected clip. commit = one undo step.
+  function edit(fn, label, commit = true) {
+    const c = Store.selectedClip();
+    if (!c) return;
+    fn(c);
+    Store.emit('param');
+    if (commit) Store.commit(label);
+  }
+
+  // One slider row: label, value, keyframe buttons (v0.6.0), full-width slider.
+  function slider(param) {
+    const def = PARAM_DEFS[param];
+    const row = document.createElement('div'); row.className = 'sl'; row.dataset.param = param;
+    const top = document.createElement('div'); top.className = 'sl-top';
+    const label = document.createElement('span'); label.className = 'sl-label'; label.textContent = def.label;
+    label.title = 'Double-tap to reset';
+    const val = document.createElement('button'); val.type = 'button'; val.className = 'sl-val';
+    val.setAttribute('aria-label', def.label + ' value');
+    const keys = document.createElement('span'); keys.className = 'sl-keys';
+    top.append(label, val, keys);
+    const input = document.createElement('input');
+    input.type = 'range'; input.className = 'sl-range'; input.min = '0'; input.max = String(SLIDER_STEPS); input.step = '1';
+    input.setAttribute('aria-label', def.label);
+    row.append(top, input);
+
+    const current = () => { const c = Store.selectedClip(); return c ? c.params[param] : Store.DEFAULT_PARAMS[param]; };
+    const show = v => { val.textContent = fmt(def, v); };
+    const set = (v, commit) => edit(c => { c.params[param] = clampDef(def, v); }, def.label, commit);
+
+    input.addEventListener('input', () => { const v = fromPos(def, +input.value); set(v, false); show(v); });
+    input.addEventListener('change', () => Store.commit(def.label));     // one undo step per drag (§1.3)
+
+    // Tap the value to type an exact number.
+    val.addEventListener('click', () => {
+      const box = document.createElement('input');
+      box.type = 'number'; box.className = 'sl-edit'; box.step = 'any';
+      box.value = String(roundTo(current(), def.dec));
+      let done = false;
+      const finish = ok => {
+        if (done) return; done = true;
+        const v = parseFloat(box.value);
+        box.replaceWith(val);
+        if (ok && Number.isFinite(v)) set(roundTo(v, def.dec), true);
+        update();
+      };
+      box.addEventListener('keydown', e => {
+        if (e.key === 'Enter') finish(true);
+        else if (e.key === 'Escape') finish(false);
+        e.stopPropagation();
+      });
+      box.addEventListener('blur', () => finish(true));
+      val.replaceWith(box);
+      box.focus(); box.select();
+    });
+    // Double-tap the label to reset (pointer timing: works for touch and mouse).
+    let lastTap = 0;
+    label.addEventListener('pointerup', () => {
+      const now = performance.now();
+      if (now - lastTap < 350) { set(Store.DEFAULT_PARAMS[param], true); update(); lastTap = 0; }
+      else lastTap = now;
+    });
+
+    function update() {
+      const v = current();
+      if (document.activeElement !== input) input.value = String(toPos(def, v));
+      if (val.isConnected) show(v);
+    }
+    update();
+    return { el: row, update };
+  }
+
+  function buttonRow(items) {
+    const r = document.createElement('div'); r.className = 'dp-seg';
+    for (const [text, onClick, pressed] of items) {
+      const b = document.createElement('button');
+      b.type = 'button'; b.className = 'dp-btn'; b.textContent = text;
+      b.onclick = onClick;
+      if (pressed) b.dataset.pressed = pressed;
+      r.appendChild(b);
+    }
+    return r;
+  }
+
+  // Panel bodies for a selected clip. Each returns { els, update }.
+  const TRANSFORM_PARAMS = ['scale', 'x', 'y', 'rotation', 'cropL', 'cropR', 'cropT', 'cropB'];
+  const COLOR_PARAMS = ['exposure', 'brightness', 'contrast', 'saturation', 'temperature', 'tint', 'hue'];
+  const builders = {
+    transform() {
+      const fit = buttonRow([
+        ['Fit', () => edit(c => { c.fit = 'fit'; }, 'Fit'), 'fit:fit'],
+        ['Fill', () => edit(c => { c.fit = 'fill'; }, 'Fill'), 'fit:fill'],
+        ['100%', () => edit(c => { c.fit = 'native'; }, '100%'), 'fit:native']
+      ]);
+      const sl = TRANSFORM_PARAMS.map(slider);
+      const flips = buttonRow([
+        ['Flip H', () => edit(c => { c.flipH = !c.flipH; }, 'Flip horizontal'), 'flipH'],
+        ['Flip V', () => edit(c => { c.flipV = !c.flipV; }, 'Flip vertical'), 'flipV']
+      ]);
+      const reset = buttonRow([['Reset transform', () => edit(c => {
+        for (const k of TRANSFORM_PARAMS) { c.params[k] = Store.DEFAULT_PARAMS[k]; delete c.keys[k]; }
+        c.fit = 'fit'; c.flipH = false; c.flipV = false;
+      }, 'Reset transform')]]);
+      const els = [fit, ...sl.slice(0, 4).map(s => s.el), flips, ...sl.slice(4).map(s => s.el), reset];
+      return { els, update: () => { sl.forEach(s => s.update()); pressState([fit, flips]); } };
+    },
+    compositing() {
+      const op = slider('opacity');
+      const wrap = document.createElement('label'); wrap.className = 'dp-field';
+      const t = document.createElement('span'); t.textContent = 'Blend mode';
+      const sel = document.createElement('select'); sel.className = 'dp-select';
+      for (const m of Gfx.BLEND_MODES) {
+        const o = document.createElement('option'); o.value = m;
+        o.textContent = { softlight: 'Soft light', add: 'Add' }[m] || m[0].toUpperCase() + m.slice(1);
+        sel.appendChild(o);
+      }
+      sel.onchange = () => edit(c => { c.blend = sel.value; }, 'Blend mode');
+      wrap.append(t, sel);
+      return { els: [op.el, wrap], update: () => { op.update(); const c = Store.selectedClip(); if (c) sel.value = c.blend; } };
+    },
+    color() {
+      const sl = COLOR_PARAMS.map(slider);
+      const reset = buttonRow([['Reset color', () => edit(c => {
+        for (const k of COLOR_PARAMS) { c.params[k] = Store.DEFAULT_PARAMS[k]; delete c.keys[k]; }
+      }, 'Reset color')]]);
+      return { els: [...sl.map(s => s.el), reset], update: () => sl.forEach(s => s.update()) };
+    }
+  };
+  // Buttons with data-pressed="field" or "field:value" show the clip state.
+  function pressState(rows) {
+    const c = Store.selectedClip();
+    if (!c) return;
+    for (const r of rows) for (const b of r.querySelectorAll('[data-pressed]')) {
+      const [f, v] = b.dataset.pressed.split(':');
+      b.setAttribute('aria-pressed', String(v === undefined ? !!c[f] : c[f] === v));
+    }
+  }
+  const built = {};     // panel id -> { clipId, update }
+  function renderParamPanels(c) {
+    for (const id of Object.keys(builders)) {
+      const e = els[id];
+      if (e.sec.hidden) { delete built[id]; continue; }
+      if (!built[id] || built[id].clipId !== c.id) {
+        const b = builders[id]();
+        e.inner.replaceChildren(...b.els);
+        built[id] = { clipId: c.id, update: b.update };
+      }
+      built[id].update();
+    }
+  }
+
   function refresh() {
     const c = Store.selectedClip();
     setSelection(c ? c.type : null);
-    if (c) renderClipPanel(c); else clipPanelFor = null;
+    if (c) { renderClipPanel(c); renderParamPanels(c); }
+    else { clipPanelFor = null; for (const k of Object.keys(built)) delete built[k]; }
     for (const [b, on] of [[els.undo, Store.canUndo], [els.redo, Store.canRedo]]) {
       b.disabled = !on;
       b.setAttribute('aria-disabled', String(!on));
@@ -2486,7 +2909,7 @@ const Drawer = (() => {
   }
 
   return {
-    init, setOpen, setSelection, visiblePanels, formatTimecode, PANELS,
+    init, setOpen, setSelection, visiblePanels, formatTimecode, PANELS, PARAM_DEFS, toPos, fromPos,
     isOpen: id => !!openState[id],
     get selectionKind() { return selectionKind; }
   };
@@ -2703,11 +3126,6 @@ const Tests = (() => {
       near(Preview.view.panX, (s.width * 2 - b.w) / 2, 1e-6, 'pan clamped to the frame edge');
       Preview.setFit(); eq(Preview.view.panX, 0);
     });
-    test('Gfx: rect matrix maps the unit quad to clip space', () => {
-      const m = Gfx.rectMatrix(0, 0, 100, 50, 100, 50);
-      // (0,0) -> (-1, 1); (1,1) -> (1, -1)
-      near(m[6], -1, 1e-9); near(m[7], 1, 1e-9); near(m[0] + m[6], 1, 1e-9); near(m[4] + m[7], -1, 1e-9);
-    });
     Store.reset(); Media.clear(); Engine.setTime(0);
     document.getElementById('notice').hidden = true;
     // ---- v0.3.0 ----
@@ -2847,6 +3265,74 @@ const Tests = (() => {
       eq(n, 100, 'max 100 steps');
     });
     Store.reset(); Media.clear(); Engine.setTime(0);
+
+    // ---- v0.5.0: compositor, read back real pixels ----
+    {
+      const cv = document.createElement('canvas'); cv.width = 64; cv.height = 36;
+      const R = Gfx.create(cv, { preserveDrawingBuffer: true, bar: '#1a1a1c' });
+      const proj = { width: 64, height: 36, background: '#000000' }, frame = { x: 0, y: 0, w: 64, h: 36 };
+      const bmp = async (w, h, draw) => { const c = new OffscreenCanvas(w, h), g = c.getContext('2d'); draw(g, w, h); return createImageBitmap(c, { premultiplyAlpha: 'premultiply' }); };
+      const solid = (col, w = 64, h = 36) => bmp(w, h, (g, W, H) => { g.fillStyle = col; g.fillRect(0, 0, W, H); });
+      const L = (source, o = {}) => ({ source, sw: source.width, sh: source.height, video: false, fit: 'fit', blend: 'normal',
+        flipH: false, flipV: false, ...o, params: { ...Store.DEFAULT_PARAMS, ...(o.params || {}) } });
+      const px = (x, y) => { const d = new Uint8Array(4); R.gl.readPixels(x, 35 - y, 1, 1, R.gl.RGBA, R.gl.UNSIGNED_BYTE, d); return [d[0], d[1], d[2]]; };
+      const rgb = (layers, x = 32, y = 18) => { R.render(layers, frame, proj); return px(x, y); };
+      const close = (a, b, tol, msg) => { if (a.some((v, i) => Math.abs(v - b[i]) > tol)) throw new Error(`${msg}: expected ${b}, got ${a}`); };
+      const red = await solid('#ff0000'), grey = await solid('rgb(128,128,128)'), c1 = await solid('rgb(200,100,50)'),
+        c2 = await solid('rgb(50,100,200)'), g100 = await solid('rgb(100,100,100)');
+      const wide = await solid('#00ff00', 32, 16);
+      const lr = await bmp(64, 36, (g) => { g.fillStyle = '#f00'; g.fillRect(0, 0, 32, 36); g.fillStyle = '#00f'; g.fillRect(32, 0, 32, 36); });
+      test('Gfx: opacity over the background', () => close(rgb([L(red, { params: { opacity: 50 } })]), [128, 0, 0], 2, 'red 50%'));
+      test('Gfx: two layers, blend modes', () => {
+        close(rgb([L(c1), L(grey, { blend: 'multiply' })]), [100, 50, 25], 2, 'multiply');
+        close(rgb([L(g100), L(g100, { blend: 'screen' })]), [161, 161, 161], 2, 'screen');
+        close(rgb([L(c1), L(c2, { blend: 'difference' })]), [150, 0, 150], 2, 'difference');
+        close(rgb([L(g100), L(g100, { blend: 'add' })]), [200, 200, 200], 2, 'add');
+        close(rgb([L(c1), L(c2, { blend: 'darken' })]), [50, 100, 50], 2, 'darken');
+        close(rgb([L(c1), L(c2, { blend: 'lighten' })]), [200, 100, 200], 2, 'lighten');
+        close(rgb([L(c1), L(c2, { blend: 'normal', params: { opacity: 50 } })]), [125, 100, 125], 2, 'normal 50%');
+        close(rgb([L(grey), L(c1, { blend: 'overlay' })]), [201, 101, 51], 3, 'overlay on 50% grey: 2*b*s');
+      });
+      test('Gfx: fit, fill, 100%', () => {
+        close(rgb([L(wide)], 32, 0), [0, 0, 0], 1, 'fit: bar at the top');
+        close(rgb([L(wide)], 32, 18), [0, 255, 0], 1, 'fit: center');
+        close(rgb([L(wide, { fit: 'fill' })], 32, 0), [0, 255, 0], 1, 'fill covers');
+        close(rgb([L(wide, { fit: 'native' })], 4, 18), [0, 0, 0], 1, '100%: outside the 32x16 source');
+        close(rgb([L(wide, { fit: 'native' })], 32, 18), [0, 255, 0], 1, '100%: center');
+      });
+      test('Gfx: crop, position, scale', () => {
+        close(rgb([L(red, { params: { cropL: 50 } })], 8, 18), [0, 0, 0], 1, 'crop left 50%');
+        close(rgb([L(red, { params: { cropL: 50 } })], 48, 18), [255, 0, 0], 1, 'crop keeps the right half in place');
+        close(rgb([L(red, { params: { x: 32 } })], 8, 18), [0, 0, 0], 1, 'x +32 px: left half empty');
+        close(rgb([L(red, { params: { x: 32 } })], 40, 18), [255, 0, 0], 1, 'x +32 px');
+        close(rgb([L(red, { params: { scale: 50 } })], 4, 4), [0, 0, 0], 1, 'scale 50%');
+        close(rgb([L(red, { params: { scale: 50 } })], 32, 18), [255, 0, 0], 1, 'scale 50% center');
+      });
+      test('Gfx: flip and rotation', () => {
+        close(rgb([L(lr)], 8, 18), [255, 0, 0], 1, 'left is red');
+        close(rgb([L(lr, { flipH: true })], 8, 18), [0, 0, 255], 1, 'flip H');
+        close(rgb([L(lr, { params: { rotation: 180 } })], 8, 18), [0, 0, 255], 1, 'rotate 180');
+        close(rgb([L(lr, { flipV: true })], 8, 18), [255, 0, 0], 1, 'flip V keeps left/right');
+      });
+      test('Gfx: color steps', () => {
+        close(rgb([L(grey, { params: { exposure: 1 } })]), [176, 176, 176], 3, 'exposure +1 EV in linear light');
+        close(rgb([L(red, { params: { saturation: 0 } })]), [54, 54, 54], 2, 'saturation 0: Rec. 709 luma');
+        close(rgb([L(grey, { params: { brightness: 50 } })]), [192, 192, 192], 2, 'brightness +50');
+        close(rgb([L(c1, { params: { contrast: -100 } })]), [128, 128, 128], 1, 'contrast -100: flat');
+        const h = rgb([L(red, { params: { hue: 180 } })]);
+        ok(h[1] > h[0] && h[2] > h[0], 'hue 180 turns red to cyan: ' + h);
+        const w = rgb([L(grey, { params: { temperature: 100 } })]);
+        ok(w[0] > w[1] && w[1] > w[2], 'warm: R > G > B: ' + w);
+        close(rgb([L(grey)]), [128, 128, 128], 1, 'neutral params do not change the color');
+      });
+      test('Gfx: layer geometry (§6.2)', () => {
+        const A = Gfx.layerAffine(L(wide, { params: { rotation: 90, x: 10 } }), 64, 36);
+        const [x0, y0] = Gfx.applyAffine(A, 0, 0), [x1, y1] = Gfx.applyAffine(A, 1, 1);
+        near(x0, 32 + 10 + 16, 1e-9, 'top-left goes to the right'); near(y0, 18 - 32, 1e-9);
+        near(x1, 32 + 10 - 16, 1e-9); near(y1, 18 + 32, 1e-9);
+      });
+      R.gl.getExtension('WEBGL_lose_context')?.loseContext();
+    }
 
     show();
     return results;
