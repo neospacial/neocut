@@ -414,7 +414,7 @@ svg { display: block; }
 
 <script>
 'use strict';
-const APP_VERSION = '0.10.0';
+const APP_VERSION = '0.11.0';
 const MAX_VIDEO_TRACKS = 2;   // §1.1
 const MAX_AUDIO_TRACKS = 4;   // §1.1: start with 2
 
@@ -863,7 +863,7 @@ const Media = (() => {
   }
   function releaseBitmap(m) { if (m.bitmap) { m.bitmap.close(); m.bitmap = null; } }
 
-  async function add(file) {
+  async function add(file, opts = {}) {
     let kind = kindOf(file);
     if (!kind) throw new Error(`Cannot open ${file.name}: unknown file type`);
     const url = URL.createObjectURL(file);
@@ -888,9 +888,24 @@ const Media = (() => {
     m.id = 'm' + (++seq);
     while (items.has(m.id)) m.id = 'm' + (++seq);
     items.set(m.id, m);
-    if (kind !== 'image') queuePeaks(m);
+    if (kind !== 'image' && !opts.derived) queuePeaks(m);
     emit('add', m);
     return m;
+  }
+  // Derived media (§7.2): a reversed copy. It keeps the source's duration (time t in the source is D - t in
+  // the copy) and audio flag; waveforms and thumbnails of reversed clips are drawn from the source.
+  async function addDerived(base, kind, blob, name) {
+    const m = await add(new File([blob], name, { type: 'video/mp4' }), { derived: true });
+    m.duration = base.duration; m.hasAudio = base.hasAudio; m.derivedFrom = base.id; m.derivedKind = kind;
+    base.derived[kind] = m.id;
+    emit('derived', base);
+    return m;
+  }
+  // The media a clip plays: the reversed copy for a reversed clip (null if it is missing).
+  function forClip(c) {
+    const m = items.get(c.mediaId) || null;
+    if (!m || !c.reversed) return m;
+    return items.get(m.derived.reversed) || null;
   }
 
   // A font file (§6.6, user decision): registered as a FontFace under a unique family name, kept as
@@ -1016,7 +1031,7 @@ const Media = (() => {
   function emit(kind, m) { for (const fn of listeners) fn(kind, m); }
 
   return {
-    add, addFont, remove, clear, kindOf, computePeaks, PEAK_SPP, bitmap, bitmapReady, releaseBitmap, IMAGE_MAX,
+    add, addDerived, forClip, addFont, remove, clear, kindOf, computePeaks, PEAK_SPP, bitmap, bitmapReady, releaseBitmap, IMAGE_MAX,
     get: id => items.get(id) || null,
     all: () => [...items.values()],
     whenPeaksDone: () => peaksQueue,
@@ -2198,6 +2213,199 @@ const Aac = (() => {
 })();
 /* ===== END MODULE: Aac ===== */
 
+/* ===== MODULE: Stretch ===== */
+// Pitch-preserving time stretch (§10.2): phase vocoder with identity phase locking and transient phase
+// reset. stretchCore() is self-contained (no closure), so the same code runs in the Worker.
+const Stretch = (() => {
+  function stretchCore() {
+    // In-place complex radix-2 FFT of size n (re, im). inv: inverse without the 1/n factor.
+    function makeFft(n) {
+      const bits = Math.log2(n), rev = new Uint32Array(n);
+      for (let i = 0; i < n; i++) { let r = 0; for (let b = 0; b < bits; b++) r |= ((i >> b) & 1) << (bits - 1 - b); rev[i] = r; }
+      const cs = new Float64Array(n / 2), sn = new Float64Array(n / 2);
+      for (let i = 0; i < n / 2; i++) { cs[i] = Math.cos(2 * Math.PI * i / n); sn[i] = Math.sin(2 * Math.PI * i / n); }
+      return (re, im, inv) => {
+        for (let i = 0; i < n; i++) { const j = rev[i]; if (j > i) { let t = re[i]; re[i] = re[j]; re[j] = t; t = im[i]; im[i] = im[j]; im[j] = t; } }
+        for (let size = 2; size <= n; size <<= 1) {
+          const half = size >> 1, step = n / size;
+          for (let s = 0; s < n; s += size) {
+            for (let k = 0; k < half; k++) {
+              const wr = cs[k * step], wi = inv ? sn[k * step] : -sn[k * step];
+              const a = s + k, b = a + half;
+              const xr = re[b] * wr - im[b] * wi, xi = re[b] * wi + im[b] * wr;
+              re[b] = re[a] - xr; im[b] = im[a] - xi; re[a] += xr; im[a] += xi;
+            }
+          }
+        }
+      };
+    }
+    // Real FFT of size N through a complex FFT of size N/2. rfft(x) -> (Xr, Xi) bins 0..N/2.
+    function makeRealFft(N) {
+      const H = N / 2, fft = makeFft(H), zr = new Float64Array(H), zi = new Float64Array(H);
+      const tc = new Float64Array(H + 1), ts = new Float64Array(H + 1);
+      for (let k = 0; k <= H; k++) { tc[k] = Math.cos(2 * Math.PI * k / N); ts[k] = Math.sin(2 * Math.PI * k / N); }
+      return {
+        forward(x, Xr, Xi) {
+          for (let n = 0; n < H; n++) { zr[n] = x[2 * n]; zi[n] = x[2 * n + 1]; }
+          fft(zr, zi, false);
+          for (let k = 0; k <= H; k++) {
+            const a = k % H, b = (H - k) % H;
+            const er = (zr[a] + zr[b]) / 2, ei = (zi[a] - zi[b]) / 2;      // even part
+            const or = (zi[a] + zi[b]) / 2, oi = -(zr[a] - zr[b]) / 2;     // odd part
+            // X = E + e^{-2πik/N} O
+            Xr[k] = er + tc[k] * or + ts[k] * oi;
+            Xi[k] = ei + tc[k] * oi - ts[k] * or;
+          }
+        },
+        inverse(Xr, Xi, x) {
+          for (let k = 0; k < H; k++) {
+            const br = Xr[H - k], bi = -Xi[H - k];                        // conj(X[H-k])
+            const er = (Xr[k] + br) / 2, ei = (Xi[k] + bi) / 2;
+            const dr = (Xr[k] - br) / 2, di = (Xi[k] - bi) / 2;
+            const or = dr * tc[k] - di * ts[k], oi = dr * ts[k] + di * tc[k];   // O = D e^{+2πik/N}
+            zr[k] = er - oi; zi[k] = ei + or;                              // Z = E + iO
+          }
+          fft(zr, zi, true);
+          for (let n = 0; n < H; n++) { x[2 * n] = zr[n] / H; x[2 * n + 1] = zi[n] / H; }
+        }
+      };
+    }
+    const TWO_PI = 2 * Math.PI;
+    const wrap = p => p - TWO_PI * Math.round(p / TWO_PI);
+
+    // planes: Float32Array per channel. speed: input seconds per output second. Returns planes of
+    // length round(len / speed). onProgress(fraction) is called now and then.
+    function stretch(planes, speed, rate, onProgress) {
+      const len = planes[0].length, outLen = Math.max(1, Math.round(len / speed));
+      if (Math.abs(speed - 1) < 1e-9) return planes.map(p => p.slice());
+      const N = 2 ** Math.round(Math.log2(2048 * rate / 48000)), B = N / 2 + 1, Hs = N / 4, Ha = Hs * speed;
+      const C = planes.length, fft = makeRealFft(N);
+      const win = new Float64Array(N);
+      for (let i = 0; i < N; i++) win[i] = 0.5 - 0.5 * Math.cos(TWO_PI * i / N);
+      const out = planes.map(() => new Float32Array(outLen)), wsum = new Float32Array(outLen);
+      const frame = new Float64Array(N);
+      const Xr = planes.map(() => new Float64Array(B)), Xi = planes.map(() => new Float64Array(B));
+      const ph = planes.map(() => new Float64Array(B)), prevPh = planes.map(() => new Float64Array(B));
+      const outPh = planes.map(() => new Float64Array(B)), mag = planes.map(() => new Float64Array(B));
+      const mid = new Float64Array(B), prevMid = new Float64Array(B);
+      const owner = new Int32Array(B), peaks = new Int32Array(B);
+      const flux = [], omega = new Float64Array(B);
+      for (let k = 0; k < B; k++) omega[k] = TWO_PI * k / N;
+      const M = Math.ceil(outLen / Hs) + 1;
+      let prevPos = 0;
+      for (let m = 0; m < M; m++) {
+        const pos = Math.round(m * Ha), hop = m ? pos - prevPos : 0;   // input frame centre and actual hop
+        // Analysis.
+        for (let c = 0; c < C; c++) {
+          const x = planes[c];
+          for (let i = 0; i < N; i++) { const j = pos - N / 2 + i; frame[i] = j >= 0 && j < len ? x[j] * win[i] : 0; }
+          fft.forward(frame, Xr[c], Xi[c]);
+          for (let k = 0; k < B; k++) { mag[c][k] = Math.hypot(Xr[c][k], Xi[c][k]); ph[c][k] = Math.atan2(Xi[c][k], Xr[c][k]); }
+        }
+        // Peak map and transient test from the mid signal (same map for all channels: stable stereo image).
+        for (let k = 0; k < B; k++) {
+          let r = 0, i = 0;
+          for (let c = 0; c < C; c++) { r += Xr[c][k]; i += Xi[c][k]; }
+          mid[k] = Math.hypot(r, i) / C;
+        }
+        let f = 0, total = 0;
+        for (let k = 0; k < B; k++) { const d = mid[k] - prevMid[k]; if (d > 0) f += d; total += mid[k]; }
+        let reset = m === 0;
+        if (flux.length >= 4) {
+          let mean = 0, sd = 0;
+          for (const v of flux) mean += v;
+          mean /= flux.length;
+          for (const v of flux) sd += (v - mean) ** 2;
+          sd = Math.sqrt(sd / flux.length);
+          if (f > mean + 2 * sd && f > 1.5 * mean && f > 0.2 * total) reset = true;   // a real onset, not noise
+        }
+        flux.push(f); if (flux.length > 20) flux.shift();
+        let np = 0;
+        for (let k = 2; k < B - 2; k++) {
+          const v = mid[k];
+          if (v > mid[k - 1] && v > mid[k - 2] && v > mid[k + 1] && v > mid[k + 2]) peaks[np++] = k;
+        }
+        // Each bin belongs to the nearest peak, the boundary at the lowest bin between two peaks.
+        if (np) {
+          let lo = 0;
+          for (let p = 0; p < np; p++) {
+            let hi = B;
+            if (p + 1 < np) { hi = peaks[p]; for (let k = peaks[p]; k <= peaks[p + 1]; k++) if (mid[k] < mid[hi]) hi = k; }
+            for (let k = lo; k < hi; k++) owner[k] = peaks[p];
+            lo = hi;
+          }
+        }
+        for (let c = 0; c < C; c++) {
+          const P = ph[c], Q = prevPh[c], O = outPh[c];
+          if (reset || !np) { O.set(P); }
+          else {
+            for (let p = 0; p < np; p++) {
+              const k = peaks[p];
+              const dphi = wrap(P[k] - Q[k] - omega[k] * hop);
+              const w = omega[k] + (hop ? dphi / hop : 0);
+              O[k] = wrap(O[k] + w * Hs);
+            }
+            for (let k = 0; k < B; k++) { const pk = owner[k]; if (pk !== k) O[k] = O[pk] + (P[k] - P[pk]); }
+          }
+          // Synthesis.
+          const R = Xr[c], I = Xi[c], A = mag[c];
+          for (let k = 0; k < B; k++) { R[k] = A[k] * Math.cos(O[k]); I[k] = A[k] * Math.sin(O[k]); }
+          fft.inverse(R, I, frame);
+          const y = out[c], at = m * Hs - N / 2;
+          for (let i = 0; i < N; i++) { const j = at + i; if (j >= 0 && j < outLen) y[j] += frame[i] * win[i]; }
+          Q.set(P);
+          for (let k = 0; k < B; k++) O[k] = wrap(O[k]);
+        }
+        const at = m * Hs - N / 2;
+        for (let i = 0; i < N; i++) { const j = at + i; if (j >= 0 && j < outLen) wsum[j] += win[i] * win[i]; }
+        prevMid.set(mid);
+        prevPos = pos;
+        if (onProgress && (m & 63) === 63) onProgress(m / M);
+      }
+      // Normalise by the sum of squared windows (1.5 for Hann at 75% overlap), floored at the edges.
+      for (let c = 0; c < C; c++) { const y = out[c]; for (let j = 0; j < outLen; j++) y[j] /= Math.max(wsum[j], 0.5); }
+      return out;
+    }
+    return { stretch, makeRealFft };
+  }
+
+  function workerMain() {
+    const core = stretchCore();
+    self.onmessage = e => {
+      const { planes, speed, rate } = e.data;
+      try {
+        const out = core.stretch(planes, speed, rate, p => self.postMessage({ progress: p }));
+        self.postMessage({ planes: out }, out.map(p => p.buffer));
+      } catch (err) { self.postMessage({ error: String(err && err.message || err) }); }
+    };
+  }
+  let url = null;
+  const workerUrl = () => url || (url = URL.createObjectURL(new Blob(['(' + stretchCore.toString() + ');\n(' + workerMain.toString().replace('stretchCore()', '(' + stretchCore.toString() + ')()') + ')();'], { type: 'text/javascript' })));
+
+  // Stretches planes in a Worker. Returns a Promise of planes of length round(len / speed).
+  function process(planes, speed, rate, { onProgress, signal } = {}) {
+    if (Math.abs(speed - 1) < 1e-9) return Promise.resolve(planes.map(p => p.slice()));
+    return new Promise((res, rej) => {
+      const w = new Worker(workerUrl());
+      let timer = 0;
+      const end = () => { clearInterval(timer); w.terminate(); };
+      if (signal) timer = setInterval(() => { if (signal.cancelled) { end(); rej(new Error('cancelled')); } }, 100);
+      w.onmessage = e => {
+        const d = e.data;
+        if (d.progress != null) { if (onProgress) onProgress(d.progress); return; }
+        end();
+        d.error ? rej(new Error(d.error)) : res(d.planes);
+      };
+      w.onerror = e => { end(); rej(new Error(e.message || 'stretch worker error')); };
+      const copies = planes.map(p => p.slice());
+      w.postMessage({ planes: copies, speed, rate }, copies.map(p => p.buffer));
+    });
+  }
+
+  return { process, core: stretchCore };
+})();
+/* ===== END MODULE: Stretch ===== */
+
 /* ===== MODULE: Layout ===== */
 const Layout = (() => {
   const EPS = 0.5;
@@ -3026,7 +3234,7 @@ const Engine = (() => {
     const t = time, needed = new Set(), ext = playRanges();
     for (const c of Store.project.clips) {
       if (c.type !== 'video' && c.type !== 'audio') continue;
-      const m = Media.get(c.mediaId);
+      const m = Media.forClip(c);
       if (!m) continue;
       const s0 = c.start - (ext.get(c.id + '<') || 0);
       const end = Store.clipEnd(c) + (ext.get(c.id + '>') || 0);
@@ -3412,16 +3620,20 @@ const Timeline = (() => {
       const free = c.trackId !== 'V1';
       const others = onTrack(p, c.trackId, c.id);
       const floorT = x => Math.floor(x * fps + EPS) / fps, ceilT = x => Math.ceil(x * fps - EPS) / fps;
+      const rev = limited(c) && c.reversed;
       if (edge === 'end') {
         let lo = snapT(c.start + minLen, fps), hi = Infinity;
-        if (limited(c) && m) hi = floorT(c.start + (m.duration - c.inPoint) / c.speed);
+        if (rev) hi = floorT(c.start + c.outPoint / c.speed);
+        else if (limited(c) && m) hi = floorT(c.start + (m.duration - c.inPoint) / c.speed);
         if (free) { const next = others.find(o => o.start >= c.start - EPS); if (next) hi = Math.min(hi, next.start); }
         t = Math.max(lo, Math.min(hi, snapT(t, fps)));
-        c.outPoint = c.inPoint + (t - c.start) * c.speed;
+        if (rev) c.inPoint = c.outPoint - (t - c.start) * c.speed;
+        else c.outPoint = c.inPoint + (t - c.start) * c.speed;
       } else {
         let lo = -Infinity;
         const hi = snapT(end(c, fps) - minLen, fps);
-        if (limited(c)) lo = ceilT(c.start - c.inPoint / c.speed);
+        if (rev) lo = m ? ceilT(c.start - (m.duration - c.outPoint) / c.speed) : c.start;
+        else if (limited(c)) lo = ceilT(c.start - c.inPoint / c.speed);
         if (free) {
           lo = Math.max(lo, 0);
           const prev = others.filter(o => o.start < c.start - EPS).pop();
@@ -3429,7 +3641,8 @@ const Timeline = (() => {
         }
         t = Math.max(lo, Math.min(hi, snapT(t, fps)));
         const d = t - c.start;
-        if (limited(c)) c.inPoint += d * c.speed; else c.outPoint -= d * c.speed;
+        if (rev) c.outPoint -= d * c.speed;
+        else if (limited(c)) c.inPoint += d * c.speed; else c.outPoint -= d * c.speed;
         c.start = t;
         shiftKeys(c, d);      // keys stay on the same source frames (§4.5)
       }
@@ -3444,9 +3657,16 @@ const Timeline = (() => {
       if (!c || t <= c.start + EPS || t >= end(c, fps) - EPS) return null;
       const r = structuredClone(c);
       r.id = Store.nextId('c', p);
-      const cut = c.inPoint + (t - c.start) * c.speed;
-      c.outPoint = cut;
-      r.inPoint = cut;
+      if (c.reversed && limited(c)) {
+        // Reversed: the left part shows the end of the source range, the right part its start.
+        const cut = c.outPoint - (t - c.start) * c.speed;
+        c.inPoint = cut;
+        r.outPoint = cut;
+      } else {
+        const cut = c.inPoint + (t - c.start) * c.speed;
+        c.outPoint = cut;
+        r.inPoint = cut;
+      }
       r.start = t;
       shiftKeys(r, t - c.start);
       p.clips.push(r);
@@ -3499,6 +3719,35 @@ const Timeline = (() => {
         if (Math.abs(d) <= tol && (!best || Math.abs(d) < Math.abs(best.delta))) best = { delta: d, at: t };
       }
       return best;
+    }
+
+    // Speed (§10.1): 0.25x to 4x, keeps the in-point; the clip length changes. V1 ripples. On a free track,
+    // later clips move right only if the longer clip would overlap them. Keyframes stay on their source
+    // frames (their times scale), fades are limited to the new length. Returns the applied speed.
+    const SPEED_MIN = 0.25, SPEED_MAX = 4;
+    function setSpeed(p, id, v) {
+      const c = find(p, id), fps = fpsOf(p);
+      if (!c || !limited(c) || !Number.isFinite(v)) return null;
+      v = Math.min(SPEED_MAX, Math.max(SPEED_MIN, Math.round(v * 100) / 100));
+      if (Math.abs(v - c.speed) < 1e-9) return c.speed;
+      const oldEnd = end(c, fps), k = c.speed / v;
+      for (const name of Object.keys(c.keys || {})) {
+        const list = c.keys[name];
+        for (const key of list) key.t = snapT(key.t * k, fps);
+        c.keys[name] = list.filter((key, i) => i + 1 >= list.length || list[i + 1].t - key.t > EPS);   // one key per frame
+      }
+      c.speed = v;
+      const len = end(c, fps) - c.start;
+      if (c.fadeIn + c.fadeOut > len) { const f = len / (c.fadeIn + c.fadeOut); c.fadeIn *= f; c.fadeOut *= f; }
+      if (c.trackId === 'V1') packV1(p);
+      else {
+        const newEnd = end(c, fps), later = onTrack(p, c.trackId, c.id).filter(o => o.start >= oldEnd - EPS);
+        if (later.length && newEnd > later[0].start + EPS) {
+          const d = newEnd - later[0].start;
+          for (const o of later) o.start = snapT(o.start + d, fps);
+        }
+      }
+      return v;
     }
 
     // Audio tracks (§1.1, user decision): they exist only while they hold clips, A1..A4 in order.
@@ -3617,7 +3866,7 @@ const Timeline = (() => {
       return true;
     }
 
-    return { dur, end, onTrack, packV1, resolveFree, insertIndex, insertTime, move, trim, split, duplicate, remove, findSnap,
+    return { setSpeed, SPEED_MIN, SPEED_MAX, dur, end, onTrack, packV1, resolveFree, insertIndex, insertTime, move, trim, split, duplicate, remove, findSnap,
       addAudioTrack, audioTrackFor, pruneAudioTracks, detachAudio,
       handle, maxTransition, minTransition, neighbours, addTransition, setTransitionDuration, fixTransitions, removeTransition };
   })();
@@ -3868,7 +4117,8 @@ const Timeline = (() => {
     }
     const lvl = thumbLevel(tm / pxps * c.speed), step = 2 ** lvl;
     for (let i = i0; a + i * tm < iEnd; i++) {
-      const src = c.inPoint + i * tm / pxps * c.speed;
+      const off = i * tm / pxps * c.speed;
+      const src = c.reversed ? Math.max(0, c.outPoint - off - 1e-3) : c.inPoint + off;   // reversed: from the source end
       const idx = Math.floor(src / step);
       let bmp = Thumbs.get(m, lvl, idx);
       if (!bmp) {
@@ -3889,7 +4139,7 @@ const Timeline = (() => {
     const mid = pos + size / 2, half = Math.max(1, size / 2 - 1);
     g.fillStyle = colors.wave;
     for (let px = from; px < to; px++) {
-      const s0 = (c.inPoint * p.rate + (px - a) * spx) / L.spp;
+      const s0 = (c.reversed ? c.outPoint * p.rate - (px - a + 1) * spx : c.inPoint * p.rate + (px - a) * spx) / L.spp;
       const i0 = Math.max(0, Math.floor(s0)), i1 = Math.min(n, Math.max(i0 + 1, Math.ceil(s0 + spx / L.spp)));
       let lo = 0, hi = 0;
       for (let i = i0; i < i1; i++) { if (d[2 * i] < lo) lo = d[2 * i]; if (d[2 * i + 1] > hi) hi = d[2 * i + 1]; }
@@ -4757,23 +5007,22 @@ const Drawer = (() => {
     }
   }
 
-  // Clip panel (§4.2). Detach audio, speed and reverse arrive in v0.7.0 and v0.11.0.
+  // Clip panel (§4.2): actions, detach audio, speed (§10) with Keep pitch, reverse (§9).
   const CLIP_ACTIONS = [
     ['split', 'Split at playhead'], ['duplicate', 'Duplicate'],
     ['remove', 'Delete'], ['rippleRemove', 'Ripple delete']
   ];
-  let clipPanelFor = null;
+  let clipPanelFor = null, clipUi = null;
   function renderClipPanel(c) {
     const inner = els.clip.inner;
-    const key = c.id + '|' + c.start + '|' + c.inPoint + '|' + c.outPoint + '|' + c.trackId + '|' + c.audioDetached + '|' + (c.text ? c.text.content : '');
-    if (clipPanelFor === key) return;
+    const key = c.id + '|' + c.trackId + '|' + c.audioDetached + '|' + (c.text ? c.text.content : '');
+    if (clipPanelFor === key) { clipUi.update(); return; }
     clipPanelFor = key;
     const m = Media.get(c.mediaId), fps = Store.fps();
     const info = document.createElement('div'); info.className = 'dp-info';
     const name = document.createElement('span');
     name.textContent = m ? m.name : c.type === 'text' && c.text ? (c.text.content.split('\n')[0].trim() || 'Text') : c.type;
     const meta = document.createElement('span');
-    meta.textContent = `${c.trackId} · ${formatTimecode(Store.clipEnd(c) - c.start, fps)}`;
     info.append(name, meta);
     const grid = document.createElement('div'); grid.className = 'dp-actions';
     for (const [id, label] of CLIP_ACTIONS) {
@@ -4791,7 +5040,46 @@ const Drawer = (() => {
       b.onclick = () => { if (!Timeline.actions.detachAudio()) Env.notice('No free audio track for this clip.'); };
       grid.appendChild(b);
     }
-    inner.replaceChildren(info, grid);
+    const parts = [info, grid], updates = [];
+    if (c.type === 'video' || c.type === 'audio') {
+      const sp = slider('speed');
+      // Keep pitch (§10.1): shows only when speed != 1.
+      const pitch = buttonRow([['Keep pitch', () => edit(x => { x.keepPitch = !x.keepPitch; }, 'Keep pitch'), 'keepPitch']]);
+      pitch.querySelector('button').dataset.act = 'keepPitch';
+      const rev = buttonRow([['Reverse', () => toggleReverse(), 'reversed']]);
+      rev.querySelector('button').dataset.act = 'reverse';
+      parts.push(sp.el, pitch, rev);
+      updates.push(() => {
+        sp.update();
+        const x = Store.selectedClip();
+        pitch.hidden = !x || x.speed === 1;
+        pressState([pitch, rev]);
+      });
+    }
+    inner.replaceChildren(...parts);
+    clipUi = {
+      update() {
+        const x = Store.selectedClip();
+        if (x) { const t = `${x.trackId} · ${formatTimecode(Store.clipEnd(x) - x.start, fps)}`; if (meta.textContent !== t) meta.textContent = t; }
+        for (const u of updates) u();
+      }
+    };
+    clipUi.update();
+  }
+  // Reverse (§9): the first time, a job makes the reversed copy of the media; later toggles are instant.
+  async function toggleReverse() {
+    const c = Store.selectedClip();
+    if (!c || (c.type !== 'video' && c.type !== 'audio')) return;
+    if (c.reversed) { edit(x => { x.reversed = false; }, 'Reverse'); return; }
+    const m = Media.get(c.mediaId);
+    if (!m) return;
+    if (Engine.playing) Engine.pause();
+    const r = await Reverse.ensure(m);
+    const x = r && Store.project.clips.find(y => y.id === c.id);
+    if (!x) return;
+    x.reversed = true;
+    Store.emit('param');
+    Store.commit('Reverse');
   }
 
   // ---------- parameter controls (§4.3, §4.4) ----------
@@ -4817,7 +5105,10 @@ const Drawer = (() => {
     pan: { label: 'Pan', min: -100, max: 100, unit: '', dec: 0 },
     // Clip fields, not keyframeable (§4.4). Max: the clip length; fade in + fade out <= the clip length.
     fadeIn: { label: 'Fade in', field: true, min: 0, max: (s, c) => clipLen(c), unit: ' s', dec: 2, clamp: (c, v) => Math.min(v, clipLen(c) - c.fadeOut) },
-    fadeOut: { label: 'Fade out', field: true, min: 0, max: (s, c) => clipLen(c), unit: ' s', dec: 2, clamp: (c, v) => Math.min(v, clipLen(c) - c.fadeIn) }
+    fadeOut: { label: 'Fade out', field: true, min: 0, max: (s, c) => clipLen(c), unit: ' s', dec: 2, clamp: (c, v) => Math.min(v, clipLen(c) - c.fadeIn) },
+    // Speed (§10.1): not keyframeable; log scale, 1x in the middle.
+    speed: { label: 'Speed', field: true, min: 0.25, max: 4, unit: '×', dec: 2, curve: 'log', get: c => c.speed, reset: () => 1,
+      put: (c, v) => Timeline.ops.setSpeed(Store.project, c.id, v) }
   };
   // Text style (§4.2 Text panel): clip.text fields, not keyframeable.
   const textDef = (label, key, o) => ({ label, field: true, get: c => c.text[key], put: (c, v) => { c.text[key] = v; }, reset: () => Store.DEFAULT_TEXT[key], ...o });
@@ -5389,7 +5680,7 @@ const Export = (() => {
         const clips = Engine.visibleClips(t);
         const got = new Map();
         for (const c of clips) {
-          const m = Media.get(c.mediaId);
+          const m = Media.forClip(c);
           if (c.type === 'image' && m) await Media.bitmapReady(m);
           if (c.type !== 'video' || !m) continue;
           let x = sources.get(c.id);
@@ -5433,7 +5724,7 @@ const Export = (() => {
     const ext = Engine.playRanges(), out = [];
     for (const c of Store.project.clips) {
       if (c.type !== 'video' && c.type !== 'audio') continue;
-      const m = Media.get(c.mediaId), tr = Store.track(c.trackId);
+      const m = Media.forClip(c), tr = Store.track(c.trackId);
       if (!m || m.hasAudio === false || c.mute || (tr && tr.mute) || (c.type === 'video' && c.audioDetached)) continue;
       out.push({ c, m, a: c.start - (ext.get(c.id + '<') || 0), b: Store.clipEnd(c) + (ext.get(c.id + '>') || 0) });
     }
@@ -5445,6 +5736,26 @@ const Export = (() => {
     for (let i = 0; i < n; i++) v[i] = fn(a + (b - a) * i / (n - 1));
     return v;
   }
+  // Audio of a clip that plays at speed != 1 with Keep pitch on (§10.1): its whole play range is decoded and
+  // time-stretched once (Stretch, §10.2), then each segment takes its piece. Cached per clip for the export.
+  // Returns { planes, rate, t0 } (t0: timeline time of the first sample) or null.
+  function stretched(x, cache, job) {
+    const key = 'st:' + x.c.id;
+    if (!cache.has(key)) cache.set(key, (async () => {
+      const { c, m } = x;
+      const s0 = Math.max(0, Engine.sourceTime(c, x.a, m)), s1 = Engine.sourceTime(c, x.b, m);
+      const r = await Codec.audioRange(m, s0, s1, new OfflineAudioContext(1, 1, RATE), cache, job);
+      if (!r) return null;
+      const B = r.buffer, rate = B.sampleRate, from = Math.max(s0, r.start);
+      const i0 = Math.max(0, Math.round((from - r.start) * rate)), i1 = Math.min(B.length, Math.round((s1 - r.start) * rate));
+      if (i1 - i0 < 2) return null;
+      const planes = [];
+      for (let ch = 0; ch < Math.min(2, B.numberOfChannels); ch++) planes.push(B.getChannelData(ch).slice(i0, i1));
+      const out = await Stretch.process(planes, c.speed, rate, { signal: job });
+      return { planes: out, rate, t0: x.a + Math.max(0, from - Engine.sourceTime(c, x.a, m)) / c.speed };
+    })());
+    return cache.get(key);
+  }
   // Renders [S, S + len) of the mix. Returns an AudioBuffer (2 channels, 48 kHz).
   async function renderSegment(S, len, list, cache, job) {
     const frames = Math.max(1, Math.round(len * RATE));
@@ -5453,19 +5764,39 @@ const Export = (() => {
       const a = Math.max(x.a, S), b = Math.min(x.b, S + len);
       if (b <= a) continue;
       const { c, m } = x;
+      const g = ctx.createGain(), pan = ctx.createStereoPanner();
+      const dur = b - a;
+      const connect = src => {
+        g.gain.setValueAtTime(0, 0);
+        g.gain.setValueCurveAtTime(curve(t => Engine.gainAt(c, t), a, b), a - S, dur);
+        const pc = curve(t => Keys.value(c, 'pan', Math.min(Math.max(t, c.start), Store.clipEnd(c))) / 100, a, b);
+        if (pc.every(v => v === pc[0])) pan.pan.value = pc[0]; else pan.pan.setValueCurveAtTime(pc, a - S, dur);
+        src.connect(g).connect(pan).connect(ctx.destination);
+      };
+      if (c.speed !== 1 && c.keepPitch) {
+        const st = await stretched(x, cache, job);
+        if (x.b <= S + len) cache.delete('st:' + c.id);           // last segment of this clip: free it
+        if (!st) continue;
+        const n = st.planes[0].length;
+        const j0 = Math.max(0, Math.floor((a - st.t0) * st.rate)), j1 = Math.min(n, Math.ceil((b - st.t0) * st.rate) + 1);
+        if (j1 - j0 < 1) continue;
+        const buf = ctx.createBuffer(st.planes.length, j1 - j0, st.rate);
+        st.planes.forEach((p, i) => buf.getChannelData(i).set(p.subarray(j0, j1)));
+        const src = ctx.createBufferSource();
+        src.buffer = buf;
+        connect(src);
+        const tb = st.t0 + j0 / st.rate;                            // timeline time of the buffer's first sample
+        if (tb >= a) { if (tb < b) src.start(tb - S, 0, b - tb); }
+        else src.start(a - S, a - tb, dur);
+        continue;
+      }
       const s0 = Engine.sourceTime(c, a, m), s1 = Engine.sourceTime(c, b, m);
       const r = await Codec.audioRange(m, s0, s1, ctx, cache, job);
       if (!r) continue;
       const src = ctx.createBufferSource();
       src.buffer = r.buffer;
-      src.playbackRate.value = c.speed;
-      const g = ctx.createGain(), pan = ctx.createStereoPanner();
-      const dur = b - a;
-      g.gain.setValueAtTime(0, 0);
-      g.gain.setValueCurveAtTime(curve(t => Engine.gainAt(c, t), a, b), a - S, dur);
-      const pc = curve(t => Keys.value(c, 'pan', Math.min(Math.max(t, c.start), Store.clipEnd(c))) / 100, a, b);
-      if (pc.every(v => v === pc[0])) pan.pan.value = pc[0]; else pan.pan.setValueCurveAtTime(pc, a - S, dur);
-      src.connect(g).connect(pan).connect(ctx.destination);
+      src.playbackRate.value = c.speed;                             // Keep pitch off: the pitch follows the speed
+      connect(src);
       // The decoded piece can start after s0 (audio that begins late in its file): start it that much later.
       const off = Math.max(0, s0 - r.start), late = Math.max(0, r.start - s0) / c.speed;
       if (late >= dur) continue;
@@ -5473,58 +5804,67 @@ const Export = (() => {
     }
     return ctx.startRendering();
   }
-  // Encodes the whole mix. sink: Mp4.Sink. Returns { config, codec } for the muxer.
-  async function renderAudio(job, duration, sink, progress, builtin = false) {
-    const list = audioClips(), cache = new Map();
-    // AAC: the browser's encoder when it has one and its delay can be measured, else the in-app encoder.
-    let aacCfg = !builtin && Env.aacPath === 'native' ? await Codec.audioEncoderConfig(2, RATE) : null;
-    const nativeDelay = aacCfg ? await Codec.aacDelay(aacCfg) : null;
-    if (nativeDelay == null) aacCfg = null;
-    let desc = null, err = null;
-    let encoder = null, aac = null;
-    if (aacCfg) {
-      encoder = new AudioEncoder({
-        output: (chunk, meta) => {
-          if (meta && meta.decoderConfig && meta.decoderConfig.description) desc = new Uint8Array(meta.decoderConfig.description.slice ? meta.decoderConfig.description.slice(0) : meta.decoderConfig.description);
-          sink.add(chunk.byteLength, d => chunk.copyTo(d), { pts: Math.round(chunk.timestamp * RATE / 1e6), dur: 1024, key: true });
-        },
-        error: e => { err = e; }
-      });
-      encoder.configure(aacCfg);
-    } else {
-      aac = Aac.encoder({ sampleRate: RATE, channels: 2 });
+  // AAC encoder writing into sink (Mp4.Sink): the browser's encoder when it has one and its delay can be
+  // measured, else the in-app encoder (§8.7). push(planes) in order, then finish() -> { config, priming, encoder }.
+  async function aacEncoder(rate, channels, sink, builtin = false) {
+    let cfg = !builtin && Env.aacPath === 'native' ? await Codec.audioEncoderConfig(channels, rate) : null;
+    const nativeDelay = cfg ? await Codec.aacDelay(cfg) : null;
+    if (nativeDelay == null) cfg = null;
+    const put = (bytes, pts) => sink.add(bytes.length, d => d.set(bytes), { pts, dur: 1024, key: true });
+    if (!cfg) {
+      const aac = Aac.encoder({ sampleRate: rate, channels });
+      return {
+        push: planes => aac.encode(planes, put),
+        async finish() { await aac.finish(put); return { config: aac.asc, priming: aac.priming, encoder: 'builtin' }; },
+        close: () => aac.close()
+      };
     }
-    let written = 0;
-    try {
-    for (let S = 0; S < duration; S += SEGMENT) {
-      if (job.cancelled) throw new Error('cancelled');
-      const len = Math.min(SEGMENT, duration - S);
-      const buf = await renderSegment(S, len, list, cache, job);
-      const L = buf.getChannelData(0), Rr = buf.getChannelData(1);
-      if (encoder) {
-        for (let i = 0; i < buf.length; i += 1024) {
-          const n = Math.min(1024, buf.length - i), data = new Float32Array(n * 2);
-          data.set(L.subarray(i, i + n), 0); data.set(Rr.subarray(i, i + n), n);
-          const ad = new AudioData({ format: 'f32-planar', sampleRate: RATE, numberOfFrames: n, numberOfChannels: 2, timestamp: Math.round((written + i) * 1e6 / RATE), data });
+    let desc = null, err = null, written = 0;
+    const encoder = new AudioEncoder({
+      output: (chunk, meta) => {
+        if (meta && meta.decoderConfig && meta.decoderConfig.description) desc = new Uint8Array(meta.decoderConfig.description.slice ? meta.decoderConfig.description.slice(0) : meta.decoderConfig.description);
+        sink.add(chunk.byteLength, d => chunk.copyTo(d), { pts: Math.round(chunk.timestamp * rate / 1e6), dur: 1024, key: true });
+      },
+      error: e => { err = e; }
+    });
+    encoder.configure(cfg);
+    return {
+      async push(planes) {
+        const len = planes[0].length;
+        for (let i = 0; i < len; i += 1024) {
+          const n = Math.min(1024, len - i), data = new Float32Array(n * channels);
+          planes.forEach((p, c) => data.set(p.subarray(i, i + n), c * n));
+          const ad = new AudioData({ format: 'f32-planar', sampleRate: rate, numberOfFrames: n, numberOfChannels: channels, timestamp: Math.round((written + i) * 1e6 / rate), data });
           encoder.encode(ad); ad.close();
           while (encoder.encodeQueueSize > 16) await Codec.waitEvent(encoder, 'dequeue');
           if (err) throw err;
         }
-      } else {
-        await aac.encode([L, Rr], (bytes, pts) => sink.add(bytes.length, d => d.set(bytes), { pts, dur: 1024, key: true }));
+        written += len;
+      },
+      async finish() {
+        await encoder.flush();
+        if (err) throw err;
+        return { config: desc || Aac.asc(rate, channels), priming: nativeDelay, encoder: 'native' };
+      },
+      close() { if (encoder.state !== 'closed') encoder.close(); }
+    };
+  }
+  // Encodes the whole mix. sink: Mp4.Sink. Returns { config, priming, encoder } for the muxer.
+  async function renderAudio(job, duration, sink, progress, builtin = false) {
+    const list = audioClips(), cache = new Map();
+    const enc = await aacEncoder(RATE, 2, sink, builtin);
+    let written = 0;
+    try {
+      for (let S = 0; S < duration; S += SEGMENT) {
+        if (job.cancelled) throw new Error('cancelled');
+        const len = Math.min(SEGMENT, duration - S);
+        const buf = await renderSegment(S, len, list, cache, job);
+        await enc.push([buf.getChannelData(0), buf.getChannelData(1)]);
+        written += buf.length;
+        progress(written / RATE);
       }
-      written += buf.length;
-      progress(written / RATE);
-    }
-    if (encoder) { await encoder.flush(); if (err) throw err; }
-    else await aac.finish((bytes, pts) => sink.add(bytes.length, d => d.set(bytes), { pts, dur: 1024, key: true }));
-    } finally {
-      if (encoder && encoder.state !== 'closed') encoder.close();
-      if (aac) aac.close();
-    }
-    return encoder
-      ? { config: desc || Aac.asc(RATE, 2), priming: nativeDelay, encoder: 'native' }
-      : { config: aac.asc, priming: aac.priming, encoder: 'builtin' };
+      return await enc.finish();
+    } finally { enc.close(); }
   }
 
   // ---------- run ----------
@@ -5649,9 +5989,249 @@ const Export = (() => {
     }
   }
 
-  return { open, run, bitrateFor, fileName, save, audioClips, renderSegment, PRESETS, get last() { return last; } };
+  return { open, run, aacEncoder, bitrateFor, fileName, save, audioClips, renderSegment, PRESETS, get last() { return last; } };
 })();
 /* ===== END MODULE: Export ===== */
+
+/* ===== MODULE: Reverse ===== */
+// Reversed copy of a media file (§9): made once by a job, kept as derived media (media.derived.reversed),
+// used by every reversed clip of that media. Time t in the source is time D - t in the copy (D: the source
+// duration), for video and audio alike.
+const Reverse = (() => {
+  const GOP = 15;                       // keyframe every 15 frames: fast scrub and seek (§9.1)
+  const FRAME_MEM = 256 << 20;          // decoded frames held at once (§9.1 step 5)
+  const AUDIO_CHUNK = 20;               // seconds of audio decoded at a time
+
+  const cancelled = () => new Error('cancelled');
+
+  // Encoder for the reversed video. onChunk(chunk) gets every output in order.
+  async function videoEncoder(w, h, fps, bitrate, out) {
+    const cfg = await Codec.videoEncoderConfig(w, h, fps, bitrate);
+    if (!cfg) throw new Error(`This browser cannot encode H.264 at ${w}×${h}.`);
+    let err = null, avcC = null;
+    const enc = new VideoEncoder({
+      output: (chunk, meta) => {
+        if (meta && meta.decoderConfig && meta.decoderConfig.description) avcC = new Uint8Array(meta.decoderConfig.description.slice ? meta.decoderConfig.description.slice(0) : meta.decoderConfig.description);
+        out(chunk);
+      },
+      error: e => { err = e; }
+    });
+    enc.configure(cfg);
+    let n = 0;
+    return {
+      async encode(frame, ts, dur) {
+        if (err) throw err;
+        const f = new VideoFrame(frame, { timestamp: ts, duration: dur });
+        enc.encode(f, { keyFrame: n++ % GOP === 0 });
+        f.close();
+        while (enc.encodeQueueSize > 8) await Codec.waitEvent(enc, 'dequeue');
+      },
+      async finish() { await enc.flush(); if (err) throw err; return avcC; },
+      close() { if (enc.state !== 'closed') enc.close(); },
+      get count() { return n; }
+    };
+  }
+
+  const TS = 90000;                     // video timescale of the copy
+  function videoTrack(sink, avcC, w, h, rotation) {
+    return { kind: 'video', entry: 'avc1', timescale: TS, width: w, height: h, rotation, config: avcC, samples: sink.samples, data: sink.blob() };
+  }
+  const sinkOut = sink => chunk => sink.add(chunk.byteLength, d => chunk.copyTo(d),
+    { pts: Math.round(chunk.timestamp * TS / 1e6), dur: Math.max(1, Math.round((chunk.duration || 0) * TS / 1e6)), key: chunk.type === 'key' });
+
+  // Fast path: MP4/MOV with a WebCodecs decoder. Keyframe groups (GOPs) from last to first; each is decoded
+  // forward and its frames are encoded in reverse order.
+  async function videoFast(m, d, cfg, D, job, progress) {
+    const tr = d.video, n = tr.n;
+    const pts = new Float64Array(n);
+    for (let i = 0; i < n; i++) pts[i] = Mp4.pts(tr, i);
+    const order = [...pts.keys()].sort((a, b) => pts[a] - pts[b]);
+    // Frame end times (presentation order): the next frame's start; the last frame lasts the typical frame.
+    const deltas = [];
+    for (let k = 1; k < n; k++) deltas.push(pts[order[k]] - pts[order[k - 1]]);
+    deltas.sort((a, b) => a - b);
+    const fd = deltas.length ? deltas[deltas.length >> 1] || 1 / 30 : 1 / 30;
+    const end = new Float64Array(n);
+    for (let k = 0; k < n; k++) end[order[k]] = k + 1 < n ? pts[order[k + 1]] : Math.max(pts[order[k]] + fd, Math.min(D, pts[order[k]] + 2 * fd));
+    const usOf = new Map();
+    for (let i = 0; i < n; i++) usOf.set(Math.round(pts[i] * 1e6), i);
+    let bytes = 0;
+    for (let i = 0; i < n; i++) bytes += tr.size[i];
+    const span = Math.max(fd, end[order[n - 1]] - pts[order[0]]);
+    const bitrate = Math.min(80e6, Math.max(2e6, 1.5 * bytes * 8 / span));
+    const w = tr.width & ~1, h = tr.height & ~1;
+    const sink = new Mp4.Sink();
+    const enc = await videoEncoder(w, h, 1 / fd, bitrate, sinkOut(sink));
+    const keys = [];
+    for (let i = 0; i < n; i++) if (tr.key[i]) keys.push(i);
+    if (!keys.length || keys[0] !== 0) keys.unshift(0);
+    const reader = new Codec.Reader(m.blob);
+    let keep = null, held = [], err = null;
+    const dec = new VideoDecoder({
+      output: f => { const i = usOf.get(f.timestamp); if (keep && i != null && keep.has(i)) held.push({ i, f }); else f.close(); },
+      error: e => { err = e; }
+    });
+    const maxFrames = Math.max(1, Math.floor(FRAME_MEM / (w * h * 1.5)));
+    let done = 0;
+    try {
+      for (let g = keys.length - 1; g >= 0; g--) {
+        const a = keys[g], b = g + 1 < keys.length ? keys[g + 1] : n;
+        const group = [];
+        for (let i = a; i < b; i++) group.push(i);
+        group.sort((x, y) => pts[y] - pts[x]);            // latest first: the output order
+        // Memory cap: a long GOP is decoded once per window of frames (§9.1 step 5).
+        for (let s = 0; s < group.length; s += maxFrames) {
+          if (job.cancelled) throw cancelled();
+          keep = new Set(group.slice(s, s + maxFrames));
+          held = [];
+          if (dec.state === 'unconfigured' || dec.state === 'closed') dec.configure(cfg);
+          for (let i = a; i < b; i++) {
+            if (err) throw err;
+            const data = await reader.read(tr.offset[i], tr.size[i]);
+            dec.decode(new EncodedVideoChunk({ type: tr.key[i] ? 'key' : 'delta', timestamp: Math.round(pts[i] * 1e6), data }));
+            while (dec.decodeQueueSize > 8) await Codec.waitEvent(dec, 'dequeue');
+          }
+          await dec.flush();
+          if (err) throw err;
+          held.sort((x, y) => pts[y.i] - pts[x.i]);
+          for (const { i, f } of held) {
+            const t0 = Math.max(0, D - end[i]);
+            await enc.encode(f, Math.round(t0 * 1e6), Math.round((end[i] - pts[i]) * 1e6));
+            f.close();
+            progress(++done / n);
+          }
+          held = [];
+        }
+      }
+      const avcC = await enc.finish();
+      return videoTrack(sink, avcC, w, h, tr.rotation || 0);
+    } finally {
+      for (const { f } of held) f.close();
+      if (dec.state !== 'closed') dec.close();
+      enc.close();
+    }
+  }
+
+  // Slow path (other containers, §8.4): seek a hidden <video> frame by frame from the end.
+  async function videoSlow(m, D, job, progress) {
+    const src = new Codec.SeekStream(m);
+    let enc = null;
+    try {
+      const first = await src.frameAt(0);
+      if (!first) throw new Error('Cannot read the video of ' + m.name);
+      const fps = m.fps || 30, n = Math.max(1, Math.round(D * fps)), fd = 1 / fps;
+      const w = src.el.videoWidth & ~1, h = src.el.videoHeight & ~1;
+      const sink = new Mp4.Sink();
+      enc = await videoEncoder(w, h, fps, Math.min(40e6, Math.max(2e6, w * h * fps * 0.15)), sinkOut(sink));
+      for (let j = 0; j < n; j++) {
+        if (job.cancelled) throw cancelled();
+        const v = await src.frameAt(Math.max(0, D - (j + 0.5) * fd));
+        if (v) await enc.encode(v, Math.round(j * fd * 1e6), Math.round(fd * 1e6));
+        progress((j + 1) / n);
+      }
+      const avcC = await enc.finish();
+      return videoTrack(sink, avcC, w, h, 0);
+    } finally { if (enc) enc.close(); src.close(); }
+  }
+
+  // Audio: decoded AUDIO_CHUNK seconds at a time from the end, each piece reversed and encoded (§9.1 step 7).
+  async function audio(m, d, D, job, progress) {
+    const tr = d && !d.fragmented && d.audio;
+    const cfg = tr && await Codec.audioConfig(tr);
+    const rate0 = tr && Math.round(tr.sampleRate);
+    const sink = new Mp4.Sink();
+    if (cfg && (rate0 === 48000 || rate0 === 44100)) {
+      const rate = rate0, ch = Math.min(2, tr.channels || 2), T = Math.max(1, Math.round(D * rate)), CH = AUDIO_CHUNK * rate;
+      const enc = await Export.aacEncoder(rate, ch, sink);
+      try {
+        for (let b = T; b > 0; b -= CH) {
+          if (job.cancelled) throw cancelled();
+          const a = Math.max(0, b - CH), len = b - a;
+          const planes = Array.from({ length: ch }, () => new Float32Array(len));
+          await Codec.decodeAudio(m, a / rate, b / rate, x => {
+            const at = Math.round((x.timestamp / 1e6 - a / rate) * rate), nF = x.numberOfFrames;
+            const lo = Math.max(0, -at), hi = Math.min(nF, len - at);
+            if (hi <= lo) return;
+            const tmp = new Float32Array(nF);
+            for (let c = 0; c < ch; c++) {
+              x.copyTo(tmp, { planeIndex: Math.min(c, x.numberOfChannels - 1), format: 'f32-planar' });
+              planes[c].set(tmp.subarray(lo, hi), at + lo);
+            }
+          }, job);
+          for (const p of planes) p.reverse();
+          await enc.push(planes);
+          progress((T - a) / T);
+        }
+        const r = await enc.finish();
+        return { kind: 'audio', entry: 'mp4a', timescale: rate, sampleRate: rate, channels: ch, config: r.config, priming: r.priming, duration: T, bitrate: ch > 1 ? 192000 : 96000, samples: sink.samples, data: sink.blob() };
+      } finally { enc.close(); }
+    }
+    // Other files and sample rates: the whole audio through decodeAudioData, at 48 kHz.
+    if (m.hasAudio === false || m.size > 512 * 2 ** 20) return null;
+    let buf = null;
+    try { buf = await new OfflineAudioContext(2, 1, 48000).decodeAudioData(await m.blob.arrayBuffer()); } catch (e) { return null; }
+    if (!buf || !buf.length) return null;
+    const rate = 48000, ch = Math.min(2, buf.numberOfChannels), T = Math.max(1, Math.round(D * rate));
+    const planes = [];
+    for (let c = 0; c < ch; c++) {
+      const p = new Float32Array(T);
+      p.set(buf.getChannelData(c).subarray(0, T));
+      planes.push(p.reverse());
+    }
+    buf = null;
+    const enc = await Export.aacEncoder(rate, ch, sink);
+    try {
+      for (let i = 0; i < T; i += rate * AUDIO_CHUNK) {
+        if (job.cancelled) throw cancelled();
+        await enc.push(planes.map(p => p.subarray(i, Math.min(T, i + rate * AUDIO_CHUNK))));
+        progress(Math.min(1, (i + rate * AUDIO_CHUNK) / T));
+      }
+      const r = await enc.finish();
+      return { kind: 'audio', entry: 'mp4a', timescale: rate, sampleRate: rate, channels: ch, config: r.config, priming: r.priming, duration: T, bitrate: ch > 1 ? 192000 : 96000, samples: sink.samples, data: sink.blob() };
+    } finally { enc.close(); }
+  }
+
+  // Builds the reversed MP4 of media m. Returns a Blob.
+  async function build(m, job) {
+    const D = m.duration;
+    const d = await Codec.demux(m);
+    const cfg = d && !d.fragmented && d.video ? await Codec.videoConfig(d.video) : null;
+    const hasA = m.hasAudio !== false;
+    const vw = hasA ? 0.8 : 1;
+    const vt = cfg ? await videoFast(m, d, cfg, D, job, f => job.progress(vw * f, 'Reversing video'))
+      : await videoSlow(m, D, job, f => job.progress(vw * f, 'Reversing video'));
+    const at = hasA ? await audio(m, d, D, job, f => job.progress(vw + (1 - vw) * f, 'Reversing audio')) : null;
+    if (job.cancelled) throw cancelled();
+    return Mp4.mux(at ? [vt, at] : [vt]);
+  }
+
+  // The reversed media of m: existing, or made now with a progress dialog. Returns the media or null.
+  const running = new Map();
+  function ensure(m) {
+    const have = m.derived.reversed && Media.get(m.derived.reversed);
+    if (have) return Promise.resolve(have);
+    if (running.has(m.id)) return running.get(m.id);
+    const p = (async () => {
+      const d = Jobs.dialog('Reverse', [], []);
+      try {
+        const blob = await Jobs.run(d, 'Reversing', job => build(m, job));
+        const r = await Media.addDerived(m, 'reversed', blob, m.name.replace(/(\.\w+)?$/, ' (reversed).mp4'));
+        d.close();
+        return r;
+      } catch (e) {
+        if (e && e.message === 'cancelled') { d.close(); return null; }
+        const t = document.createElement('p'); t.textContent = 'Reverse failed: ' + ((e && e.message) || e);
+        d.content.replaceChildren(t); d.setActions([['Close', () => d.close(), true]]);
+        return null;
+      } finally { running.delete(m.id); }
+    })();
+    running.set(m.id, p);
+    return p;
+  }
+
+  return { build, ensure, GOP };
+})();
+/* ===== END MODULE: Reverse ===== */
 
 /* ===== MODULE: Tests ===== */
 const Tests = (() => {
@@ -6552,6 +7132,78 @@ const Tests = (() => {
       await e.finish((bytes, pts) => parts.push({ bytes, pts }));
       eq(parts.length, one.frames.length, 'frame count');
       ok(parts.every((f, i) => f.pts === i * 1024 && f.bytes.join() === one.frames[i].bytes.join()), 'identical frames');
+    });
+    // ---- v0.11.0: speed, reverse, time stretch ----
+    await testAsync('Stretch: a 440 Hz sine at 0.5x and 2x keeps its pitch and gets the right length (§10.2)', async () => {
+      const R = 48000, x = Float32Array.from({ length: R }, (_, i) => 0.5 * Math.sin(2 * Math.PI * 440 * i / R));
+      for (const sp of [0.5, 2]) {
+        const [y] = await Stretch.process([x], sp, R);
+        ok(Math.abs(y.length - R / sp) <= 512, `${sp}x: length ${y.length}`);
+        // Strongest bin of a 4096-point DFT in the middle (10 Hz bins around 440).
+        const n = 4096, st = (y.length - n) >> 1;
+        let best = 0, bk = 0;
+        for (let k = 30; k < 50; k++) {
+          let re = 0, im = 0;
+          for (let j = 0; j < n; j++) { const w = 0.5 - 0.5 * Math.cos(2 * Math.PI * j / n); re += y[st + j] * w * Math.cos(2 * Math.PI * k * j / n); im += y[st + j] * w * Math.sin(2 * Math.PI * k * j / n); }
+          if (re * re + im * im > best) { best = re * re + im * im; bk = k; }
+        }
+        ok(Math.abs(bk * R / n - 440) <= R / n, `${sp}x: strongest bin ${(bk * R / n).toFixed(1)} Hz`);
+        let rms = 0; for (let j = st; j < st + n; j++) rms += y[j] * y[j];
+        near(Math.sqrt(rms / n), 0.354, 0.02, `${sp}x: level kept`);
+      }
+    });
+    test('Speed: keeps the in-point, changes the length, ripples V1, scales keys (§10.1)', () => {
+      const p = mk([['a', 'V1', 0, 4, 'video', 1], ['b', 'V1', 4, 2]]);
+      const a = p.clips[0];
+      Keys.set(a, 'opacity', 2, 50, 30);
+      a.fadeIn = 1; a.fadeOut = 2;
+      eq(O.setSpeed(p, 'a', 2), 2);
+      eq(a.inPoint, 1, 'in-point kept'); eq(a.outPoint, 5, 'source range kept');
+      eq(pos(p, 'V1'), 'a@0+2 b@2+2', 'V1 ripples');
+      near(a.keys.opacity[0].t, 1, 1e-9, 'key on the same source frame');
+      near(a.fadeIn + a.fadeOut, 2, 1e-9, 'fades limited to the new length');
+      eq(O.setSpeed(p, 'a', 9), 4, 'at most 4x'); eq(O.setSpeed(p, 'a', 0.1), 0.25, 'at least 0.25x');
+      eq(pos(p, 'V1'), 'a@0+16 b@16+2');
+      eq(O.setSpeed(p, 'b', 2), null, 'images have no speed');
+      const q = mk([['x', 'V2', 0, 2, 'video'], ['y', 'V2', 3, 2, 'video'], ['z', 'V2', 6, 1, 'video']]);
+      O.setSpeed(q, 'x', 0.5);
+      eq(pos(q, 'V2'), 'x@0+4 y@4+2 z@7+1', 'free track: later clips move only as far as needed');
+      O.setSpeed(q, 'x', 1);
+      eq(pos(q, 'V2'), 'x@0+2 y@4+2 z@7+1', 'shorter: nothing moves');
+    });
+    test('Reverse: trim and split map the source backwards (§9.2)', () => {
+      const get0 = Media.get;
+      Media.get = id => id === 'mR' ? { id: 'mR', duration: 10, derived: {} } : get0(id);
+      try {
+        const p = mk([['a', 'V2', 0, 4, 'video', 2]]);        // source [2, 6]
+        const a = p.clips[0]; a.mediaId = 'mR'; a.reversed = true;
+        near(Engine.sourceTime(a, 0, { duration: 10 }), 4, 1e-9, 'reversed copy time at the clip start: D - out');
+        O.trim(p, 'a', 'end', 3);
+        eq(a.inPoint, 3, 'end edge moves the in-point'); eq(a.outPoint, 6);
+        O.trim(p, 'a', 'end', 9);
+        eq(a.inPoint, 0, 'end edge stops at the source start'); eq(O.end(a, 30), 6);
+        O.trim(p, 'a', 'start', -9);
+        eq(a.start, 0, 'free track: not before 0'); 
+        a.start = 5; O.trim(p, 'a', 'start', 0);
+        eq(a.outPoint, 10, 'start edge moves the out-point, up to the source end'); eq(a.start, 1);
+        const r = O.split(p, 'a', 3);
+        const b = p.clips.find(c => c.id === r);
+        eq([a.inPoint, a.outPoint].join(), '8,10', 'left part: the end of the range');
+        eq([b.inPoint, b.outPoint].join(), '0,8', 'right part: the start');
+      } finally { Media.get = get0; }
+    });
+    test('Drawer: speed slider, Keep pitch only at speed != 1, Reverse button', () => {
+      const p = mk([['a', 'V1', 0, 4, 'video']]);
+      p.selection = { kind: 'clip', id: 'a' }; Store.emit('select'); Drawer.refresh && Drawer.refresh();
+      const sec = document.querySelector('[data-panel="clip"]') || document;
+      const sl = sec.querySelector('.sl[data-param="speed"]');
+      ok(sl, 'speed slider');
+      const pitch = sec.querySelector('[data-act="keepPitch"]');
+      ok(pitch && pitch.closest('.dp-seg').hidden, 'Keep pitch hidden at 1x');
+      ok(sec.querySelector('[data-act="reverse"]'), 'Reverse button');
+      O.setSpeed(p, 'a', 1.5); Store.emit('param'); Drawer.refresh && Drawer.refresh();
+      ok(!pitch.closest('.dp-seg').hidden, 'Keep pitch shown at 1.5x');
+      p.selection = null; Store.emit('select');
     });
     Store.reset(); Media.clear(); Engine.setTime(0);
 

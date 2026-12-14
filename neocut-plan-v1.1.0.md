@@ -2,7 +2,7 @@
 
 Changes from v1.0.0: in-app AAC-LC encoder as a fallback (§8.7), pitch toggle with in-app time stretch (§10), autosave to IndexedDB (§11.4), new phases (§15). No on-preview handles. No proxies. All open questions are closed.
 
-Amendments during the build (user decisions): minimum panel sizes (§2.2), `Preview` module (§1.1), + button moved to phase v0.2.0 (§15), tracks shrink to fit the timeline (§3.2), memory limits for images, thumbnails and waveforms (§7.1), streamed waveforms for large files in phase v0.9.0 (§15), clip mute field (§1.2), audio tracks only when used and audio import at the playhead (§1.1, §3.2, §3.5), detach audio placement (§4.2), built-in fonts and font files (§6.6), add menu and second + button (§3.5), transition details with audio crossfade and blend modes (§6.5), preview zoom in the transport bar (§2.3, §4.1), export details found in v0.9.0 (§8.1–§8.6), AAC encoder details and native AAC delay measurement (§8.1, §8.7), `index.html` copy (§14.1).
+Amendments during the build (user decisions): minimum panel sizes (§2.2), `Preview` module (§1.1), + button moved to phase v0.2.0 (§15), tracks shrink to fit the timeline (§3.2), memory limits for images, thumbnails and waveforms (§7.1), streamed waveforms for large files in phase v0.9.0 (§15), clip mute field (§1.2), audio tracks only when used and audio import at the playhead (§1.1, §3.2, §3.5), detach audio placement (§4.2), built-in fonts and font files (§6.6), add menu and second + button (§3.5), transition details with audio crossfade and blend modes (§6.5), preview zoom in the transport bar (§2.3, §4.1), export details found in v0.9.0 (§8.1–§8.6), AAC encoder details and native AAC delay measurement (§8.1, §8.7), `index.html` copy (§14.1), reverse and speed details found in v0.11.0 (§9, §10).
 
 Language: ASD-STE100 Simplified Technical English.
 Audience: an LLM coding agent (Claude Code) that builds the app phase by phase.
@@ -73,6 +73,7 @@ Write each module as an object or closure in its own clearly marked section. Use
 | `Codec` | WebCodecs wrappers: decode, encode, backpressure |
 | `Jobs` | Long jobs with progress bar and cancel: reverse, export, save |
 | `Export` | Frame-accurate render to MP4 |
+| `Reverse` | Reversed copy of a media file (§9), made by a job and kept as derived media (added in v0.11.0) |
 | `ProjectIO` | `.neocut` save and load |
 | `Tests` | Self-tests (stripped in min build) |
 
@@ -589,6 +590,16 @@ User decision: create a reversed copy of the media once, store it with the proje
 - Reverse again sets `clip.reversed = false`. Keep the derived media.
 - When no clip uses a derived media file, the save step can drop it (ask the user in the save dialog).
 
+### 9.3 Implementation notes (v0.11.0)
+
+- One time map for video and audio: source time `t` is time `D - t` in the copy, where `D` is the source media duration. A source frame shown over `[p, p_next)` is shown over `[D - p_next, D - p)` in the copy (variable frame rate is kept). The derived media keeps the source's `duration`, so `revIn = D - outPoint` holds exactly.
+- Audio is decoded 20 s at a time from the end (not the full audio at once), each piece reversed and encoded. 44.1/48 kHz MP4 audio keeps its rate; other files go through `decodeAudioData` at 48 kHz. AAC: the browser's encoder or the in-app one, as for export (§8.7).
+- Video bitrate of the copy: 1.5 × the source's, 2–80 Mbps (short GOPs cost bits). Files without a fast reader (WebM, §8.4) are reversed through a hidden `<video>`, one seek per frame (slow).
+- Audio-only media can be reversed (the copy has only an audio track).
+- Thumbnails and waveforms of a reversed clip are drawn from the source, mirrored; only playback and export use the copy.
+- Trim and split of a reversed clip: the timeline start edge moves the out-point, the end edge moves the in-point; split gives the left part the end of the source range.
+- The Reverse button is a toggle in the Clip panel. Reverse and un-reverse are undo steps; the copy is made once per media.
+
 ---
 
 ## 10. Speed
@@ -600,6 +611,9 @@ User decision: create a reversed copy of the media once, store it with the proje
 - Toggle "Keep pitch" in the Clip panel, under the speed slider. Default: on. It shows only when speed ≠ 1.
   - On: the audio keeps its pitch (time stretch).
   - Off: the audio is resampled (pitch goes up when faster, down when slower).
+- Speed applies to video and audio clips (not images or text). The slider is logarithmic (1× in the middle); tap the value to type one.
+- Keyframes stay on their source frames (their times scale with the speed). Fades are limited to the new clip length.
+- Free tracks: when the clip gets longer and would overlap the next clip, the later clips on that track move right by the overlap. A shorter clip moves nothing.
 
 ### 10.2 Time stretch (`Stretch`)
 
@@ -619,6 +633,12 @@ Algorithm: phase vocoder with identity phase locking and transient phase reset. 
 - Cache the stretched result per clip key `(mediaId, inPoint, outPoint, speed, reversed)` during one export.
 
 Self-test: stretch a 440 Hz sine by 0.5× and 2×. Check the output length (±1 hop) and that the strongest FFT bin stays at 440 Hz (±1 bin).
+
+Implementation notes (v0.11.0):
+- The real FFT of size N runs as a complex FFT of size N/2. The Worker is built from the module's own source.
+- Transient test: flux above mean + 2·stddev of the last 20 frames, above 1.5 × the mean, and above 20 % of the frame's total magnitude (a steady tone never resets its phases).
+- In export, a clip's whole play range is decoded and stretched once, then each 60 s segment takes its piece; the result is freed after the clip's last segment.
+- Measured: 440 Hz stays at 440 Hz from 0.25× to 4× (sine SNR > 90 dB), drum-like onsets stay within 5 ms; about 30 ms of CPU per second of stereo audio.
 
 ---
 

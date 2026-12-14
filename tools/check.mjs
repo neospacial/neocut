@@ -992,6 +992,103 @@ if (+version.split('.')[1] >= 9 || +version.split('.')[0] >= 1) {
   }
 }
 
+// Speed and reverse (v0.11.0+): reversed copy and export, time stretch with and without Keep pitch, UI.
+if (+version.split('.')[1] >= 11 || +version.split('.')[0] >= 1) {
+  const media = readFileSync(resolve('tools/testmedia.js'), 'utf8');
+  {
+    const { p, ctx, errors } = await page(full, { width: 1280, height: 800 });
+    await p.addScriptTag({ content: media });
+    const r = await p.evaluate(async () => {
+      const out = {}, job = { cancelled: false, progress() {} };
+      // 1. Reversed copy: frames in reverse order, keyframe every 15 frames, audio reversed (t -> D - t).
+      await Timeline.importFiles([await __gen({ secs: 3, bursts: [0.7, 1.2] })]); await Media.whenPeaksDone();
+      const m = Media.all()[0];
+      const blob = await Reverse.build(m, job);
+      const a = await __analyze(blob), d = await Mp4.demux(blob);
+      out.rev = { codes: a.frames.map(f => f.code).join(), keys: [...d.video.key].map((k, i) => k ? i : -1).filter(i => i >= 0).join(), bursts: a.bursts, D: m.duration, codec: a.audio && a.audio.codec };
+      const rm = await Media.addDerived(m, 'reversed', blob, 'code (reversed).mp4');
+      // 2. Export of a trimmed reversed clip (source 0.5..2.5 backwards).
+      const c = Store.project.clips[0];
+      Object.assign(Store.project.settings, { width: 640, height: 360 });
+      c.inPoint = 0.5; c.outPoint = 2.5; c.reversed = true; Store.commit('rev');
+      const e = await __analyze((await Export.run(job, { bitrate: 4e6 })).blob);
+      out.exp = { codes: e.frames.map(f => f.code).join(), bursts: e.bursts };
+      Engine.setTime(1); await new Promise(r => setTimeout(r, 300));
+      out.preview = Engine.pools.video.some(x => x.url === rm.url);
+      // 3. Speed 2x: every second frame, bursts at half the time.
+      c.reversed = false; c.inPoint = 0; c.outPoint = 3; Timeline.ops.setSpeed(Store.project, c.id, 2); Store.commit('sp');
+      const s = await __analyze((await Export.run(job, { bitrate: 4e6 })).blob);
+      out.speed = { codes: s.frames.map(f => f.code).join(), bursts: s.bursts };
+      // 4. Audio clip (WAV: 440 Hz tone, noise hits at 1, 2, 3 s) at 2x and 0.5x: Keep pitch on and off.
+      Store.reset(); Media.clear(); Engine.setTime(0);
+      const R = 48000, L = 4 * R, pcm = new Int16Array(L);
+      let seed = 1; const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647 - 0.5;
+      for (let i = 0; i < L; i++) pcm[i] = Math.round(0.25 * Math.sin(2 * Math.PI * 440 * i / R) * 32767);
+      for (const t of [1, 2, 3]) for (let i = 0; i < 2400; i++) pcm[t * R + i] = Math.max(-32767, Math.min(32767, pcm[t * R + i] + Math.round(rnd() * 1.6 * Math.exp(-i / 500) * 32767)));
+      const h = new DataView(new ArrayBuffer(44)), W = (o, x) => [...x].forEach((ch, i) => h.setUint8(o + i, ch.charCodeAt(0)));
+      W(0, 'RIFF'); h.setUint32(4, 36 + L * 2, true); W(8, 'WAVE'); W(12, 'fmt '); h.setUint32(16, 16, true); h.setUint16(20, 1, true); h.setUint16(22, 1, true);
+      h.setUint32(24, R, true); h.setUint32(28, R * 2, true); h.setUint16(32, 2, true); h.setUint16(34, 16, true); W(36, 'data'); h.setUint32(40, L * 2, true);
+      await Timeline.importFiles([new File([h.buffer, pcm.buffer], 'tone.wav', { type: 'audio/wav' })]); await Media.whenPeaksDone();
+      const ac = Store.project.clips[0];
+      out.audio = {};
+      for (const [sp, kp] of [[2, true], [2, false], [0.5, true]]) {
+        Timeline.ops.setSpeed(Store.project, ac.id, sp); ac.keepPitch = kp; Store.commit('s');
+        const buf = await new OfflineAudioContext(1, 1, R).decodeAudioData(await (await Export.run(job, { bitrate: 2e6 })).blob.arrayBuffer());
+        const x = buf.getChannelData(0), hits = []; let last = -1e9;
+        for (let i = 0; i < x.length; i++) if (Math.abs(x[i]) > 0.35) { if (i - last > 9600) hits.push(+(i / R).toFixed(3)); last = i; }
+        const a0 = Math.round(0.2 / sp * R), n = Math.round(0.6 / sp * R); let zc = 0;   // between the hits
+        for (let i = a0 + 1; i < a0 + n; i++) if (x[i - 1] < 0 && x[i] >= 0) zc++;
+        out.audio[sp + (kp ? ' keep' : ' resample')] = { dur: +buf.duration.toFixed(3), hits, hz: Math.round(zc / (0.6 / sp)) };
+      }
+      return out;
+    });
+    const seq = (a, b, step = 1) => { const o = []; for (let i = a; step > 0 ? i <= b : i >= b; i += step) o.push(i); return o.join(); };
+    if (r.rev.codes !== seq(89, 0, -1) || r.rev.keys !== '0,15,30,45,60,75' || r.rev.codec !== 'mp4a.40.2') fail('reverse copy ' + JSON.stringify(r.rev));
+    const revB = [r.rev.D - 1.21, r.rev.D - 0.71];
+    if (!(r.rev.bursts.length === 2 && r.rev.bursts.every((b, i) => Math.abs(b - revB[i]) < 0.003))) fail('reverse copy audio ' + JSON.stringify(r.rev.bursts) + ' want ' + revB);
+    if (r.exp.codes !== seq(74, 15, -1) || !(r.exp.bursts.length === 2 && Math.abs(r.exp.bursts[0] - 1.29) < 0.003 && Math.abs(r.exp.bursts[1] - 1.79) < 0.003)) fail('reversed clip export ' + JSON.stringify(r.exp));
+    if (!r.preview) fail('preview does not play the reversed copy');
+    if (r.speed.codes !== seq(0, 88, 2) || !(Math.abs(r.speed.bursts[0] - 0.35) < 0.003 && Math.abs(r.speed.bursts[1] - 0.6) < 0.003)) fail('2x export ' + JSON.stringify(r.speed));
+    const A = r.audio, hitsOk = (h, sp) => h.length === 3 && h.every((t, i) => Math.abs(t - (i + 1) / sp) < 0.012);
+    if (!(A['2 keep'].dur === 2 && Math.abs(A['2 keep'].hz - 440) <= 8 && hitsOk(A['2 keep'].hits, 2))) fail('2x keep pitch ' + JSON.stringify(A['2 keep']));
+    if (!(A['2 resample'].dur === 2 && Math.abs(A['2 resample'].hz - 880) <= 12 && hitsOk(A['2 resample'].hits, 2))) fail('2x resample ' + JSON.stringify(A['2 resample']));
+    if (!(A['0.5 keep'].dur === 8 && Math.abs(A['0.5 keep'].hz - 440) <= 8 && hitsOk(A['0.5 keep'].hits, 0.5))) fail('0.5x keep pitch ' + JSON.stringify(A['0.5 keep']));
+    if (errors.length) fail('speed/reverse errors: ' + errors.join(' | '));
+    console.log(`reverse: copy ${r.rev.codes.split(',').length} frames, keys ${r.rev.keys}; clip export exact; speed: 2x frames exact; audio ${JSON.stringify(A)}`);
+    await ctx.close();
+  }
+  // UI: Reverse (job dialog once, then instant), undo/redo, speed typed in, Keep pitch toggle; both layouts, min build.
+  for (const [w, h] of [[1280, 720], [390, 844]]) {
+    const { p, ctx, errors } = await page(min, { width: w, height: h });
+    await p.addScriptTag({ content: media });
+    await p.evaluate(async () => {
+      await Timeline.importFiles([await __gen({ secs: 3 })]); await Media.whenPeaksDone();
+      Store.project.selection = { kind: 'clip', id: Store.project.clips[0].id }; Store.commit('sel');
+    });
+    const btn = p.locator('[data-panel="clip"] [data-act="reverse"]');
+    await btn.scrollIntoViewIfNeeded(); await btn.click();
+    await p.waitForSelector('#job:not([hidden]) .job-bar', { timeout: 5000 });
+    await p.waitForFunction(() => document.getElementById('job').hidden, null, { timeout: 30000 });
+    const a = await p.evaluate(() => [Store.project.clips[0].reversed, Media.all().length]);
+    await btn.click(); const off = await p.evaluate(() => Store.project.clips[0].reversed);
+    await btn.click(); await p.waitForTimeout(100);
+    const b = await p.evaluate(() => [Store.project.clips[0].reversed, Media.all().length, document.getElementById('job').hidden]);
+    const ur = await p.evaluate(() => { document.querySelector('[aria-label="Undo"]').click(); const x = Store.project.clips[0].reversed; document.querySelector('[aria-label="Redo"]').click(); return [x, Store.project.clips[0].reversed]; });
+    await p.locator('[data-panel="clip"] .sl[data-param="speed"] .sl-val').click();
+    await p.keyboard.press('Control+A'); await p.keyboard.type('2'); await p.keyboard.press('Enter');
+    const sp = await p.evaluate(() => { const c = Store.project.clips[0]; return [c.speed, +(Store.clipEnd(c) - c.start).toFixed(4), !document.querySelector('[data-act="keepPitch"]').closest('.dp-seg').hidden]; });
+    await p.locator('[data-act="keepPitch"]').click();
+    const kp = await p.evaluate(() => Store.project.clips[0].keepPitch);
+    const want = JSON.stringify([[true, 2], false, [true, 2, true], [false, true], [2, 1.5, true], false]);
+    const got = JSON.stringify([a, off, b, ur, sp, kp]);
+    if (got !== want) fail(`speed/reverse UI ${w}x${h}: ${got} want ${want}`);
+    if (shots) await p.screenshot({ path: `${shots}/v${version}-speed-reverse-${w}x${h}.png` });
+    if (errors.length) fail(`speed/reverse UI ${w}x${h} errors: ` + errors.join(' | '));
+    console.log(`speed/reverse UI ${w}x${h} ok`);
+    await ctx.close();
+  }
+}
+
 // Error screen when a feature is missing.
 {
   const ctx = await browser.newContext();
