@@ -339,7 +339,9 @@ svg { display: block; }
 
 <script>
 'use strict';
-const APP_VERSION = '0.6.0';
+const APP_VERSION = '0.7.0';
+const MAX_VIDEO_TRACKS = 2;   // §1.1
+const MAX_AUDIO_TRACKS = 4;   // §1.1: start with 2
 
 /* ===== MODULE: Env ===== */
 const Env = (() => {
@@ -512,7 +514,7 @@ const Store = (() => {
         start: api.snapTime(start), inPoint, outPoint,
         speed: 1, keepPitch: true, reversed: false, audioDetached: false,
         fit: 'fit', blend: 'normal', flipH: false, flipV: false,
-        fadeIn: 0, fadeOut: 0,
+        fadeIn: 0, fadeOut: 0, mute: false,
         params: { ...DEFAULT_PARAMS },
         keys: {},
         text: null
@@ -1518,10 +1520,8 @@ const Engine = (() => {
       if (!active && !soon) continue;
       const e = acquire(c.type === 'audio' ? 'audio' : 'video', c, m);
       needed.add(e);
-      const track = Store.track(c.trackId);
-      const silent = (track && track.mute) || (c.type === 'video' && c.audioDetached);
-      e.gain.gain.value = silent ? 0 : Keys.value(c, 'volume', t) / 100;
-      e.pan.pan.value = Keys.value(c, 'pan', t) / 100;
+      setParam(e, 'g', e.gain.gain, gainAt(c, t));
+      setParam(e, 'p', e.pan.pan, Keys.value(c, 'pan', t) / 100);
       const el = e.el;
       if (active) {
         const src = sourceTime(c, t, m);
@@ -1540,6 +1540,30 @@ const Engine = (() => {
       }
     }
     for (const pool of [pools.video, pools.audio]) for (const e of pool) if (e.clipId && !needed.has(e)) release(e);
+  }
+
+  // Audio gain of a clip at timeline time t: volume (keyframes) x fades, 0 when muted (track or clip)
+  // or when a video clip's audio is detached (§4.2, §5.2). Fades are linear in gain.
+  function fadeGain(c, t) {
+    const dur = Store.clipEnd(c) - c.start, local = t - c.start;
+    let g = 1;
+    if (c.fadeIn > 0) g = Math.min(g, local / c.fadeIn);
+    if (c.fadeOut > 0) g = Math.min(g, (dur - local) / c.fadeOut);
+    return Math.min(1, Math.max(0, g));
+  }
+  function gainAt(c, t) {
+    const track = Store.track(c.trackId);
+    if ((track && track.mute) || c.mute || (c.type === 'video' && c.audioDetached)) return 0;
+    return Keys.value(c, 'volume', t) / 100 * fadeGain(c, t);
+  }
+  // While playing, glide to the new value (no zipper noise from per-frame steps). Paused: set it.
+  function setParam(e, k, prm, v) {
+    if (e['last' + k] === v && (playing || prm.value === v)) return;
+    e['last' + k] = v;
+    const now = ctx.currentTime;
+    prm.cancelScheduledValues(now);
+    if (playing) prm.setTargetAtTime(v, now, 0.012);
+    else prm.setValueAtTime(v, now);
   }
 
   // Parameter values of a clip at timeline time t (keyframes, §4.5).
@@ -1649,7 +1673,8 @@ const Engine = (() => {
   }
 
   return {
-    init, play, pause, toggle, setTime, step, invalidate, unlock, sourceTime, lastFrameTime, stats, layers, params,
+    init, play, pause, toggle, setTime, step, invalidate, unlock, sourceTime, lastFrameTime, stats, layers, params, gainAt, fadeGain,
+    get audio() { return ctx && { ctx, master }; },
     on(fn) { listeners.add(fn); return () => listeners.delete(fn); },
     get time() { return time; },
     get playing() { return playing; },
@@ -1901,7 +1926,46 @@ const Timeline = (() => {
       return best;
     }
 
-    return { dur, end, onTrack, packV1, resolveFree, insertIndex, insertTime, move, trim, split, duplicate, remove, findSnap };
+    // Audio tracks (§1.1): start with 2, at most MAX_AUDIO_TRACKS. Returns the new track, or null.
+    function addAudioTrack(p) {
+      const n = p.tracks.filter(t => t.kind === 'audio').length;
+      if (n >= MAX_AUDIO_TRACKS) return null;
+      const t = { id: 'A' + (n + 1), kind: 'audio', magnetic: false, mute: false };
+      p.tracks.push(t);
+      return t;
+    }
+    // Remove an empty audio track beyond the first 2. Later tracks are renumbered (A3 -> A2 ...).
+    function removeAudioTrack(p, id) {
+      const audio = p.tracks.filter(t => t.kind === 'audio');
+      if (audio.findIndex(t => t.id === id) < 2 || onTrack(p, id).length) return false;
+      p.tracks.splice(p.tracks.findIndex(t => t.id === id), 1);
+      const rename = new Map();
+      p.tracks.filter(t => t.kind === 'audio').forEach((t, i) => { const nid = 'A' + (i + 1); if (t.id !== nid) rename.set(t.id, nid); t.id = nid; });
+      for (const c of p.clips) if (rename.has(c.trackId)) c.trackId = rename.get(c.trackId);
+      return true;
+    }
+    // Detach audio (§4.2): a new audio clip with the same media, times and speed, on the first audio track
+    // that is free for its whole range (a new track if none is free). The video clip stays, silent.
+    function detachAudio(p, id) {
+      const c = find(p, id), fps = fpsOf(p);
+      if (!c || c.type !== 'video' || c.audioDetached) return null;
+      const s = c.start, e = end(c, fps);
+      const free = t => !onTrack(p, t.id).some(o => s < end(o, fps) - EPS && e > o.start + EPS);
+      const tr = p.tracks.filter(t => t.kind === 'audio').find(free) || addAudioTrack(p);
+      if (!tr) return null;
+      const a = structuredClone(c);
+      a.id = Store.nextId('c', p);
+      a.type = 'audio'; a.trackId = tr.id; a.audioDetached = false;
+      a.params = { ...Store.DEFAULT_PARAMS, volume: c.params.volume, pan: c.params.pan };
+      a.keys = {};
+      for (const k of ['volume', 'pan']) if (c.keys[k]) a.keys[k] = structuredClone(c.keys[k]);
+      c.audioDetached = true;
+      p.clips.push(a);
+      return a.id;
+    }
+
+    return { dur, end, onTrack, packV1, resolveFree, insertIndex, insertTime, move, trim, split, duplicate, remove, findSnap,
+      addAudioTrack, removeAudioTrack, detachAudio };
   })();
 
   // ---------- geometry ----------
@@ -2174,7 +2238,7 @@ const Timeline = (() => {
     g.clip();
     let wave = 0;
     if (c.type === 'audio') wave = size;
-    else if (c.type === 'video' && m && m.hasAudio) wave = Math.max(6, Math.round(size * 0.3));
+    else if (c.type === 'video' && m && m.hasAudio && !c.audioDetached) wave = Math.max(6, Math.round(size * 0.3));
     if (m && (c.type === 'video' || c.type === 'image')) drawThumbs(c, m, a, b, pos, size - (c.type === 'video' ? wave : 0));
     if (wave && m && m.peaks) {
       if (c.type === 'video') { g.fillStyle = 'rgba(0,0,0,.45)'; g.fillRect(...R(a, pos + size - wave, len, wave)); }
@@ -2317,9 +2381,11 @@ const Timeline = (() => {
   const ICON_MUTE = '<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9v6h4l5 4V5L8 9z"/><path class="on" d="M16 9a4 4 0 0 1 0 6"/><path class="off" d="M16 9l5 6M21 9l-5 6"/></svg>';
   const ICON_EYE = '<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/><path class="off" d="M4 4l16 16"/></svg>';
 
+  const ICON_ADD = '<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 6v12M6 12h12"/></svg>';
+  const ICON_X = '<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M7 7l10 10M17 7L7 17"/></svg>';
   function placeHeads() {
     const key = dims.horiz + '|' + tracks.map(t => `${t.id}:${t.pos.toFixed(1)}:${t.size.toFixed(1)}`).join(',') + '|' +
-      Store.project.tracks.map(t => +t.mute + '' + +!!t.hidden).join('');
+      Store.project.tracks.map(t => +t.mute + '' + +!!t.hidden + +!Store.project.clips.some(c => c.trackId === t.id)).join('');
     if (key === headsKey) return;
     headsKey = key;
     const rs = ruler(), hs = head(), s = heads.style;
@@ -2340,6 +2406,22 @@ const Timeline = (() => {
       mute.setAttribute('aria-pressed', String(t.mute)); mute.setAttribute('aria-label', `Mute ${tr.id}`); mute.title = `Mute ${tr.id}`;
       mute.onclick = () => { const x = Store.track(tr.id); x.mute = !x.mute; Store.commit('Mute ' + tr.id); };
       btns.appendChild(mute);
+      if (tr.kind === 'audio') {
+        // Audio tracks (§1.1): + after the last one (up to MAX_AUDIO_TRACKS), x on an empty extra track.
+        const audio = tracks.filter(x => x.kind === 'audio'), i = audio.findIndex(x => x.id === tr.id);
+        const hbtn = (icon, label, fn) => {
+          const b = document.createElement('button');
+          b.type = 'button'; b.className = 'tl-hbtn'; b.innerHTML = icon;
+          b.setAttribute('aria-label', label); b.title = label; b.onclick = fn;
+          btns.appendChild(b);
+        };
+        if (i >= 2 && !Store.project.clips.some(c => c.trackId === tr.id)) {
+          hbtn(ICON_X, `Remove ${tr.id}`, () => { if (Ops.removeAudioTrack(Store.project, tr.id)) Store.commit('Remove audio track'); });
+        }
+        if (i === audio.length - 1 && audio.length < MAX_AUDIO_TRACKS) {
+          hbtn(ICON_ADD, 'Add audio track', () => { if (Ops.addAudioTrack(Store.project)) Store.commit('Add audio track'); });
+        }
+      }
       if (tr.kind === 'video') {
         const hide = document.createElement('button');
         hide.type = 'button'; hide.className = 'tl-hbtn'; hide.innerHTML = ICON_EYE;
@@ -2685,7 +2767,12 @@ const Timeline = (() => {
     split: () => act('Split', (p, c) => Ops.split(p, c.id, Engine.time)),
     duplicate: () => act('Duplicate', (p, c) => { const id = Ops.duplicate(p, c.id); if (id) p.selection = { kind: 'clip', id }; return id; }),
     remove: () => act('Delete', (p, c) => Ops.remove(p, c.id, false)),
-    rippleRemove: () => act('Ripple delete', (p, c) => Ops.remove(p, c.id, true))
+    rippleRemove: () => act('Ripple delete', (p, c) => Ops.remove(p, c.id, true)),
+    detachAudio: () => act('Detach audio', (p, c) => {
+      const id = Ops.detachAudio(p, c.id);
+      if (id) p.selection = { kind: 'clip', id };
+      return id;
+    })
   };
 
   return {
@@ -2749,10 +2836,11 @@ const Drawer = (() => {
 
   // Which panels are visible for a selection kind (null = nothing selected).
   // With no selection, the Clip panel stays visible with "Select a clip"; other clip-only panels hide.
-  function visiblePanels(kind) {
+  function visiblePanels(kind, detached = false) {
     return PANELS.filter(p => {
       if (p.appliesTo === 'always') return true;
       if (kind == null) return p.id === 'clip';
+      if (p.id === 'audio' && kind === 'video' && detached) return false;   // §4.2: video unless detached
       return p.appliesTo.includes(kind);
     }).map(p => p.id);
   }
@@ -2866,9 +2954,9 @@ const Drawer = (() => {
     e.body.inert = !open;
   }
 
-  function setSelection(kind) {
+  function setSelection(kind, detached = false) {
     selectionKind = kind;
-    const vis = new Set(visiblePanels(kind));
+    const vis = new Set(visiblePanels(kind, detached));
     for (const p of PANELS) {
       const e = els[p.id];
       e.sec.hidden = !vis.has(p.id);
@@ -2885,7 +2973,7 @@ const Drawer = (() => {
   let clipPanelFor = null;
   function renderClipPanel(c) {
     const inner = els.clip.inner;
-    const key = c.id + '|' + c.start + '|' + c.inPoint + '|' + c.outPoint + '|' + c.trackId;
+    const key = c.id + '|' + c.start + '|' + c.inPoint + '|' + c.outPoint + '|' + c.trackId + '|' + c.audioDetached;
     if (clipPanelFor === key) return;
     clipPanelFor = key;
     const m = Media.get(c.mediaId), fps = Store.fps();
@@ -2901,6 +2989,13 @@ const Drawer = (() => {
       b.onclick = () => {
         if (!Timeline.actions[id]() && id === 'split') Env.notice('Move the playhead inside the clip to split it.');
       };
+      grid.appendChild(b);
+    }
+    if (c.type === 'video' && !c.audioDetached) {
+      const b = document.createElement('button');
+      b.type = 'button'; b.className = 'dp-btn'; b.textContent = 'Detach audio'; b.dataset.act = 'detachAudio';
+      if (m && m.hasAudio === false) { b.disabled = true; b.title = 'This clip has no audio'; }
+      b.onclick = () => { if (!Timeline.actions.detachAudio()) Env.notice('No free audio track for this clip.'); };
       grid.appendChild(b);
     }
     inner.replaceChildren(info, grid);
@@ -2926,12 +3021,17 @@ const Drawer = (() => {
     tint: { label: 'Tint', min: -100, max: 100, unit: '', dec: 0 },
     hue: { label: 'Hue', min: -180, max: 180, unit: '°', dec: 0 },
     volume: { label: 'Volume', min: 0, max: 200, unit: '%', dec: 0 },
-    pan: { label: 'Pan', min: -100, max: 100, unit: '', dec: 0 }
+    pan: { label: 'Pan', min: -100, max: 100, unit: '', dec: 0 },
+    // Clip fields, not keyframeable (§4.4). Max: the clip length; fade in + fade out <= the clip length.
+    fadeIn: { label: 'Fade in', field: true, min: 0, max: (s, c) => clipLen(c), unit: ' s', dec: 2, clamp: (c, v) => Math.min(v, clipLen(c) - c.fadeOut) },
+    fadeOut: { label: 'Fade out', field: true, min: 0, max: (s, c) => clipLen(c), unit: ' s', dec: 2, clamp: (c, v) => Math.min(v, clipLen(c) - c.fadeIn) }
   };
+  const clipLen = c => c ? Math.max(0, Store.clipEnd(c) - c.start) : 1;
   const SLIDER_STEPS = 1000;
   function range(def) {
-    const s = Store.project.settings, f = v => typeof v === 'function' ? v(s) : v;
-    return [f(def.min), f(def.max)];
+    const s = Store.project.settings, c = Store.selectedClip(), f = v => typeof v === 'function' ? v(s, c) : v;
+    const lo = f(def.min), hi = f(def.max);
+    return [lo, Math.max(hi, lo + 1e-9)];
   }
   // Slider position (0..SLIDER_STEPS) <-> value. 'log' curve for scale: fine control near 100 %.
   function toPos(def, v) {
@@ -2992,14 +3092,18 @@ const Drawer = (() => {
 
     const fps = () => Store.fps();
     const lt = c => Keys.localAt(c, Engine.time, fps());
+    const field = !!def.field;
+    if (field) keys.hidden = true;      // not keyframeable
     const current = () => {
       const c = Store.selectedClip();
-      if (!c) return Store.DEFAULT_PARAMS[param];
+      if (!c) return field ? 0 : Store.DEFAULT_PARAMS[param];
+      if (field) return c[param];
       return Keys.has(c, param) ? Keys.value(c, param, c.start + lt(c)) : c.params[param];
     };
     const show = v => { const t = fmt(def, v); if (val.textContent !== t) val.textContent = t; };
     const set = (v, commit) => edit(c => {
       v = clampDef(def, v);
+      if (field) { c[param] = roundTo(Math.max(0, def.clamp ? def.clamp(c, v) : v), def.dec); return; }
       if (Keys.has(c, param)) Keys.set(c, param, lt(c), v, fps());   // auto-key (§4.3)
       else c.params[param] = v;
     }, def.label, commit);
@@ -3049,7 +3153,7 @@ const Drawer = (() => {
     let lastTap = 0;
     label.addEventListener('pointerup', () => {
       const now = performance.now();
-      if (now - lastTap < 350) { set(Store.DEFAULT_PARAMS[param], true); update(); lastTap = 0; }
+      if (now - lastTap < 350) { set(field ? 0 : Store.DEFAULT_PARAMS[param], true); update(); lastTap = 0; }
       else lastTap = now;
     });
 
@@ -3061,6 +3165,7 @@ const Drawer = (() => {
       if (val.isConnected) show(v);
       // Keyframe buttons. Written only when their state changes (this runs every frame while playing).
       const c = Store.selectedClip();
+      if (field) return;
       const animated = !!c && Keys.has(c, param);
       const on = animated && Keys.indexAt(c, param, lt(c), fps()) >= 0;
       const hasPrev = animated && !!Keys.prev(c, param, lt(c), fps());
@@ -3128,6 +3233,11 @@ const Drawer = (() => {
       wrap.append(t, sel);
       return { els: [op.el, wrap], update: () => { op.update(); const c = Store.selectedClip(); if (c) sel.value = c.blend; } };
     },
+    audio() {
+      const sl = ['volume', 'pan', 'fadeIn', 'fadeOut'].map(slider);
+      const mute = buttonRow([['Mute', () => edit(c => { c.mute = !c.mute; }, 'Mute clip'), 'mute']]);
+      return { els: [...sl.map(s => s.el), mute], update: () => { sl.forEach(s => s.update()); pressState([mute]); } };
+    },
     color() {
       const sl = COLOR_PARAMS.map(slider);
       const reset = buttonRow([['Reset color', () => edit(c => {
@@ -3163,7 +3273,7 @@ const Drawer = (() => {
 
   function refresh() {
     const c = Store.selectedClip();
-    setSelection(c ? c.type : null);
+    setSelection(c ? c.type : null, !!(c && c.audioDetached));
     if (c) { renderClipPanel(c); renderParamPanels(c); }
     else { clipPanelFor = null; for (const k of Object.keys(built)) delete built[k]; }
     for (const [b, on] of [[els.undo, Store.canUndo], [els.redo, Store.canRedo]]) {
@@ -3606,6 +3716,48 @@ const Tests = (() => {
       O.trim(p, 'a', 'start', 2.5);
       eq(c.keys.opacity[0].t, -1.5, 'keys outside the range stay (they still interpolate)');
       eq(c.keys.opacity[1].t, 0.5); eq(Keys.value(c, 'opacity', c.start), 75, 'interpolates from a key before the clip start');
+    });
+    // ---- v0.7.0: audio ----
+    test('Audio: detach places the audio on a free track (new one if needed)', () => {
+      const p = mk([['v', 'V1', 0, 4, 'video', 1], ['a1', 'A1', 2, 3, 'audio'], ['a2', 'A2', 0, 1, 'audio']]);
+      const v = p.clips[0];
+      v.params.volume = 80; v.keys = { volume: [{ t: 0, v: 50 }], opacity: [{ t: 0, v: 10 }] };
+      const id = O.detachAudio(p, 'v');
+      const a = p.clips.find(c => c.id === id);
+      eq(a.trackId, 'A3', 'A1 and A2 are busy in 0..4: new track A3');
+      eq(p.tracks.filter(t => t.kind === 'audio').length, 3);
+      eq([a.type, a.start, a.inPoint, a.outPoint, a.mediaId].join(','), ['audio', 0, 1, 5, v.mediaId].join(','), 'same media and times');
+      eq(a.params.volume, 80); eq(Object.keys(a.keys).join(','), 'volume', 'only audio keys');
+      ok(v.audioDetached, 'video marked'); eq(O.detachAudio(p, 'v'), null, 'only once');
+      eq(O.detachAudio(p, 'a1'), null, 'audio clips cannot detach');
+      const p2 = mk([['v', 'V1', 0, 2, 'video'], ['a1', 'A1', 3, 1, 'audio']]);
+      const id2 = O.detachAudio(p2, 'v');
+      eq(p2.clips.find(c => c.id === id2).trackId, 'A1', 'first free track');
+    });
+    test('Audio: add and remove tracks (max 4, renumber)', () => {
+      const p = mk([]);
+      ok(O.addAudioTrack(p) && O.addAudioTrack(p), 'A3, A4'); eq(O.addAudioTrack(p), null, 'max 4');
+      p.clips.push(Object.assign(Store.makeClip({ type: 'audio', trackId: 'A4', start: 0, outPoint: 1 }), { id: 'x' }));
+      eq(O.removeAudioTrack(p, 'A2'), false, 'first two stay');
+      eq(O.removeAudioTrack(p, 'A4'), false, 'not empty');
+      ok(O.removeAudioTrack(p, 'A3'), 'empty extra track');
+      eq(p.tracks.map(t => t.id).join(','), 'V1,V2,A1,A2,A3', 'renumbered');
+      eq(p.clips[0].trackId, 'A3', 'its clips follow');
+    });
+    test('Audio: gain = volume (keyed) x fades; mutes', () => {
+      const p = mk([['a', 'A1', 10, 4, 'audio']]);
+      const c = p.clips[0];
+      eq(Engine.gainAt(c, 11), 1);
+      c.fadeIn = 1; c.fadeOut = 2;
+      eq(Engine.gainAt(c, 10.5), 0.5, 'fade in'); eq(Engine.gainAt(c, 13), 0.5, 'fade out'); eq(Engine.gainAt(c, 11.5), 1);
+      c.keys = { volume: [{ t: 0, v: 200 }, { t: 2, v: 0 }] };
+      eq(Engine.gainAt(c, 11), 1, 'keyed volume 100 at t=1');
+      c.keys = {}; c.params.volume = 150; eq(Engine.gainAt(c, 11.5), 1.5);
+      c.mute = true; eq(Engine.gainAt(c, 11.5), 0, 'clip mute'); c.mute = false;
+      Store.track('A1').mute = true; eq(Engine.gainAt(c, 11.5), 0, 'track mute');
+      const v = Store.makeClip({ type: 'video', trackId: 'V1', start: 0, outPoint: 2 });
+      v.audioDetached = true; eq(Engine.gainAt(v, 1), 0, 'detached video is silent');
+      ok(!Drawer.visiblePanels('video', true).includes('audio') && Drawer.visiblePanels('video').includes('audio'), 'Audio panel hides for detached video');
     });
     await testAsync('Keys: the compositor uses keyed values', async () => {
       Store.reset(); Media.clear(); Engine.setTime(0);

@@ -534,6 +534,101 @@ if (+version.split('.')[1] >= 6) {
   }
 }
 
+
+// Audio: mix of a video's audio and an audio clip, in sync; mutes, detach, fades, tracks (v0.7.0+).
+if (+version.split('.')[1] >= 7) {
+  for (const [w, h] of [[1280, 720], [390, 844]]) {
+    const { p, ctx, errors } = await page(full, { width: w, height: h });
+    const tag = `audio ${w}x${h}`;
+    await p.evaluate(async () => {
+      async function rec(sec, video, freq) {
+        const ac = new AudioContext(); const o = ac.createOscillator(); o.frequency.value = freq; const d = ac.createMediaStreamDestination(); o.connect(d); o.start();
+        let tracks = [...d.stream.getAudioTracks()], raf, c, g;
+        if (video) {
+          c = document.createElement('canvas'); c.width = 160; c.height = 90; g = c.getContext('2d'); tracks = [...c.captureStream(30).getVideoTracks(), ...tracks];
+          const t0 = performance.now(); (function f() { g.fillStyle = `hsl(${(performance.now() - t0) / 5 % 360} 70% 50%)`; g.fillRect(0, 0, 160, 90); raf = requestAnimationFrame(f); })();
+        }
+        const r = new MediaRecorder(new MediaStream(tracks), { mimeType: video ? 'video/webm;codecs=vp8,opus' : 'audio/webm;codecs=opus' });
+        const parts = []; r.ondataavailable = e => parts.push(e.data); r.start(250);
+        await new Promise(x => setTimeout(x, sec * 1000)); r.stop(); await new Promise(x => r.onstop = x); cancelAnimationFrame(raf); o.stop(); ac.close();
+        return new File(parts, video ? 'tone.webm' : 'music.webm', { type: video ? 'video/webm' : 'audio/webm' });
+      }
+      await Timeline.importFiles([await rec(4, true, 440), await rec(4, false, 880)]);
+      await Media.whenPeaksDone();
+      Engine.setTime(0);
+    });
+    // Play, check that every active element follows the clock, and measure the mix level.
+    const measure = ms => p.evaluate(async ms => {
+      Engine.unlock();
+      const { ctx, master } = Engine.audio;
+      const an = ctx.createAnalyser(); an.fftSize = 2048; master.connect(an);
+      const buf = new Float32Array(an.fftSize);
+      Engine.setTime(0); await Engine.play();
+      const t0 = performance.now(); let drift = 0, rms = 0, n = 0; const active = new Set();
+      await new Promise(res => (function f() {
+        if (performance.now() - t0 > 300) {
+          for (const pool of [Engine.pools.video, Engine.pools.audio]) for (const e of pool) {
+            if (!e.clipId || e.el.paused) continue;
+            const c = Store.project.clips.find(x => x.id === e.clipId);
+            if (!c || Engine.time < c.start || Engine.time >= Store.clipEnd(c)) continue;
+            active.add(c.trackId);
+            drift = Math.max(drift, Math.abs(e.el.currentTime - Engine.sourceTime(c, Engine.time, Media.get(c.mediaId))));
+          }
+          an.getFloatTimeDomainData(buf); let q = 0; for (const v of buf) q += v * v; rms += Math.sqrt(q / buf.length); n++;
+        }
+        if (performance.now() - t0 < ms) requestAnimationFrame(f); else res();
+      })());
+      Engine.pause(); master.disconnect(an);
+      return { drift, rms: rms / Math.max(1, n), active: [...active].sort().join(',') };
+    }, ms);
+    let r = await measure(1500);
+    if (r.active !== 'A1,V1') fail(`${tag}: active ${r.active}`);
+    if (r.drift > 0.1) fail(`${tag}: drift ${r.drift}`);
+    if (!(r.rms > 0.05)) fail(`${tag}: no audio in the mix ${r.rms}`);
+    const mixed = r.rms;
+    // Track mute on both: silence.
+    await p.click('[aria-label="Mute V1"]'); await p.click('[aria-label="Mute A1"]');
+    r = await measure(800);
+    if (r.rms > 0.002) fail(`${tag}: muted tracks not silent ${r.rms}`);
+    await p.click('[data-action="undo"]'); await p.click('[data-action="undo"]');
+    // Detach audio from the video (A1 is busy: goes to A2), then the video itself is silent.
+    await p.evaluate(() => Store.select(Store.project.clips[0].id));
+    await p.click('.dp-btn[data-act="detachAudio"]');
+    const det = await p.evaluate(() => { const c = Store.selectedClip(); return `${c.type}@${c.trackId} video detached ${Store.project.clips[0].audioDetached} panel ${!document.querySelector('[data-panel="audio"]').hidden}`; });
+    if (det !== 'audio@A2 video detached true panel true') fail(`${tag}: detach ${det}`);
+    if (await p.evaluate(() => Engine.gainAt(Store.project.clips[0], 1)) !== 0) fail(`${tag}: detached video not silent`);
+    await p.click('[aria-label="Mute A2"]');        // only the music clip on A1 is audible now
+    r = await measure(1500);
+    if (r.active !== 'A1,A2,V1') fail(`${tag}: active after detach ${r.active}`);
+    if (r.drift > 0.1) fail(`${tag}: drift after detach ${r.drift}`);
+    if (!(r.rms > 0.02 && r.rms < mixed - 0.05)) fail(`${tag}: one tone only ${r.rms} (both ${mixed})`);
+    await p.click('[data-action="undo"]');
+    // Audio panel on the detached clip: volume, fades (typed), clip mute.
+    if (await p.getAttribute('[data-panel="audio"]', 'data-open') === null) await p.click('#dp-head-audio');
+    for (const [param, v] of [['fadeIn', '1'], ['fadeOut', '9'], ['volume', '50']]) {
+      await p.locator(`[data-param="${param}"]`).scrollIntoViewIfNeeded();
+      await p.click(`[data-param="${param}"] .sl-val`); await p.fill('.sl-edit', v); await p.keyboard.press('Enter');
+    }
+    const f = await p.evaluate(() => { const c = Store.selectedClip(); return [c.fadeIn, c.fadeOut, c.params.volume, Engine.gainAt(c, 0.5)].join(','); });
+    if (f !== '1,3,50,0.25') fail(`${tag}: fades ${f} (fade out limited to the clip length minus the fade in)`);
+    if (await p.locator('[data-param="fadeIn"] .sl-keys').isVisible()) fail(`${tag}: fades must not have keyframe buttons`);
+    await p.click('[data-panel="audio"] .dp-btn:text-is("Mute")');
+    if (await p.evaluate(() => Store.selectedClip().mute) !== true) fail(`${tag}: clip mute`);
+    // Audio tracks: + adds A3 (up to 4), x removes an empty extra track.
+    await p.click('[aria-label="Add audio track"]'); await p.click('[aria-label="Add audio track"]');
+    const tr = await p.evaluate(() => Store.project.tracks.map(t => t.id).join(','));
+    if (tr !== 'V1,V2,A1,A2,A3,A4') fail(`${tag}: add tracks ${tr}`);
+    if (await p.locator('[aria-label="Add audio track"]').count()) fail(`${tag}: + shown at the maximum`);
+    await p.click('[aria-label="Remove A3"]');
+    const tr2 = await p.evaluate(() => Store.project.tracks.map(t => t.id).join(','));
+    if (tr2 !== 'V1,V2,A1,A2,A3') fail(`${tag}: remove track ${tr2}`);
+    if (shots) await p.screenshot({ path: `${shots}/v${version}-audio-${w}x${h}.png` });
+    if (errors.length) fail(`${tag} errors: ` + errors.join(' | '));
+    console.log(`${tag}: mix rms ${mixed.toFixed(3)}, one tone ${r.rms.toFixed(3)}, drift ${r.drift.toFixed(3)} s, fades ${f}`);
+    await ctx.close();
+  }
+}
+
 // Error screen when a feature is missing.
 {
   const ctx = await browser.newContext();
