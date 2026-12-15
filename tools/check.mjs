@@ -447,9 +447,10 @@ if (atLeast(5)) {
     const raf = await p.evaluate(() => window.__raf), played = await p.evaluate(() => Engine.time);
     if (shots) await p.screenshot({ path: `${shots}/v${version}-composite-${w}x${h}.png` });
     await p.click('[data-action="play"]');
-    // The renderer must keep up with every frame the browser offers, and the clock must keep real time.
+    // The renderer must keep up: a picture for every project frame the browser had time for (it draws only
+    // when there is a new frame, not on every display refresh), and the clock must keep real time.
     // (The absolute rate here is bounded by software GL at DPR 2; it is logged, not asserted.)
-    if (f1 - f0 < 0.75 * raf) fail(`${tag}: drew ${f1 - f0} of ${raf} browser frames with 2 layers`);
+    if (f1 - f0 < 0.75 * Math.min(raf, 45)) fail(`${tag}: drew ${f1 - f0} pictures, ${raf} browser frames, 45 project frames, with 2 layers`);
     if (played < 1.35) fail(`${tag}: clock advanced ${played.toFixed(2)} s in 1.5 s`);
     if (errors.length) fail(`${tag} errors: ` + errors.join(' | '));
     console.log(`${tag}: overlay ${over} video ${vid} multiply ${mul} opacity ${op} frames/1.5s ${f1 - f0} of ${raf}`);
@@ -1504,7 +1505,8 @@ if (+version.split('.')[0] > 1 || (+version.split('.')[0] === 1 && +version.spli
     const kind = await p.evaluate(() => { const c = Store.project.clips[0]; return c.effect && c.effect.kind + ':' + c.effect.on; });
     if (kind !== 'slitscan:true') fail(`${tag}: Add effect ${kind}`);
     const groups = await p.evaluate(() => [...document.querySelectorAll('[data-panel="effects"] .fx-group')].map(d => d.dataset.group).join());
-    if (groups !== 'line,time,warp,mix,look') fail(`${tag}: groups ${groups}`);
+    const wantGroups = 'line,time,warp,mix,look' + (+version.split('.')[0] > 1 || +version.split('.')[1] >= 7 ? ',splice' : '');      // the Mosh group from v1.7
+    if (groups !== wantGroups) fail(`${tag}: groups ${groups}`);
     if (shots) await p.screenshot({ path: `${shots}/v${version}-slit-${w}x${h}.png` });
     // Line y 8/360 (row 8.5), angle 0 flipped: scans down. The code row (108.5) is 100 px on: age 10 at 10 px/f.
     await p.evaluate(() => { const P = Store.project.clips[0].effect.params; Object.assign(P, { y: 8 / 360, angle: 0, flip: true, rate: 10 }); Store.commit('fx'); });
@@ -1671,6 +1673,95 @@ if (+version.split('.')[0] > 1 || (+version.split('.')[0] === 1 && +version.spli
       if (/Add at end/.test(chain.tr)) fail(`datamosh chain: transition panel ${chain.tr}`);
       else console.log(`datamosh chain: the second clip starts on the first one's moshed last frame (${chain.f[67]})`);
     }
+    if (errors.length) fail(`${tag}: errors ${errors.join(' | ')}`);
+    await ctx.close();
+  }
+}
+
+// Mosh in Time Map and Slit Scan (v1.7): turned on from the Effects panel (the Mosh switch; a Mosh preset for
+// Slit Scan); the shared proxy encodes; preview = export frame for frame; a seek gives the picture of
+// playback from the start; playback keeps up; both layouts.
+if (+version.split('.')[0] > 1 || (+version.split('.')[0] === 1 && +version.split('.')[1] >= 7)) {
+  const media = readFileSync(resolve('tools/testmedia.js'), 'utf8');
+  for (const [w, h] of [[1280, 800], [390, 844]]) for (const kind of ['timemap', 'slitscan']) {
+    const tag = `mosh ${kind} ${w}x${h}`;
+    const ctx = await browser.newContext({ viewport: { width: w, height: h } });
+    const p = await ctx.newPage();
+    const errors = []; p.on('pageerror', e => errors.push(e.message)); p.on('console', m => { if (m.type() === 'error') errors.push(m.text()); });
+    await p.goto(full); await p.waitForTimeout(300);
+    await p.addScriptTag({ content: media });
+    await p.evaluate(async () => {
+      Object.assign(Store.project.settings, { width: 640, height: 360 }); Store.commit('x');
+      await Timeline.importFiles([await __gen({ secs: 3, audio: false })]);
+      Store.select(Store.project.clips[0].id); Engine.setTime(1);
+    });
+    await p.waitForTimeout(300);
+    const head = p.locator('#dp-head-effects'); await head.scrollIntoViewIfNeeded();
+    if (await head.getAttribute('aria-expanded') !== 'true') await head.click();
+    await p.locator(`[data-panel="effects"] [data-act="fx-add"] button:has-text("${kind === 'timemap' ? 'Time Map' : 'Slit Scan'}")`).click();
+    await p.waitForTimeout(200);
+    if (kind === 'timemap') {
+      // A radial map, Max delay 20, then the Mosh switch in the Mosh group.
+      await p.evaluate(() => { const c = Store.project.clips[0]; c.effect.params.map.type = 'radial'; c.effect.params.maxDelay = 20; Store.commit('map'); });
+      await p.waitForTimeout(200);
+      const g = p.locator('[data-panel="effects"] .fx-group[data-group="splice"]');
+      await g.locator('summary').click();
+      await g.locator('[data-act="fx-mosh"] button').click();
+    } else {
+      await p.selectOption('[data-panel="effects"] select[aria-label="Preset"]', 'moshtrail');
+    }
+    await p.waitForTimeout(200);
+    const on = await p.evaluate(() => { const c = Store.project.clips[0]; return [c.effect.kind, Fx.spliceOn(c), c.effect.mosh.refresh].join(); });
+    if (on !== `${kind},true,0.03`) fail(`${tag}: Mosh on ${on}`);
+    await p.waitForFunction(() => { const e = document.querySelector('[data-panel="effects"] [data-act="mosh-status"]'); return e && /Mosh ready/.test(e.textContent); }, null, { timeout: 30000 }).catch(() => fail(`${tag}: proxy not ready`));
+    // Preview: the moshed picture of frames 1..80 in order, then seeks (the checkpoints) give the same.
+    const seq = await p.evaluate(async () => {
+      const c = Store.project.clips[0], sum = u => { let s = 0; for (let i = 0; i < u.length; i += 7) s = (s * 31 + u[i]) >>> 0; return s; };
+      const out = [], t0 = performance.now();
+      for (let k = 0; k <= 80; k++) out.push(sum(await Gfx.fx.testMosh(c, k)));
+      const stepMs = (performance.now() - t0) / 81;
+      const seeks = [];
+      for (const k of [75, 12, 30, 59, 0, 31]) seeks.push(sum(await Gfx.fx.testMosh(c, k)) === out[k]);
+      return { distinct: new Set(out).size, seeks, cps: (await Gfx.fx.testCheckpoints(c)).frames.join(','), stepMs: Math.round(stepMs) };
+    });
+    if (seq.seeks.some(x => !x) || seq.distinct < 60 || seq.cps !== '0,30,60') fail(`${tag}: seeks ${JSON.stringify(seq)}`);
+    // Preview = export: the frame code of the bars, read from the preview and from the exported file.
+    async function code() {
+      const box = await p.locator('#preview-canvas').boundingBox();
+      const png = await p.screenshot({ clip: box });
+      return p.evaluate(async b => {
+        const bin = atob(b), u = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i);
+        const bm = await createImageBitmap(new Blob([u], { type: 'image/png' }));
+        const c = new OffscreenCanvas(bm.width, bm.height), g = c.getContext('2d'); g.drawImage(bm, 0, 0);
+        const fw = Math.min(bm.width, bm.height * 16 / 9), fh = fw * 9 / 16, x0 = (bm.width - fw) / 2, y0 = (bm.height - fh) / 2;
+        let code = 0; for (let k = 0; k < 7; k++) if (g.getImageData(x0 + (k + 0.5) * fw / 7, y0 + fh * 0.3, 1, 1).data[0] > 140) code |= 1 << k;
+        return code;
+      }, png.toString('base64'));
+    }
+    const ex = await p.evaluate(async () => (await __analyze((await Export.run({ cancelled: false, progress() {} }, { bitrate: 8e6 })).blob)).frames.map(f => f.code));
+    const pv = [];
+    for (const n of [20, 45, 70, 33]) {
+      await p.evaluate(n => Engine.setTime(n / 30), n);
+      await p.waitForFunction(n => { const i = Gfx.fx.info(Store.project.clips[0]); return i && i.shown === n; }, n, { timeout: 20000 }).catch(() => {});
+      await p.waitForTimeout(200);
+      pv.push([n, await code()]);
+    }
+    if (ex.length !== 90 || !pv.every(([n, c]) => c === ex[n])) fail(`${tag}: preview ${JSON.stringify(pv)} export ${ex}`);
+    if (shots) await p.screenshot({ path: `${shots}/v${version}-mosh-${kind}-${w}x${h}.png` });
+    // Playback: the moshed picture follows the clock. Each mosh step is sequential GPU + worker work: when a
+    // step takes more than 3/4 of a frame (software GL here: ~25 ms at 30 fps) the preview cannot keep up, and
+    // then it must still move on steadily (at least half the clock's speed).
+    await p.evaluate(() => Engine.setTime(0.5));
+    await p.waitForFunction(() => { const i = Gfx.fx.info(Store.project.clips[0]); return i && i.shown === 15; }, null, { timeout: 20000 }).catch(() => {});
+    await p.click('[data-action="play"]');
+    const lag = await p.evaluate(async () => { const id = Store.project.clips[0], out = [];
+      for (let i = 0; i < 12; i++) { await new Promise(r => setTimeout(r, 100)); const inf = Gfx.fx.info(id); out.push([Math.round(Engine.time * 30), inf.shown]); } return out; });
+    await p.click('[data-action="play"]');
+    const lags = lag.map(([t, s]) => t - s), maxLag = Math.max(...lags.slice(3));
+    const rate = (lag[11][1] - lag[2][1]) / Math.max(1, lag[11][0] - lag[2][0]);
+    const fast = seq.stepMs <= 25;
+    if (fast ? maxLag > 8 : rate < 0.5) fail(`${tag}: playback lags the clock (${seq.stepMs} ms a step): ${lags}`);
+    console.log(`${tag}: seeks exact (checkpoints ${seq.cps}); preview ${pv.map(x => x.join('->')).join(' ')} = export; ${seq.stepMs} ms a mosh step; playback lag ${maxLag} frames, ${Math.round(rate * 100)}% of real time`);
     if (errors.length) fail(`${tag}: errors ${errors.join(' | ')}`);
     await ctx.close();
   }

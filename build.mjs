@@ -44,7 +44,7 @@ function withFonts(html) {
 // The string goes in place of "@MOSH_WORKER@" (minified in the min build). The WebAssembly kernels
 // (src/h264/kernels.wasm, built from kernels.c in neomosh) go in gzip-compressed, as base64, in place of
 // "@KERNELS_GZ@"; the page unpacks them with DecompressionStream the first time an effect needs them.
-const H264_FILES = ['bitio', 'tables', 'transform', 'inter', 'mvpred', 'cavlc', 'intra', 'headers', 'color', 'wasm-none', 'wasm', 'decoder', 'encoder', 'mosh-worker'];
+const H264_FILES = ['bitio', 'tables', 'transform', 'inter', 'mvpred', 'cavlc', 'intra', 'headers', 'color', 'wasm-none', 'wasm', 'decoder', 'splice', 'encoder', 'mosh-worker'];
 const IMPORT_RE = /^import\s[\s\S]*?from\s+['"][^'"]+['"];?[ \t]*$/gm;
 const EXPORT_RE = /^export\s+((?:async\s+)?(?:function\*?|class|const|let|var)\s+([A-Za-z0-9_$]+))/gm;
 function moshWorker(minify) {
