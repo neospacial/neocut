@@ -45,7 +45,7 @@ const res = await p.evaluate(async ({ STEPS, SEED }) => {
       if (c.type === 'video' || c.type === 'audio') { const m = Media.get(c.mediaId); if (c.inPoint < -1e-4 || c.outPoint > m.duration + 1e-4) bad(`source range ${c.id} [${c.inPoint}, ${c.outPoint}] of ${m.duration}`); }
       if (c.effect) {
         if (!Fx.appliesTo(c)) bad('effect on ' + c.type + ' ' + c.id);
-        if (!['timemap', 'slitscan', 'datamosh'].includes(c.effect.kind)) bad('effect kind ' + c.id);
+        if (!['timemap', 'slitscan', 'datamosh', 'asciify'].includes(c.effect.kind)) bad('effect kind ' + c.id);
         if (!c.effect.params) bad('effect params ' + c.id);
       }
       for (const k of Object.keys(c.keys || {})) if (k.startsWith('fx.') && (!c.effect || !Fx.keyedFor(c.effect.kind).includes(k.slice(3)))) bad('stray fx key ' + k + ' ' + c.id);
@@ -86,11 +86,11 @@ const res = await p.evaluate(async ({ STEPS, SEED }) => {
     key: () => { const c = randClip(); if (c) { (c.keys.opacity = c.keys.opacity || []).push({ t: Math.round(rnd() * O.dur(c) * 30) / 30, v: rnd() }); c.keys.opacity.sort((a, b) => a.t - b.t); } },
     text: () => { Engine.setTime(randT()); Timeline.actions.addText(pick(['here', 'end'])); },
     gen: () => { Engine.setTime(randT()); Timeline.actions.addGenerator('grid', rnd() < 0.3 ? { trackId: 'V1', time: randT() } : null); },
-    fx: () => { const c = randClip(Fx.appliesTo); if (!c) return; for (const k of Object.keys(c.keys || {})) if (Fx.isKey(k)) delete c.keys[k]; const kind = pick(['timemap', 'slitscan', 'datamosh', null]); c.effect = kind ? Fx.make(kind, Store.nextId('fx')) : null; },
+    fx: () => { const c = randClip(Fx.appliesTo); if (!c) return; for (const k of Object.keys(c.keys || {})) if (Fx.isKey(k)) delete c.keys[k]; const kind = pick(['timemap', 'slitscan', 'datamosh', 'asciify', null]); c.effect = kind ? Fx.make(kind, Store.nextId('fx')) : null; },
     preset: () => { const c = randClip(c => c.effect && c.effect.kind !== 'datamosh'); if (c) Fx.applyPreset(c.effect, pick(Fx.presetsFor(c.effect.kind)).id); },
     fxOn: () => { const c = randClip(c => c.effect); if (c) c.effect.on = !c.effect.on; },
     mosh: () => { const c = randClip(c => c.effect && c.effect.mosh); if (c) { c.effect.mosh.on = !c.effect.mosh.on; if (rnd() < 0.3) c.effect.mosh.size = pick([360, 480, 720]); } },
-    fxParam: () => { const c = randClip(c => c.effect && c.effect.kind !== 'datamosh'); if (!c) return; if (c.effect.kind === 'timemap') { c.effect.params.maxDelay = Math.round(rnd() * 120); c.effect.params.map.source = pick(['builtin', 'builtin', 'video']); } else { c.effect.params.rate = rnd() * 8; c.effect.params.time = rnd() < 0.7; } },
+    fxParam: () => { const c = randClip(c => c.effect && c.effect.kind !== 'datamosh'); if (!c) return; if (c.effect.kind === 'asciify') { const q = pick(Fx.ASCII_SPECS); c.effect.params[q.key] = q.type === 'range' ? q.min + rnd() * (q.max - q.min) : q.type === 'toggle' ? rnd() < 0.5 : q.type === 'select' ? pick(typeof q.opts === 'function' ? q.opts(c.effect.params) : q.opts)[0] : q.def; } else if (c.effect.kind === 'timemap') { c.effect.params.maxDelay = Math.round(rnd() * 120); c.effect.params.map.source = pick(['builtin', 'builtin', 'video']); } else { c.effect.params.rate = rnd() * 8; c.effect.params.time = rnd() < 0.7; } },
     fxKey: () => { const c = randClip(c => c.effect && Fx.keyedFor(c.effect.kind).length); if (c) { const k = 'fx.' + pick(Fx.keyedFor(c.effect.kind)); (c.keys[k] = c.keys[k] || []).push({ t: Math.round(rnd() * O.dur(c) * 30) / 30, v: rnd() * 50 }); c.keys[k].sort((a, b) => a.t - b.t); } },
     render: async () => { Engine.setTime(randT()); await new Promise(r => setTimeout(r, 40)); },
     undo: () => Store.undo(), redo: () => Store.redo(),

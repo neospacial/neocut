@@ -517,7 +517,7 @@ html[data-reduce-motion] .fx-group > summary::before { transition: none; }
 
 <script>
 'use strict';
-const APP_VERSION = '1.7.0';
+const APP_VERSION = '1.8.0';
 const MAX_VIDEO_TRACKS = 2;   // §1.1
 const MAX_AUDIO_TRACKS = 4;   // §1.1: start with 2
 
@@ -3592,6 +3592,2108 @@ const Mosh = (() => {
 })();
 /* ===== END MODULE: Mosh ===== */
 
+/* ===== MODULE: Asciify ===== */
+// The ASCIIFY engine (neoascii v1.2.3, from ref/asciify-engine-v1.0.0.html: its header documents the API, the
+// frame pipeline and the shared state; each module below has its own comment). The demo is not here.
+// neocut v1.8 changes, marked "neocut v1.8": the built-in fonts in FONTS (Roboto Mono is the default), a
+// transparent Clear background on the GPU path (premultiplied canvas), and LOOKBASE / RESET / applyLook /
+// randomise exported. Fx runs it for Asciify clips (§17.19): one engine per renderer, any number of clips.
+const Asciify = (function () {
+"use strict";
+
+/* ============================================================================
+   CORE — two small maths helpers.
+   ----------------------------------------------------------------------------
+   rnd(a, b, c)   a hash of three integers to a float in 0..1. The same inputs
+                  always give the same output, so SCRAMBLE is repeatable.
+   clamp(v,lo,hi) limits v to lo..hi.
+   (The app's Core also had the audio analyser, the camera and the beat pulse.
+   None of them is used by ASCIIFY, so they are not here.)
+   ========================================================================= */
+var Core = (function () {
+  function h32(a, b, c) {
+    var h = Math.imul(a | 0, 374761393) ^ Math.imul(b | 0, 668265263) ^ Math.imul(c | 0, 1103515245);
+    h ^= h >>> 13;
+    h = Math.imul(h, 1274126177);
+    h ^= h >>> 16;
+    h = Math.imul(h, 2654435761);
+    return (h ^ (h >>> 15)) >>> 0;
+  }
+  function rnd(a, b, c) { return h32(a, b, c) / 4294967296; }
+  function clamp(v, lo, hi) { return v < lo ? lo : (v > hi ? hi : v); }
+  return { rnd: rnd, clamp: clamp };
+})();
+
+/* ============================================================================
+   TABLES — character sets, palettes, fonts, effects, emoji sets.
+   ----------------------------------------------------------------------------
+   Copied from neoascii v1.2.3 (which took them from GLYPHMOSH v2.1.1).
+
+   CHARSETS  key -> { n: display name, s: the ramp }.
+             A ramp goes from DARK to LIGHT: index 0 is drawn for the darkest
+             cells, the last character for the brightest. A space at index 0
+             keeps the darkest cells empty. "custom" uses params.custom.
+   PALETTES  key -> { n: name, c: [hex colours] }. "custom" uses
+             params.palCustom (any text with #rrggbb colours in it).
+   FONTS     key -> { n: name, f: CSS font-family list }. System fonts only.
+   MODES     the EFFECT list. Keys are stored in params.mode.
+   EMOJI_SETS key -> { n, s }. Order inside a set does not matter: the atlas
+             measures each emoji and sorts the set from dark to light.
+             "custom" uses params.emojiCustom.
+   Do not re-order or rename keys: a saved look stores keys, not positions.
+   ========================================================================= */
+var CHARSETS = {
+  standard:{n:"Standard 10", s:" .:-=+*#%@"},
+  detailed:{n:"Detailed 70", s:" .'`^\",:;Il!i><~+_-?][}{1)(|\\/tfjrxnuvczXYUJCLQ0OZmwqpdbkhao*#MW&8%B@$"},
+  soft:{n:"Soft 16", s:" .,:ilwW8%@#$&M"},
+  minimal:{n:"Minimal 5", s:" .*#@"},
+  dots:{n:"Dot ramp", s:" \u00b7\u2236\u2022\u25cf\u2b24"},
+  binary:{n:"Binary", s:" 01"},
+  hex:{n:"Hex", s:" 0123456789ABCDEF"},
+  katakana:{n:"Katakana rain", s:" \uff71\uff72\uff73\uff74\uff75\uff76\uff77\uff78\uff79\uff7a\uff7b\uff7c\uff7d\uff7e\uff7f\uff80\uff81\uff82\uff83\uff84\uff85\uff86\uff87\uff88\uff89\uff8a\uff8b\uff8c\uff8d\uff8e"},
+  arrows:{n:"Arrows", s:" \u2190\u2191\u2192\u2193\u2196\u2197\u2198\u2199"},
+  math:{n:"Math", s:" \u2219\u00f7\u00b1\u2213\u2260\u2261\u221e\u2211"},
+  ascii94:{n:"Full ASCII", s:" !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~"},
+  slashes:{n:"Slashes", s:" .\\|/-+X#"},
+  terminal:{n:"Terminal 14", s:" .'`^:;!*+xX#@"},
+  eighths:{n:"Block eighths", s:" \u2581\u2582\u2583\u2584\u2585\u2586\u2587\u2588"},
+  progress:{n:"Progress bars", s:" \u258f\u258e\u258d\u258c\u258b\u258a\u2589\u2588"},
+  quads:{n:"Quadrant blocks", s:" \u2598\u259d\u2596\u2597\u259a\u259e\u2580\u2584\u258c\u2590\u259b\u259c\u2599\u259f\u2588"},
+  box:{n:"Box drawing", s:" \u2500\u2502\u250c\u2510\u2514\u2518\u251c\u2524\u252c\u2534\u253c\u256c"},
+  circles:{n:"Circles", s:" \u00b7\u2218\u25e6\u25cb\u25cd\u25c9\u25cf"},
+  boxes:{n:"Squares", s:" \u25ab\u25aa\u25fd\u25fe\u25a1\u25a0"},
+  triangles:{n:"Triangles", s:" \u25ba\u25c4\u25b2\u25bc\u25e4\u25e5\u25e3\u25e2"},
+  diamonds:{n:"Diamonds", s:" \u00b7\u25cc\u25c7\u25c8\u25c6"},
+  stars:{n:"Stars", s:" \u02d9\u00b7*\u2734\u2735\u2726\u2727\u2605"},
+  hearts:{n:"Hearts", s:" \u00b7\u2661\u2665"},
+  cards:{n:"Card suits", s:" \u2664\u2661\u2667\u2662\u2660\u2665\u2663\u2666"},
+  chess:{n:"Chess", s:" \u2659\u2658\u2657\u2656\u2655\u2654"},
+  music:{n:"Music", s:" \u266a\u266b\u266c\u266d\u266e\u266f"},
+  weather:{n:"Weather", s:" \u02d9\u00b0\u25e6\u2601\u2602\u2603\u2600"},
+  planets:{n:"Planets", s:" \u263f\u2640\u2641\u2642\u2643\u2644\u2609"},
+  waves:{n:"Waves", s:" ~\u223f\u2248\u224b\u224b"},
+  arrows2:{n:"Arrows (8 way)", s:" \u2190\u2191\u2192\u2193\u2196\u2197\u2198\u2199\u2194\u2195"},
+  runes:{n:"Runes", s:" \u16a0\u16a2\u16a6\u16a8\u16b1\u16b2\u16b7\u16b9\u16bb\u16be\u16c1\u16c7\u16cb\u16cf\u16d2\u16d7\u16d8\u16dd\u16df"},
+  greek:{n:"Greek", s:" \u03b9\u03bb\u03b3\u03c0\u03c4\u03c3\u03b4\u03b8\u03be\u03b6\u03c6\u03c8\u03a9"},
+  cyrillic:{n:"Cyrillic", s:" \u0456\u0446\u0447\u0437\u0436\u0448\u0449\u0444\u044e\u044f"},
+  hiragana:{n:"Hiragana", s:" \u306e\u3042\u3044\u3046\u3048\u304a\u304b\u304d\u304f\u3051\u3053\u3055\u3057\u3059\u305b\u305d"},
+  hangul:{n:"Hangul parts", s:" \u3131\u3134\u3137\u3139\u3141\u3142\u3145\u3147\u3148\u314a\u314b\u314c\u314d\u314e"},
+  roman:{n:"Roman numerals", s:" \u2160\u2161\u2162\u2163\u2164\u2165\u2166\u2167\u2168\u2169"},
+  currency:{n:"Currency", s:" \u00a2\u20a1\u00a5\u20ac\u20a9$\u00a3\u20bf"},
+  digits:{n:"Digits", s:" 0123456789"},
+  lower:{n:"Lower case", s:" abcdefghijklmnopqrstuvwxyz"},
+  upper:{n:"Upper case", s:" ABCDEFGHIJKLMNOPQRSTUVWXYZ"},
+  punct:{n:"Punctuation", s:" .,;:!?\'\"()[]{}&%$#@"},
+  glitch:{n:"Glitch mix", s:" \u2591\u2592\u2593#@$%&*\u2588"},
+  custom:{n:"Custom set", s:" .:-=+*#%@"}
+};
+
+/* The four edge glyphs, by edge direction: 0 "-", 1 "\", 2 "|", 3 "/". */
+var EDGE_CHARS = ["-","\\","|","/"];
+
+var PALETTES = {
+  gameboy:{n:"Game Boy", c:["#0f380f","#306230","#8bac0f","#9bbc0f"]},
+  gameboyp:{n:"Game Boy Pocket", c:["#181818","#4a5138","#7b8210","#c5d139"]},
+  c64:{n:"Commodore 64", c:["#000000","#ffffff","#880000","#aaffee","#cc44cc","#00cc55","#0000aa","#eeee77","#dd8855","#664400","#ff7777","#333333","#777777","#aaff66","#0088ff","#bbbbbb"]},
+  cga:{n:"CGA 4", c:["#000000","#55ffff","#ff55ff","#ffffff"]},
+  ega:{n:"EGA 16", c:["#000000","#0000aa","#00aa00","#00aaaa","#aa0000","#aa00aa","#aa5500","#aaaaaa","#555555","#5555ff","#55ff55","#55ffff","#ff5555","#ff55ff","#ffff55","#ffffff"]},
+  green:{n:"Green phosphor", c:["#001b06","#0d5f22","#2fbf4f","#a9ffbb"]},
+  amber:{n:"Amber phosphor", c:["#180a00","#8a4200","#ff9b21","#ffdfae"]},
+  ice:{n:"Ice CRT", c:["#00121c","#0b5470","#3fb6d8","#d5f6ff"]},
+  sepia:{n:"Sepia", c:["#1a120b","#5a3f26","#a8804f","#e8d3ae"]},
+  vapor:{n:"Vaporwave", c:["#150b2e","#4b2a80","#e0508f","#48e3d6","#f7f0a8"]},
+  bw:{n:"Black & white", c:["#000000","#ffffff"]},
+  teletext:{n:"Teletext 8", c:["#000000","#ff0000","#00ff00","#ffff00","#0000ff","#ff00ff","#00ffff","#ffffff"]},
+  solar:{n:"Solarized", c:["#002b36","#073642","#586e75","#93a1a1","#eee8d5","#b58900","#cb4b16","#dc322f","#d33682","#268bd2","#2aa198","#859900"]},
+  pico:{n:"Pico-8", c:["#000000","#1d2b53","#7e2553","#008751","#ab5236","#5f574f","#c2c3c7","#fff1e8","#ff004d","#ffa300","#ffec27","#00e436","#29adff","#83769c","#ff77a8","#ffccaa"]},
+  nes:{n:"NES", c:["#000000","#fcfcfc","#f8f8f8","#bcbcbc","#7c7c7c","#a4e4fc","#3cbcfc","#0078f8","#0000fc","#b8b8f8","#6888fc","#d8b8f8","#f878f8","#f8b8f8","#f8a4c0","#f87858","#fca044","#f8b800","#b8f818","#58d854","#00b800","#00a844","#008888"]},
+  zx:{n:"ZX Spectrum", c:["#000000","#0000d7","#d70000","#d700d7","#00d700","#00d7d7","#d7d700","#d7d7d7","#0000ff","#ff0000","#ff00ff","#00ff00","#00ffff","#ffff00","#ffffff"]},
+  apple2:{n:"Apple II", c:["#000000","#6c2940","#403578","#d93cf0","#135740","#808080","#2697f0","#bfb3ff","#404b00","#f2560f","#bfbfbf","#ff96bf","#38cb00","#d0dd81","#89f8bf","#ffffff"]},
+  win16:{n:"Windows 16", c:["#000000","#800000","#008000","#808000","#000080","#800080","#008080","#c0c0c0","#808080","#ff0000","#00ff00","#ffff00","#0000ff","#ff00ff","#00ffff","#ffffff"]},
+  nord:{n:"Nord", c:["#2e3440","#3b4252","#434c5e","#4c566a","#d8dee9","#e5e9f0","#8fbcbb","#88c0d0","#81a1c1","#5e81ac","#bf616a","#d08770","#ebcb8b","#a3be8c","#b48ead"]},
+  dracula:{n:"Dracula", c:["#282a36","#44475a","#f8f8f2","#6272a4","#8be9fd","#50fa7b","#ffb86c","#ff79c6","#bd93f9","#ff5555","#f1fa8c"]},
+  frutiger:{n:"Frutiger Aero", c:["#02386e","#0a6ebd","#31b6e7","#7fd8f0","#bff1ff","#e8fdff","#5ac93a","#a6e83a","#dff9a9","#ffffff"]},
+  xp:{n:"Windows XP", c:["#003399","#0055cc","#3a7ee8","#7fb2f0","#c8dcf8","#f2f7ff","#4a8f2a","#7ec850","#c9e79b","#ffffff"]},
+  y2k:{n:"Y2K chrome", c:["#0b0f1a","#2a3550","#5b6f96","#9fb3d1","#cfe0f2","#ffffff","#b8a1ff","#ff9ad5","#8ef0ff"]},
+  neon:{n:"Neon night", c:["#05010f","#1a0836","#40128b","#7b2cbf","#e0aaff","#00f5d4","#00bbf9","#f15bb5","#fee440"]},
+  sunset:{n:"Sunset", c:["#1b1033","#5c2a5c","#a13d63","#e0555c","#f58255","#ffb951","#ffe3a3","#fff6e0"]},
+  autumn:{n:"Autumn", c:["#1c1208","#4a2511","#8a4b1c","#c2712c","#d99a3f","#e8c46a","#f0e0b0"]},
+  icecream:{n:"Ice cream", c:["#2b2136","#7a5a8a","#d68fb0","#f7b7c3","#ffd9c0","#fff4e6","#a8dadc","#457b9d"]},
+  matrixp:{n:"Matrix", c:["#000000","#001b06","#00340f","#00611c","#00a52f","#22e34c","#8dffab","#e8ffe8"]},
+  cyber:{n:"Cyberpunk", c:["#05060f","#0d1b3e","#2b0f54","#8f1d7e","#ff2a6d","#05d9e8","#01c5c4","#d1f7ff","#f9f871"]},
+  gray4:{n:"Grey 4", c:["#000000","#555555","#aaaaaa","#ffffff"]},
+  gray8:{n:"Grey 8", c:["#000000","#242424","#484848","#6d6d6d","#919191","#b6b6b6","#dadada","#ffffff"]},
+  custom:{n:"Custom \u2014 type below", c:["#000000","#ffffff"]}
+};
+
+var FONTS = {
+  /* neocut v1.8: the built-in fonts (embedded in the file) come first, so a project looks the same on
+     every device. The system fonts below differ by device. */
+  robotomono:{n:"Roboto Mono (built in)", f:'"Roboto Mono",monospace'},
+  montserrat:{n:"Montserrat (built in)", f:'"Montserrat",sans-serif'},
+  oswald:{n:"Oswald (built in)", f:'"Oswald",sans-serif'},
+  nunito:{n:"Nunito (built in)", f:'"Nunito",sans-serif'},
+  playfair:{n:"Playfair Display (built in)", f:'"Playfair Display",serif'},
+  sysmono:{n:"System mono", f:'ui-monospace,SFMono-Regular,Menlo,Consolas,"DejaVu Sans Mono",monospace'},
+  courier:{n:"Courier", f:'"Courier New",Courier,monospace'},
+  console:{n:"Console", f:'"Lucida Console","DejaVu Sans Mono",monospace'},
+  sans:{n:"Sans", f:'system-ui,"Helvetica Neue",Arial,sans-serif'},
+  serif:{n:"Serif", f:'Georgia,"Times New Roman",serif'}
+};
+
+/* THE EFFECT LIST (params.mode).
+   ascii     characters from the character set
+   braille   braille cells; each cell shows 0..8 dots by brightness
+   shade     hand-drawn density blocks (Bayer pattern)
+   halftone  dots that grow with brightness
+   squares   squares that grow with brightness
+   edges     only the edges of the picture, as - \ | /
+   pixel     no glyphs: each cell is filled with its picture colour
+   emoji     emoji from an emoji set, in their own colours           */
+var MODES = {
+  ascii:"ASCII", braille:"Braille dots", shade:"Shade blocks",
+  halftone:"Halftone dots", squares:"Solid squares", edges:"Edge lines", pixel:"Pixelate",
+  emoji:"Emoji"
+};
+
+/* THE EMOJI FONT.
+   An offline file cannot carry an emoji font (they are large and not free to
+   copy). This list asks for each maker's font by name; every device has
+   exactly one of them, so the device's own emoji are drawn. */
+var EMOJI_FONT = '"Apple Color Emoji","Noto Color Emoji","Segoe UI Emoji","Twemoji Mozilla",sans-serif';
+function isEmojiMode(m) { return m === "emoji"; }
+
+/* Single code points only, so a plain split cannot cut an emoji in half.
+   (params.emojiCustom may hold any emoji: it is split by grapheme.) */
+var EMOJI_SETS = {
+  mixed:{n:"Mixed", s:"\u{1F311}\u{1F5A4}\u{1F47E}\u{1F346}\u{1F347}\u{1F52E}\u{1F30A}\u{1F438}\u{1F340}\u{1F525}\u{1F34A}\u{1F34B}\u{2B50}\u{1F31F}\u{1F4A0}\u{1F90D}\u{1F48E}\u{1F4AB}"},
+  faces:{n:"Faces", s:"\u{1F608}\u{1F47F}\u{1F480}\u{1F921}\u{1F631}\u{1F62D}\u{1F914}\u{1F60E}\u{1F602}\u{1F60A}\u{1F607}\u{1F973}\u{1F92F}\u{1F47B}\u{1F63A}"},
+  nature:{n:"Nature", s:"\u{1F311}\u{1F312}\u{1F313}\u{1F314}\u{1F315}\u{1F332}\u{1F335}\u{1F33F}\u{1F343}\u{1F33C}\u{1F33B}\u{1F338}\u{2601}\u{2744}\u{1F308}"},
+  food:{n:"Food", s:"\u{1F36B}\u{1F347}\u{1F346}\u{1F951}\u{1F966}\u{1F355}\u{1F354}\u{1F369}\u{1F36A}\u{1F34A}\u{1F34B}\u{1F34C}\u{1F95A}\u{1F35A}\u{1F366}"},
+  hearts:{n:"Hearts", s:"\u{1F5A4}\u{1F90E}\u{1F49C}\u{1F499}\u{1F49A}\u{2764}\u{1F9E1}\u{1F49B}\u{1F90D}\u{1F496}\u{1F497}\u{1F498}"},
+  squares:{n:"Squares", s:"\u{2B1B}\u{1F7EB}\u{1F7EA}\u{1F7E6}\u{1F7E5}\u{1F7E9}\u{1F7E7}\u{1F7E8}\u{2B1C}"},
+  space:{n:"Space", s:"\u{1F311}\u{1F30C}\u{1F30D}\u{1FA90}\u{1F6F8}\u{1F680}\u{1F4AB}\u{2B50}\u{1F31F}\u{2728}\u{1F31E}\u{2604}"},
+  custom:{n:"Your own", s:""}
+};
+
+/* 8x8 ordered-dither thresholds, 0..1. Used by DITHER "bayer" and by the
+   shade blocks. */
+var BAYER8 = [
+ 0,32, 8,40, 2,34,10,42, 48,16,56,24,50,18,58,26,
+ 12,44, 4,36,14,46, 6,38, 60,28,52,20,62,30,54,22,
+ 3,35,11,43, 1,33, 9,41, 51,19,59,27,49,17,57,25,
+ 15,47, 7,39,13,45, 5,37, 63,31,55,23,61,29,53,21].map(function (v) { return (v + 0.5) / 64; });
+
+/* Ink colours that SURPRISE ME picks from. */
+var INKS = [
+  ["WHITE", "#ebebeb"], ["GREEN", "#78ff96"], ["AMBER", "#ffbe50"],
+  ["CYAN", "#82ebff"], ["MAGENTA", "#ff8ceb"], ["RED", "#ff5c52"],
+  ["BLUE", "#6e98ff"], ["LIME", "#beff3c"], ["ORANGE", "#ff8e30"],
+  ["VIOLET", "#b482ff"], ["TEAL", "#4edec8"], ["GOLD", "#ffd676"],
+  ["ICE", "#c8e6ff"], ["ROSE", "#ffa2b6"]
+];
+
+/* Option lists for the select-type parameters: key -> display name. */
+var DITHERS = { none: "Off", bayer: "Ordered 8x8", floyd: "Floyd Steinberg", atkinson: "Atkinson" };
+var SPREAD_AXES = { bright: "Brightness", vert: "Up and down", horiz: "Left to right", diag: "Diagonal", radial: "From the centre", depth: "Distance" };
+var INK_MODES = { mono: "One ink", grad: "Two inks", spread: "Ink spread", palette: "Palette", source: "From the picture" };
+var BG_MODES = { solid: "Flat", grad: "Gradient", none: "Clear" };
+var SPLIT_MODES = { rb: "Red and blue", rgb: "Red green blue", cm: "Cyan and magenta", ink: "The two inks" };
+
+/* ============================================================================
+   GRID — one value per character cell.
+   ----------------------------------------------------------------------------
+   The grid is measured in COLUMNS, never in pixels. The cell size follows from
+   the output size, so a 1080p render and a small preview land on the same
+   cells and show the same picture.
+
+     cols    number of columns (params.cols)
+     rows    from the output shape and the cell shape:
+             cell width cw = W / cols, cell height ch = cw x params.aspect,
+             rows = round(H / ch)
+     lum[i]  brightness of cell i, 0..1 (row-major, i = y * cols + x)
+     rgb[]   the picture colour of each cell, RGBA bytes
+     depth[] distance of each cell (always 1 for a picture; the app's 3D
+             styles used it, and the "Distance" spread axis reads it)
+
+   warp() folds or bends the filled grid (WARP group). It samples the nearest
+   cell on purpose: blending two glyph cells only gives a wrong glyph.
+   No canvas, no DOM.
+   ========================================================================= */
+var Grid = (function () {
+  var g = {
+    cols: 0, rows: 0, cw: 0, ch: 0, w: 0, h: 0,
+    lum: null, depth: null, rgb: null, hasRGB: false
+  };
+
+  function shapeOf(cols, aspect, W, H) {
+    cols = Math.max(4, Math.round(cols));
+    var cw = W / cols;
+    var ch = cw * aspect;
+    var rows = Math.max(2, Math.round(H / ch));
+    return { cols: cols, rows: rows, cw: cw, ch: ch };
+  }
+
+  /* Size the grid for an output of W x H pixels and clear it. The buffers are
+     kept and reused while the cell count stays the same. */
+  function begin(cols, aspect, W, H) {
+    var s = shapeOf(cols, aspect, W, H);
+    var n = s.cols * s.rows;
+    if (g.lum === null || g.lum.length !== n) {
+      g.lum = new Float32Array(n);
+      g.depth = new Float32Array(n);
+      g.rgb = new Uint8ClampedArray(n * 4);
+    }
+    g.cols = s.cols; g.rows = s.rows; g.cw = s.cw; g.ch = s.ch;
+    g.w = W; g.h = H;
+    g.lum.fill(0);
+    g.depth.fill(1e30);
+    g.hasRGB = false;
+    return g;
+  }
+
+  /* ---- WARP ----
+     For each output cell, work out which source cell it shows (u, v in 0..1),
+     then copy that cell. Order: BEND first, then SYMMETRY, then KALEIDOSCOPE.
+       polar "tunnel"  angle -> u, 1/radius -> v (an endless tunnel)
+       polar "dome"    angle -> u, radius -> v
+       twist           turns the angle more with distance from the centre
+       sym  "mirror"   folds left/right AND stretches the kept half to full
+                       width; "quad" also folds top/bottom
+       kal  "mirror"/"quad" folds WITHOUT stretching: one half or quarter
+                       (kalKeep) stays at its own size and is copied over the
+                       rest, like a real kaleidoscope */
+  var wLum = null, wDep = null, wRgb = null;
+
+  function warp(p) {
+    var sym = p.sym, polar = p.polar, twist = p.twist;
+    var kal = p.kal, keep = Math.round(p.kalKeep) | 0;
+    var doSym = sym && sym !== "off";
+    var doKal = kal && kal !== "off";
+    var doPol = polar && polar !== "off";
+    if (!doSym && !doKal && !doPol) return;
+    var cols = g.cols, rows = g.rows, n = cols * rows;
+    if (!wLum || wLum.length !== n) {
+      wLum = new Float32Array(n);
+      wDep = new Float32Array(n);
+      wRgb = new Uint8ClampedArray(n * 4);
+    }
+    var TAU = Math.PI * 2;
+    for (var y = 0, i = 0; y < rows; y++) {
+      for (var x = 0; x < cols; x++, i++) {
+        var u = (x + 0.5) / cols, v = (y + 0.5) / rows;
+
+        if (polar && polar !== "off") {
+          var dx = (u - 0.5) * 2;
+          var dy = (v - 0.5) * 2;
+          var r = Math.sqrt(dx * dx + dy * dy) * 0.7071;
+          var a = Math.atan2(dy, dx) / TAU + 0.5;
+          if (twist) a += twist * r;
+          u = a - Math.floor(a);
+          if (polar === "tunnel") {
+            var d = 0.22 / (r < 0.02 ? 0.02 : r);
+            v = d - Math.floor(d);
+          } else {
+            v = r > 1 ? 1 : r;                  /* dome */
+          }
+        }
+
+        if (doSym) {
+          u = (u < 0.5 ? u : 1 - u) * 2;
+          if (sym === "quad") v = (v < 0.5 ? v : 1 - v) * 2;
+        }
+
+        if (doKal) {
+          if (kal === "quad") {
+            u = ((keep === 1 || keep === 3) === (u > 0.5)) ? u : 1 - u;
+            v = ((keep === 2 || keep === 3) === (v > 0.5)) ? v : 1 - v;
+          } else if (keep === 2 || keep === 3) {
+            v = ((keep === 3) === (v > 0.5)) ? v : 1 - v;   /* top or bottom */
+          } else {
+            u = ((keep === 1) === (u > 0.5)) ? u : 1 - u;   /* left or right */
+          }
+        }
+
+        var sx = Math.floor(u * cols), sy = Math.floor(v * rows);
+        if (sx < 0) sx = 0; else if (sx >= cols) sx = cols - 1;
+        if (sy < 0) sy = 0; else if (sy >= rows) sy = rows - 1;
+        var j = sy * cols + sx;
+        wLum[i] = g.lum[j];
+        wDep[i] = g.depth[j];
+        if (g.hasRGB) {
+          wRgb[i * 4] = g.rgb[j * 4];
+          wRgb[i * 4 + 1] = g.rgb[j * 4 + 1];
+          wRgb[i * 4 + 2] = g.rgb[j * 4 + 2];
+          wRgb[i * 4 + 3] = g.rgb[j * 4 + 3];
+        }
+      }
+    }
+    g.lum.set(wLum);
+    g.depth.set(wDep);
+    if (g.hasRGB) g.rgb.set(wRgb);
+  }
+
+  return { begin: begin, warp: warp, shapeOf: shapeOf, get: function () { return g; } };
+})();
+
+/* ============================================================================
+   INK — one colour per cell.
+   ----------------------------------------------------------------------------
+   build() returns a Uint8ClampedArray of cols x rows x 4 (RGBA). The painter
+   pours this map through the glyph shapes. Working at cell size, not pixel
+   size, keeps the cost flat at any output size.
+
+   inkMode
+     mono      every cell is params.fg
+     grad      fg -> fg2 along the angle params.inkAngle (degrees)
+     spread    the hue of fg opens out around the colour wheel by
+               params.spread (0 = one hue). spreadAxis picks what moves along
+               the spread: brightness, up/down, left/right, diagonal, radius,
+               or depth (always 1 for a picture, so one hue)
+     palette   with a picture: the nearest palette entry to the cell colour.
+               without one: the palette sorted by brightness, picked by level
+     source    the cell's own picture colour
+
+   Then for every mode:
+     tone      darkens dark cells: shade = 1 - tone x 0.55 x (1 - level).
+               0 = flat ink.
+     inkBoost  saturation multiplier (UI shows it for palette and source; the
+               maths applies it in every mode when it is not 1)
+     beat      multiplies the brightness by 1 + beat x pulse (max 2.1)
+   Empty cells (level 0) get alpha 0.
+   ========================================================================= */
+var Ink = (function () {
+  var C = Core;
+
+  function hexRGB(h) {
+    return [parseInt(h.slice(1, 3), 16), parseInt(h.slice(3, 5), 16), parseInt(h.slice(5, 7), 16)];
+  }
+  function rgb2hsl(r, g, b) {
+    r /= 255; g /= 255; b /= 255;
+    var mx = Math.max(r, g, b), mn = Math.min(r, g, b), l = (mx + mn) / 2;
+    if (mx === mn) return [0, 0, l];
+    var d = mx - mn, sat = l > 0.5 ? d / (2 - mx - mn) : d / (mx + mn), h;
+    if (mx === r) h = ((g - b) / d + (g < b ? 6 : 0)) / 6;
+    else if (mx === g) h = ((b - r) / d + 2) / 6;
+    else h = ((r - g) / d + 4) / 6;
+    return [h, sat, l];
+  }
+  function h2c(p, q, t) {
+    if (t < 0) t += 1; if (t > 1) t -= 1;
+    if (t < 1 / 6) return p + (q - p) * 6 * t;
+    if (t < 1 / 2) return q;
+    if (t < 2 / 3) return p + (q - p) * (2 / 3 - t) * 6;
+    return p;
+  }
+  function hsl2rgb(h, sat, l) {
+    h = ((h % 1) + 1) % 1;
+    sat = C.clamp(sat, 0, 1); l = C.clamp(l, 0, 1);
+    if (sat === 0) { var v = l * 255; return [v, v, v]; }
+    var q = l < 0.5 ? l * (1 + sat) : l + sat - l * sat, p = 2 * l - q;
+    return [h2c(p, q, h + 1 / 3) * 255, h2c(p, q, h) * 255, h2c(p, q, h - 1 / 3) * 255];
+  }
+
+  /* ---- palettes (cached by name) ---- */
+  var palCache = {}, palKey = "";
+  function parseList(text) {
+    var list = (String(text).match(/#[0-9a-f]{6}/gi) || ["#000000", "#ffffff"]);
+    var a = new Int16Array(list.length * 3);
+    for (var i = 0; i < list.length; i++) {
+      var c = hexRGB(list[i]);
+      a[i * 3] = c[0]; a[i * 3 + 1] = c[1]; a[i * 3 + 2] = c[2];
+    }
+    return a;
+  }
+  /* The palette sorted dark to light, for use as a ramp. */
+  function rampOf(flat) {
+    var n = flat.length / 3, idx = [], i;
+    for (i = 0; i < n; i++) idx.push(i);
+    idx.sort(function (a, b) {
+      var la = 0.2126 * flat[a * 3] + 0.7152 * flat[a * 3 + 1] + 0.0722 * flat[a * 3 + 2];
+      var lb = 0.2126 * flat[b * 3] + 0.7152 * flat[b * 3 + 1] + 0.0722 * flat[b * 3 + 2];
+      return la - lb;
+    });
+    var o = new Int16Array(n * 3);
+    for (i = 0; i < n; i++) {
+      o[i * 3] = flat[idx[i] * 3];
+      o[i * 3 + 1] = flat[idx[i] * 3 + 1];
+      o[i * 3 + 2] = flat[idx[i] * 3 + 2];
+    }
+    return o;
+  }
+  function getPal(name, customText) {
+    var key = name === "custom" ? "custom|" + customText : name;
+    if (palKey !== key) {
+      var flat = name === "custom" ? parseList(customText)
+        : parseList((PALETTES[name] || PALETTES.gameboy).c.join(" "));
+      palCache = { flat: flat, ramp: rampOf(flat), n: flat.length / 3 };
+      palKey = key;
+    }
+    return palCache;
+  }
+
+  /* ---- the hue spread: a 65-entry colour table around the hue of fg ---- */
+  var SPN = 65;
+  var spreadLUT = null, spreadKey = "";
+  function buildSpread(fg, amount) {
+    var key = fg + "|" + amount.toFixed(3);
+    if (key === spreadKey && spreadLUT) return spreadLUT;
+    spreadKey = key;
+    var c = hexRGB(fg), hsl = rgb2hsl(c[0], c[1], c[2]);
+    var sTop = Math.max(hsl[1], amount * 0.75);   /* a grey ink gains colour as it spreads */
+    var a = new Uint8ClampedArray(SPN * 3);
+    for (var i = 0; i < SPN; i++) {
+      var u = i / (SPN - 1) - 0.5, f = Math.abs(u) * 2;
+      var o = hsl2rgb(hsl[0] + u * amount, hsl[1] + (sTop - hsl[1]) * f, hsl[2]);
+      a[i * 3] = o[0]; a[i * 3 + 1] = o[1]; a[i * 3 + 2] = o[2];
+    }
+    spreadLUT = a;
+    return a;
+  }
+
+  /* gr = the grid, lev = glyph index per cell (0 = empty),
+     shade = brightness per cell 0..1 (not the same as lev: a braille cell
+     holds a bit mask and an edge cell holds a direction),
+     p = params, pulse = beat level 0..1 */
+  var map = null, mapN = 0;
+  function build(gr, lev, shade, p, pulse) {
+    var cols = gr.cols, rows = gr.rows, n = cols * rows;
+    if (!map || mapN !== n) { map = new Uint8ClampedArray(n * 4); mapN = n; }
+    var mode = p.inkMode;
+    var tone = p.tone, boost = p.inkBoost;
+    var dep = gr.depth, srgb = gr.rgb, hasRGB = gr.hasRGB;
+
+    var pl = 1 + (p.beat || 0) * (pulse || 0);
+    if (pl > 2.1) pl = 2.1;
+
+    var fg = hexRGB(p.fg), fg2 = hexRGB(p.fg2);
+    var sp = null, pal = null, ramp = null, np = 0;
+    if (mode === "spread") sp = buildSpread(p.fg, Math.max(0.01, p.spread));
+    if (mode === "palette") {
+      var pk = getPal(p.palette, p.palCustom);
+      pal = pk.flat; ramp = pk.ramp; np = pk.n;
+    }
+
+    var cx = (cols - 1) / 2, cy = (rows - 1) / 2;
+    var rm = Math.hypot(cx, cy) || 1;
+    var ang = (p.inkAngle || 0) * Math.PI / 180;
+    var ax = Math.cos(ang), ay = Math.sin(ang);
+
+    var maxD = 1e-6;
+    if (p.spreadAxis === "depth") {
+      for (var q = 0; q < n; q++) { var dq = dep[q]; if (dq < 1e29 && dq > maxD) maxD = dq; }
+    }
+    var invD = 1 / maxD;
+
+    for (var y = 0, i = 0; y < rows; y++) {
+      for (var x = 0; x < cols; x++, i++) {
+        var o = i * 4;
+        if (lev[i] === 0) { map[o] = map[o + 1] = map[o + 2] = 0; map[o + 3] = 0; continue; }
+        var t = C.clamp(shade[i], 0, 1);
+        var r, g, b;
+
+        if (mode === "source" && hasRGB) {
+          r = srgb[o]; g = srgb[o + 1]; b = srgb[o + 2];
+        } else if (mode === "palette") {
+          if (hasRGB) {
+            var sr = srgb[o], sg = srgb[o + 1], sb = srgb[o + 2];
+            var best = 0, bd = 1e9;
+            for (var k = 0; k < np; k++) {
+              var dr = sr - pal[k * 3], dg = sg - pal[k * 3 + 1], db = sb - pal[k * 3 + 2];
+              var dd = dr * dr * 0.3 + dg * dg * 0.59 + db * db * 0.11;
+              if (dd < bd) { bd = dd; best = k; }
+            }
+            r = pal[best * 3]; g = pal[best * 3 + 1]; b = pal[best * 3 + 2];
+          } else {
+            var pi = Math.min(np - 1, Math.round(t * (np - 1))) * 3;
+            r = ramp[pi]; g = ramp[pi + 1]; b = ramp[pi + 2];
+          }
+        } else if (mode === "grad") {
+          var u = 0.5 + ((x - cx) * ax + (y - cy) * ay) / (rm * 2);
+          u = C.clamp(u, 0, 1);
+          r = fg[0] + (fg2[0] - fg[0]) * u;
+          g = fg[1] + (fg2[1] - fg[1]) * u;
+          b = fg[2] + (fg2[2] - fg[2]) * u;
+        } else if (mode === "spread") {
+          var s;
+          switch (p.spreadAxis) {
+            case "vert": s = y / Math.max(1, rows - 1); break;
+            case "horiz": s = x / Math.max(1, cols - 1); break;
+            case "diag": s = (x / Math.max(1, cols - 1) + y / Math.max(1, rows - 1)) / 2; break;
+            case "radial": s = Math.min(1, Math.hypot(x - cx, y - cy) / rm); break;
+            case "depth": s = dep[i] < 1e29 ? C.clamp(dep[i] * invD, 0, 1) : 1; break;
+            default: s = t;
+          }
+          var si = Math.round(s * (SPN - 1)) * 3;
+          r = sp[si]; g = sp[si + 1]; b = sp[si + 2];
+        } else {
+          r = fg[0]; g = fg[1]; b = fg[2];
+        }
+
+        var sh = (1 - tone * 0.55 * (1 - t)) * pl;
+        if (boost !== 1) {
+          var l = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+          r = l + (r - l) * boost; g = l + (g - l) * boost; b = l + (b - l) * boost;
+        }
+        map[o] = r * sh; map[o + 1] = g * sh; map[o + 2] = b * sh; map[o + 3] = 255;
+      }
+    }
+    return map;
+  }
+
+  return { build: build, hexRGB: hexRGB };
+})();
+
+/* ============================================================================
+   ATLAS — every glyph is drawn once into a tile sheet.
+   ----------------------------------------------------------------------------
+   build(p, cellW, cellH) returns
+     { cv: the tile canvas, n: ramp tiles, cols: tiles per row of the sheet
+       (max 32), tw/th: tile size, total: n + edge tiles, key, color }
+   Tile i is the glyph for level i. Tile 0 is the darkest (usually empty).
+   For ascii and shade, 4 edge tiles (- \ | /) follow the ramp.
+   For braille, tile i is the braille cell with bit mask i (256 tiles).
+   color is true for emoji: the tiles keep their own colours and ink only
+   gives them alpha.
+   The sheet is rebuilt only when the key (mode, ramp, font, weight, size,
+   gap, tile size) changes. Glyphs are drawn white; ink is added later.
+   ========================================================================= */
+var Atlas = (function () {
+  var cv = null, cx = null;
+  var key = "", cols = 1, tw = 0, th = 0;
+
+  function make() {
+    if (cv) return;
+    cv = document.createElement("canvas");
+    cx = cv.getContext("2d");
+  }
+
+  /* ---- the emoji ramp ----
+     Each emoji is drawn once on a 40x40 canvas and its light is measured
+     (sum of brightness x alpha). The set is sorted dark to light, so the ramp
+     is right for whatever emoji font the device has. A space is put first so
+     the darkest cells stay empty. */
+  var emoCv = null, emoCx = null, emoKey = "", emoRamp = null;
+  function splitEmoji(str) {
+    str = String(str || "").replace(/\s+/g, "");
+    if (typeof Intl !== "undefined" && Intl.Segmenter) {
+      var seg = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+      var out = [];
+      for (var it = seg.segment(str)[Symbol.iterator](), r = it.next(); !r.done; r = it.next()) out.push(r.value.segment);
+      return out;
+    }
+    return Array.from(str);
+  }
+  function emojiRamp(p) {
+    var set = p.emojiSet === "custom" ? p.emojiCustom : (EMOJI_SETS[p.emojiSet] || EMOJI_SETS.mixed).s;
+    var k = p.mode + "|" + set;
+    if (k === emoKey && emoRamp) return emoRamp;
+    var list = splitEmoji(set);
+    if (list.length < 1) list = splitEmoji(EMOJI_SETS.mixed.s);   /* empty custom set */
+    if (!emoCv) {
+      emoCv = document.createElement("canvas");
+      emoCv.width = emoCv.height = 40;
+      emoCx = emoCv.getContext("2d", { willReadFrequently: true });
+    }
+    var scored = [];
+    emoCx.font = "32px " + EMOJI_FONT;
+    emoCx.textAlign = "center"; emoCx.textBaseline = "middle";
+    for (var i = 0; i < list.length; i++) {
+      emoCx.clearRect(0, 0, 40, 40);
+      emoCx.fillStyle = "#fff";
+      emoCx.fillText(list[i], 20, 21);
+      var d = emoCx.getImageData(0, 0, 40, 40).data, sum = 0;
+      for (var q = 0; q < d.length; q += 4) sum += (0.2126 * d[q] + 0.7152 * d[q + 1] + 0.0722 * d[q + 2]) * d[q + 3];
+      scored.push({ e: list[i], v: sum, i: i });
+    }
+    scored.sort(function (a, b) { return (a.v - b.v) || (a.i - b.i); });
+    emoRamp = [" "].concat(scored.map(function (x) { return x.e; }));
+    emoKey = k;
+    return emoRamp;
+  }
+
+  /* The ramp for the current mode: an array for emoji, a string otherwise.
+     ramp[j] and ramp.length work on both. A ramp shorter than 2 falls back
+     to the standard set. */
+  function rampChars(p) {
+    if (isEmojiMode(p.mode)) return emojiRamp(p);
+    if (p.mode === "shade") return " \u2591\u2592\u2593\u2588";
+    if (p.mode === "edges") return " ";
+    var s = (p.charset === "custom" ? p.custom : (CHARSETS[p.charset] || CHARSETS.standard).s);
+    return s && s.length > 1 ? s : " .:-=+*#%@";
+  }
+  /* Effects that use the character set (the app shows CHARACTER SET for these). */
+  function isCharMode(p) {
+    return p.mode === "ascii" || p.mode === "shade" ||
+      p.mode === "braille" || p.mode === "edges";
+  }
+  /* How many brightness levels the effect has. Braille is 2 per dot. */
+  function levelsOf(p) {
+    if (p.mode === "braille") return 2;
+    return Math.max(2, rampChars(p).length);
+  }
+  /* Effects that add the 4 edge tiles after the ramp. */
+  function edgeExtra(p) {
+    return (p.mode === "ascii" || p.mode === "shade" || p.mode === "edges") ? 4 : 0;
+  }
+
+  function build(p, cellW, cellH) {
+    make();
+    var emo = isEmojiMode(p.mode);
+    var ramp = rampChars(p);
+    var n = p.mode === "braille" ? 256 : (p.mode === "edges" ? 1 : Math.max(2, ramp.length));
+    var extra = edgeExtra(p);
+    var total = n + extra;
+    var w = Math.max(2, Math.round(cellW)), h = Math.max(2, Math.round(cellH));
+    var k = [p.mode, emo ? ramp.join("") : ramp, p.font, p.weight, p.glyphScale, p.gap, w, h, total].join("|");
+    if (k === key) return { cv: cv, n: n, cols: cols, tw: tw, th: th, total: total, key: k, color: emo };
+    key = k; tw = w; th = h;
+    cols = Math.min(total, 32);
+    var arows = Math.ceil(total / cols);
+    cv.width = cols * w; cv.height = arows * h;
+    cx.clearRect(0, 0, cv.width, cv.height);
+    cx.fillStyle = "#fff"; cx.strokeStyle = "#fff";
+
+    var inset = p.gap * 0.5;                   /* CELL GAP shrinks the drawn area */
+    var iw = w - p.gap, ih = h - p.gap;
+    var font = (FONTS[p.font] || FONTS.sysmono).f;
+
+    /* Fit the glyph in the cell by measuring the font: the size that fits the
+       wider of "full block" and "M" in the cell width and the cell height,
+       times GLYPH SIZE. */
+    cx.font = p.weight + " 100px " + font;
+    var wr = Math.max(0.05, cx.measureText("\u2588M").width / 200);
+    var fontPx = Math.min(h, w / wr) * p.glyphScale;
+    cx.font = p.weight + " " + fontPx + "px " + font;
+    cx.textAlign = "center"; cx.textBaseline = "middle";
+
+    function put(i, fn) {
+      var x = (i % cols) * w, y = Math.floor(i / cols) * h;
+      cx.save(); cx.translate(x, y); fn(); cx.restore();
+    }
+
+    var i;
+    if (emo) {
+      cx.font = Math.max(2, Math.min(w, h) * 0.92 * p.glyphScale) + "px " + EMOJI_FONT;
+      for (i = 1; i < n; i++) {                /* tile 0 stays empty */
+        (function (j) { put(j, function () { cx.fillText(ramp[j], w / 2, h / 2 + h * 0.04); }); })(i);
+      }
+    } else if (p.mode === "braille") {
+      for (i = 0; i < 256; i++) {
+        (function (j) { put(j, function () { cx.fillText(String.fromCharCode(0x2800 + j), w / 2, h / 2); }); })(i);
+      }
+    } else if (p.mode === "ascii") {
+      for (i = 0; i < n; i++) {
+        (function (j) { put(j, function () { cx.fillText(ramp[j], w / 2, h / 2); }); })(i);
+      }
+    } else if (p.mode === "shade") {
+      /* density blocks drawn by hand with the Bayer pattern, so they stay
+         crisp at any size */
+      for (i = 0; i < n; i++) {
+        (function (j) {
+          put(j, function () {
+            var d = j / (n - 1);
+            if (d <= 0) return;
+            if (d >= 1) { cx.fillRect(inset, inset, iw, ih); return; }
+            var px = Math.max(1, Math.round(iw / 6)), py = Math.max(1, Math.round(ih / 8));
+            for (var y = 0; y < ih; y += py) {
+              for (var x = 0; x < iw; x += px) {
+                var bx = Math.floor(x / px) & 7, by = Math.floor(y / py) & 7;
+                if (BAYER8[by * 8 + bx] < d) cx.fillRect(inset + x, inset + y, px, py);
+              }
+            }
+          });
+        })(i);
+      }
+    } else if (p.mode === "halftone") {
+      for (i = 0; i < n; i++) {
+        (function (j) {
+          put(j, function () {
+            var d = j / (n - 1);
+            if (d <= 0) return;
+            var r = Math.sqrt(d) * Math.min(iw, ih) * 0.5 * 1.28;
+            cx.beginPath();
+            cx.arc(w / 2, h / 2, Math.min(r, Math.max(iw, ih) * 0.62), 0, 6.2832);
+            cx.fill();
+          });
+        })(i);
+      }
+    } else if (p.mode === "squares") {
+      for (i = 0; i < n; i++) {
+        (function (j) {
+          put(j, function () {
+            var d = j / (n - 1);
+            if (d <= 0) return;
+            var bw = Math.sqrt(d) * iw, bh = Math.sqrt(d) * ih;
+            cx.fillRect((w - bw) / 2, (h - bh) / 2, bw, bh);
+          });
+        })(i);
+      }
+    } else if (p.mode === "edges") {
+      put(0, function () { });
+    }
+    if (extra) {
+      for (var e = 0; e < 4; e++) {
+        (function (j) {
+          put(n + j, function () { cx.fillText(EDGE_CHARS[j], w / 2, h / 2); });
+        })(e);
+      }
+    }
+    return { cv: cv, n: n, cols: cols, tw: tw, th: th, total: total, key: k, color: emo };
+  }
+
+  return { build: build, rampChars: rampChars, isCharMode: isCharMode, levelsOf: levelsOf };
+})();
+
+/* ============================================================================
+   GLPAINT — the GPU painter (WebGL2). Two passes, one draw call each.
+   ----------------------------------------------------------------------------
+   No geometry per cell. Three small textures go to the GPU:
+     uLev  which tile each cell shows (2 bytes: braille masks go past 255)
+     uInk  the ink map from Ink.build (cols x rows RGBA)
+     uSrc  the picture colours (for pixelate and the ghost of the picture)
+   plus the atlas. Pass 1 (FS_LAYER) finds, for each output pixel, its cell
+   and the matching texel of its tile, and writes the inked glyph layer
+   (premultiplied alpha) into a texture. If GLOW is on, FS_DOWN halves that
+   layer 4 times. Pass 2 (FS_MIX) draws to the canvas: background (flat,
+   gradient or clear), ghost of the picture, the glyph layer, colour split,
+   glow (halvings 3 and 4), scan lines, grain and vignette.
+
+   forCanvas(cv) keeps one painter per canvas (a context is costly and
+   browsers allow only a few). It returns null when WebGL2 is not available;
+   Compose then uses the 2D painter.
+   ========================================================================= */
+var GLPaint = (function () {
+
+  /* one triangle that covers the screen, from gl_VertexID; no buffers */
+  var VS =
+    "#version 300 es\n" +
+    "void main(){\n" +
+    "  vec2 p = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2));\n" +
+    "  gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);\n" +
+    "}\n";
+
+  /* pass 1: the glyph layer */
+  var FS_LAYER =
+    "#version 300 es\n" +
+    "precision highp float;\n" +
+    "uniform vec2 uSize;\n" +        /* output size in pixels */
+    "uniform vec2 uGrid;\n" +        /* cols, rows */
+    "uniform vec2 uAtlasGrid;\n" +   /* tiles per row, rows of tiles */
+    "uniform vec2 uTile;\n" +        /* tile size in texels */
+    "uniform sampler2D uAtlas;\n" +
+    "uniform sampler2D uLev;\n" +
+    "uniform sampler2D uInk;\n" +
+    "uniform sampler2D uSrc;\n" +
+    "uniform int uSolid;\n" +        /* 1 = pixelate */
+    "uniform int uColorGlyph;\n" +   /* 1 = emoji: keep the tile colours */
+    "out vec4 oCol;\n" +
+    "void main(){\n" +
+    "  vec2 g = vec2(gl_FragCoord.x, uSize.y - gl_FragCoord.y) / uSize * uGrid;\n" +
+    "  vec2 cell = floor(g);\n" +
+    "  vec2 cuv = (cell + 0.5) / uGrid;\n" +
+    "  if (uSolid == 1) { oCol = vec4(texture(uSrc, cuv).rgb, 1.0); return; }\n" +
+    "  vec4 lv = texture(uLev, cuv);\n" +
+    "  float tile = floor(lv.r * 255.0 + 0.5) + floor(lv.g * 255.0 + 0.5) * 256.0;\n" +
+    "  if (tile < 0.5) { oCol = vec4(0.0); return; }\n" +
+    "  float ax = mod(tile, uAtlasGrid.x);\n" +
+    "  float ay = floor(tile / uAtlasGrid.x);\n" +
+    /* stay half a texel inside the tile, or the filter reads the next glyph */
+    "  vec2 inset = 0.5 / uTile;\n" +
+    "  vec2 uv = (vec2(ax, ay) + clamp(fract(g), inset, 1.0 - inset)) / uAtlasGrid;\n" +
+    "  vec4 ag = texture(uAtlas, uv);\n" +
+    "  float a = ag.a;\n" +
+    "  vec4 ink = texture(uInk, cuv);\n" +
+    /* emoji: the atlas was uploaded premultiplied; ink gives only alpha */
+    "  if (uColorGlyph == 1) { oCol = vec4(ag.rgb * ink.a, a * ink.a); return; }\n" +
+    "  a *= ink.a;\n" +
+    "  oCol = vec4(ink.rgb * a, a);\n" +
+    "}\n";
+
+  /* halve a texture (2x2 box) for the glow */
+  var FS_DOWN =
+    "#version 300 es\n" +
+    "precision highp float;\n" +
+    "uniform sampler2D uTex;\n" +
+    "uniform vec2 uSize;\n" +
+    "uniform vec2 uStep;\n" +
+    "out vec4 oCol;\n" +
+    "void main(){\n" +
+    "  vec2 uv = gl_FragCoord.xy / uSize;\n" +
+    "  vec4 s = texture(uTex, uv + vec2(-0.5, -0.5) * uStep);\n" +
+    "  s += texture(uTex, uv + vec2(0.5, -0.5) * uStep);\n" +
+    "  s += texture(uTex, uv + vec2(-0.5, 0.5) * uStep);\n" +
+    "  s += texture(uTex, uv + vec2(0.5, 0.5) * uStep);\n" +
+    "  oCol = s * 0.25;\n" +
+    "}\n";
+
+  /* pass 2: background, layer, effects */
+  var FS_MIX =
+    "#version 300 es\n" +
+    "precision highp float;\n" +
+    "uniform vec2 uSize;\n" +
+    "uniform vec2 uGrid;\n" +
+    "uniform sampler2D uLayer;\n" +
+    "uniform sampler2D uBlurA;\n" +
+    "uniform sampler2D uBlurB;\n" +
+    "uniform sampler2D uSrc;\n" +
+    "uniform vec3 uBg;\n" +
+    "uniform vec3 uBg2;\n" +
+    "uniform int uBgMode;\n" +       /* 0 flat, 1 gradient, 2 clear (transparent in neocut) */
+    "uniform float uBgAngle;\n" +
+    "uniform float uBgImage;\n" +
+    "uniform float uGlow;\n" +
+    "uniform float uScan;\n" +
+    "uniform float uScanSize;\n" +
+    "uniform float uGrain;\n" +
+    "uniform float uVig;\n" +
+    "uniform vec2 uSplit;\n" +       /* split offset in pixels */
+    "uniform int uSplitN;\n" +       /* 0, 2 or 3 split copies */
+    "uniform vec3 uSplitC[3];\n" +
+    "out vec4 oCol;\n" +
+    "float hash(vec2 p){\n" +
+    "  vec3 q = fract(vec3(p.xyx) * 0.1031);\n" +
+    "  q += dot(q, q.yzx + 33.33);\n" +
+    "  return fract((q.x + q.y) * q.z);\n" +
+    "}\n" +
+    "float over(float b, float s){\n" +   /* overlay blend, for grain */
+    "  return b <= 0.5 ? 2.0 * b * s : 1.0 - 2.0 * (1.0 - b) * (1.0 - s);\n" +
+    "}\n" +
+    "void main(){\n" +
+    "  vec2 uv = gl_FragCoord.xy / uSize;\n" +
+    "  float yTop = uSize.y - gl_FragCoord.y;\n" +
+    "  vec3 col = uBg;\n" +
+    "  if (uBgMode == 1) {\n" +
+    "    vec2 c = uSize * 0.5;\n" +
+    "    vec2 d = vec2(cos(uBgAngle), -sin(uBgAngle));\n" +
+    "    float r = length(uSize) * 0.5;\n" +
+    "    float t = clamp((dot(gl_FragCoord.xy - c, d) + r) / (2.0 * r), 0.0, 1.0);\n" +
+    "    col = mix(uBg, uBg2, t);\n" +
+    "  } else if (uBgMode == 2) { col = vec3(0.0); }\n" +
+    "  if (uBgImage > 0.0) {\n" +
+    "    vec2 cuv = (floor(vec2(gl_FragCoord.x, yTop) / uSize * uGrid) + 0.5) / uGrid;\n" +
+    "    col = mix(col, texture(uSrc, cuv).rgb, uBgImage);\n" +
+    "  }\n" +
+    "  vec4 L = texture(uLayer, uv);\n" +
+    "  col = col * (1.0 - L.a) + L.rgb;\n" +
+    "  float alpha = uBgMode == 2 ? max(L.a, uBgImage) : 1.0;\n" +
+    "  for (int i = 0; i < 3; i++) {\n" +
+    "    if (i >= uSplitN) break;\n" +
+    "    float s = (i == 0) ? -1.0 : ((i == 1 && uSplitN == 3) ? 0.0 : 1.0);\n" +
+    "    vec2 o = uSplit * s / uSize;\n" +
+    "    float sa = texture(uLayer, uv - vec2(o.x, -o.y)).a * 0.55;\n" +
+    "    col += uSplitC[i] * sa;\n" +
+    "    alpha = max(alpha, sa);\n" +
+    "  }\n" +
+    "  if (uGlow > 0.0) {\n" +
+    "    col += texture(uBlurA, uv).rgb * uGlow * 0.75;\n" +
+    "    col += texture(uBlurB, uv).rgb * uGlow * 0.55;\n" +
+    "  }\n" +
+    "  if (uScan > 0.0) {\n" +
+    "    if (mod(yTop, uScanSize * 2.0) < uScanSize) col *= (1.0 - uScan);\n" +
+    "  }\n" +
+    "  if (uGrain > 0.0) {\n" +
+    "    float n = hash(mod(vec2(gl_FragCoord.x, yTop), 128.0));\n" +
+    "    col = mix(col, vec3(over(col.r, n), over(col.g, n), over(col.b, n)), uGrain);\n" +
+    "  }\n" +
+    "  if (uVig > 0.0) {\n" +
+    "    float d = length(gl_FragCoord.xy - uSize * 0.5);\n" +
+    "    float r0 = min(uSize.x, uSize.y) * 0.25;\n" +
+    "    float r1 = max(uSize.x, uSize.y) * 0.72;\n" +
+    "    col *= 1.0 - uVig * clamp((d - r0) / max(1.0, r1 - r0), 0.0, 1.0);\n" +
+    "  }\n" +
+    "  oCol = vec4(col, alpha);\n" +
+    "}\n";
+
+  function compile(gl, kind, src) {
+    var sh = gl.createShader(kind);
+    gl.shaderSource(sh, src);
+    gl.compileShader(sh);
+    if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) {
+      throw new Error(gl.getShaderInfoLog(sh) || "shader");
+    }
+    return sh;
+  }
+  /* compile + link, and look up every active uniform by name */
+  function program(gl, fs) {
+    var p = gl.createProgram();
+    gl.attachShader(p, compile(gl, gl.VERTEX_SHADER, VS));
+    gl.attachShader(p, compile(gl, gl.FRAGMENT_SHADER, fs));
+    gl.linkProgram(p);
+    if (!gl.getProgramParameter(p, gl.LINK_STATUS)) {
+      throw new Error(gl.getProgramInfoLog(p) || "link");
+    }
+    var u = {}, n = gl.getProgramParameter(p, gl.ACTIVE_UNIFORMS);
+    for (var i = 0; i < n; i++) {
+      var nm = gl.getActiveUniform(p, i).name.replace("[0]", "");
+      u[nm] = gl.getUniformLocation(p, nm);
+    }
+    return { p: p, u: u };
+  }
+
+  function Painter(cv) {
+    var gl = null;
+    try {
+      gl = cv.getContext("webgl2", {
+        alpha: true, antialias: false, depth: false, stencil: false,
+        premultipliedAlpha: true, preserveDrawingBuffer: true,
+        powerPreference: "high-performance"
+      });
+    } catch (e) { gl = null; }
+    if (!gl) return null;
+
+    var pLayer, pDown, pMix;
+    try {
+      pLayer = program(gl, FS_LAYER);
+      pDown = program(gl, FS_DOWN);
+      pMix = program(gl, FS_MIX);
+    } catch (e) { return null; }
+
+    var vao = gl.createVertexArray();
+    var texAtlas = null, atlasKey = "";
+    var texLev = gl.createTexture(), texInk = gl.createTexture(), texSrc = gl.createTexture();
+    var fbo = gl.createFramebuffer();
+    var layerTex = null, layerW = 0, layerH = 0;
+    var blur = [];                 /* four halvings; the glow reads the 3rd and 4th */
+    var levBytes = null, srcBlank = new Uint8Array(4);
+
+    function mkTex(filter) {
+      var t = gl.createTexture();
+      gl.bindTexture(gl.TEXTURE_2D, t);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, filter);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, filter);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      return t;
+    }
+    function setup(t, filter) {
+      gl.bindTexture(gl.TEXTURE_2D, t);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, filter);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, filter);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    }
+    setup(texLev, gl.NEAREST);
+    setup(texInk, gl.NEAREST);
+    setup(texSrc, gl.NEAREST);
+
+    /* (re)make the layer and glow textures when the output size changes;
+       old ones are deleted, so a resize does not leak GPU memory */
+    function sizeTargets(w, h) {
+      if (layerTex && layerW === w && layerH === h) return;
+      layerW = w; layerH = h;
+      if (layerTex) gl.deleteTexture(layerTex);
+      layerTex = mkTex(gl.LINEAR);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+      for (var i = 0; i < blur.length; i++) gl.deleteTexture(blur[i].t);
+      blur = [];
+      var bw = w, bh = h;
+      for (var k = 0; k < 4; k++) {
+        bw = Math.max(2, bw >> 1); bh = Math.max(2, bh >> 1);
+        var t = mkTex(gl.LINEAR);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, bw, bh, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+        blur.push({ t: t, w: bw, h: bh });
+      }
+    }
+
+    function target(tex, w, h) {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, tex ? fbo : null);
+      if (tex) gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+      gl.viewport(0, 0, w, h);
+    }
+    function bind(unit, tex, loc) {
+      gl.activeTexture(gl.TEXTURE0 + unit);
+      gl.bindTexture(gl.TEXTURE_2D, tex);
+      if (loc) gl.uniform1i(loc, unit);
+    }
+    function quad() { gl.drawArrays(gl.TRIANGLES, 0, 3); }
+    function hex(h) {
+      return [parseInt(h.slice(1, 3), 16) / 255, parseInt(h.slice(3, 5), 16) / 255, parseInt(h.slice(5, 7), 16) / 255];
+    }
+
+    /* fixed colours of the COLOUR SPLIT modes ("ink" uses fg and fg2) */
+    var SPLITS = {
+      rb: ["#ff2040", "#20a0ff"],
+      rgb: ["#ff0000", "#00ff00", "#0000ff"],
+      cm: ["#00ffe0", "#ff00c8"]
+    };
+
+    /* gr = grid, lv = levels, p = params, at = atlas (null for pixelate),
+       inkMap = Ink.build output, w/h = output size, scale = w / 1280 */
+    function draw(gr, lv, p, at, inkMap, w, h, scale) {
+      if (cv.width !== w || cv.height !== h) { cv.width = w; cv.height = h; }
+      sizeTargets(w, h);
+      gl.bindVertexArray(vao);
+      gl.disable(gl.BLEND);
+      gl.disable(gl.DEPTH_TEST);
+      gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+      gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+      gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+
+      var cols = gr.cols, rows = gr.rows, n = cols * rows;
+      var solid = (p.mode === "pixel" && gr.hasRGB) ? 1 : 0;
+
+      if (!levBytes || levBytes.length !== n * 4) levBytes = new Uint8Array(n * 4);
+      var lev = lv.lev;
+      for (var i = 0, o = 0; i < n; i++, o += 4) {
+        var t = lev[i];
+        levBytes[o] = t & 255; levBytes[o + 1] = (t >> 8) & 255;
+        levBytes[o + 2] = 0; levBytes[o + 3] = 255;
+      }
+      gl.bindTexture(gl.TEXTURE_2D, texLev);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, cols, rows, 0, gl.RGBA, gl.UNSIGNED_BYTE, levBytes);
+      gl.bindTexture(gl.TEXTURE_2D, texInk);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, cols, rows, 0, gl.RGBA, gl.UNSIGNED_BYTE,
+        new Uint8Array(inkMap.buffer, inkMap.byteOffset, n * 4));
+      gl.bindTexture(gl.TEXTURE_2D, texSrc);
+      if (gr.hasRGB) {
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, cols, rows, 0, gl.RGBA, gl.UNSIGNED_BYTE,
+          new Uint8Array(gr.rgb.buffer, gr.rgb.byteOffset, n * 4));
+      } else {
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, srcBlank);
+      }
+
+      /* upload the atlas only when it changed */
+      if (at && at.key !== atlasKey) {
+        atlasKey = at.key;
+        if (!texAtlas) texAtlas = mkTex(gl.LINEAR);
+        gl.bindTexture(gl.TEXTURE_2D, texAtlas);
+        if (at.color) gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, at.cv);
+        if (at.color) gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+      }
+
+      /* pass 1 */
+      target(layerTex, w, h);
+      gl.clearColor(0, 0, 0, 0);
+      gl.clear(gl.COLOR_BUFFER_BIT);
+      gl.useProgram(pLayer.p);
+      gl.uniform2f(pLayer.u.uSize, w, h);
+      gl.uniform2f(pLayer.u.uGrid, cols, rows);
+      gl.uniform1i(pLayer.u.uSolid, solid);
+      gl.uniform1i(pLayer.u.uColorGlyph, at && at.color ? 1 : 0);
+      if (at) {
+        gl.uniform2f(pLayer.u.uAtlasGrid, at.cols, Math.ceil(at.total / at.cols));
+        gl.uniform2f(pLayer.u.uTile, at.tw, at.th);
+      } else {
+        gl.uniform2f(pLayer.u.uAtlasGrid, 1, 1);
+        gl.uniform2f(pLayer.u.uTile, 1, 1);
+      }
+      bind(0, texAtlas || texSrc, pLayer.u.uAtlas);
+      bind(1, texLev, pLayer.u.uLev);
+      bind(2, texInk, pLayer.u.uInk);
+      bind(3, texSrc, pLayer.u.uSrc);
+      quad();
+
+      /* glow: halve four times */
+      if (p.glow > 0) {
+        gl.useProgram(pDown.p);
+        var srcT = layerTex, sw = w, sh = h;
+        for (var k = 0; k < blur.length; k++) {
+          target(blur[k].t, blur[k].w, blur[k].h);
+          gl.uniform2f(pDown.u.uSize, blur[k].w, blur[k].h);
+          gl.uniform2f(pDown.u.uStep, 1 / sw, 1 / sh);
+          bind(0, srcT, pDown.u.uTex);
+          quad();
+          srcT = blur[k].t; sw = blur[k].w; sh = blur[k].h;
+        }
+      }
+
+      /* pass 2, to the canvas */
+      target(null, w, h);
+      gl.useProgram(pMix.p);
+      gl.uniform2f(pMix.u.uSize, w, h);
+      gl.uniform2f(pMix.u.uGrid, cols, rows);
+      var bg = hex(p.bgMode === "none" ? "#000000" : p.bg);
+      var bg2 = hex(p.bg2);
+      gl.uniform3f(pMix.u.uBg, bg[0], bg[1], bg[2]);
+      gl.uniform3f(pMix.u.uBg2, bg2[0], bg2[1], bg2[2]);
+      gl.uniform1i(pMix.u.uBgMode, p.bgMode === "grad" ? 1 : (p.bgMode === "none" ? 2 : 0));
+      gl.uniform1f(pMix.u.uBgAngle, p.bgAngle * Math.PI / 180);
+      gl.uniform1f(pMix.u.uBgImage, gr.hasRGB ? p.bgImage : 0);
+      gl.uniform1f(pMix.u.uGlow, p.glow);
+      gl.uniform1f(pMix.u.uScan, p.scan);
+      gl.uniform1f(pMix.u.uScanSize, Math.max(1, p.scanSize * scale));
+      gl.uniform1f(pMix.u.uGrain, p.grain);
+      gl.uniform1f(pMix.u.uVig, p.vignette);
+
+      var list = (p.splitMode === "ink") ? [p.fg, p.fg2] : (SPLITS[p.splitMode] || SPLITS.rb);
+      var nSplit = p.splitAmt > 0 ? list.length : 0;
+      gl.uniform1i(pMix.u.uSplitN, nSplit);
+      if (nSplit) {
+        var a = p.splitAngle * Math.PI / 180, off = p.splitAmt * scale;
+        gl.uniform2f(pMix.u.uSplit, Math.cos(a) * off, Math.sin(a) * off);
+        var flat = new Float32Array(9);
+        for (var q = 0; q < list.length && q < 3; q++) {
+          var c = hex(list[q]);
+          flat[q * 3] = c[0]; flat[q * 3 + 1] = c[1]; flat[q * 3 + 2] = c[2];
+        }
+        gl.uniform3fv(pMix.u.uSplitC, flat);
+      } else {
+        gl.uniform2f(pMix.u.uSplit, 0, 0);
+      }
+      bind(0, layerTex, pMix.u.uLayer);
+      bind(1, blur.length ? blur[2].t : layerTex, pMix.u.uBlurA);
+      bind(2, blur.length ? blur[3].t : layerTex, pMix.u.uBlurB);
+      bind(3, texSrc, pMix.u.uSrc);
+      quad();
+      gl.bindVertexArray(null);
+    }
+
+    function dispose() {
+      try { var e = gl.getExtension("WEBGL_lose_context"); if (e) e.loseContext(); } catch (err) { }
+    }
+    return { draw: draw, dispose: dispose, gl: gl };
+  }
+
+  var made = [];
+  function forCanvas(cv) {
+    for (var i = 0; i < made.length; i++) if (made[i].cv === cv) return made[i].p;
+    var p = null;
+    try { p = Painter(cv); } catch (e) { p = null; }
+    made.push({ cv: cv, p: p });
+    return p;
+  }
+  /* free the context of a canvas and forget it */
+  function drop(cv) {
+    for (var i = 0; i < made.length; i++) {
+      if (made[i].cv === cv) {
+        if (made[i].p) made[i].p.dispose();
+        made.splice(i, 1);
+        return;
+      }
+    }
+  }
+  return { forCanvas: forCanvas, drop: drop };
+})();
+
+/* ============================================================================
+   COMPOSE — grid -> levels -> pixels.
+   ----------------------------------------------------------------------------
+   levels(gr, p, tSec, seed, gamma)
+     PURE maths, no canvas. Turns each cell's brightness into a tile index.
+       1. v = lum ^ gamma      (gamma = 1 / params.contrast, from SOURCE)
+       2. braille: 0..8 dots by v (offset by thresh); bit mask per cell
+          edges:   Sobel edge strength > edgeThresh -> tile 1..4 by direction
+          others:  quantize v to the ramp length, with optional dither
+                   (bayer / floyd / atkinson), then INVERT THE RAMP, then
+                   SCRAMBLE, then EDGE LINES on top (ascii and shade only)
+     Returns { lev: Int32Array tile per cell, nLev, shade: Float32Array 0..1 }.
+     SCRAMBLE is keyed to tSec and seed, never to the wall clock, so the same
+     time gives the same pattern (a re-render or an export matches a preview).
+     NOTE: SCRAMBLE applies to every ramp effect (not only ascii) when > 0. The
+     app shows its slider only for ascii; this behaviour is kept.
+
+   paint(target, gr, lv, p, pulse, scale, allowGL)
+     GPU painter if possible, else paint2d. Both get the same grid, levels and
+     ink, so they agree on WHAT is drawn. scale = output width / 1280: it keeps
+     SPLIT DISTANCE and SCAN PITCH the same size relative to the frame.
+
+   paint2d: one drawImage per non-empty cell into a mask canvas, then the ink
+   map is stretched over it with "source-in" (or "destination-in" for emoji,
+   which keeps their colours), then background, ghost of the picture, mask,
+   and postFX (split, glow, scan lines, grain, vignette).
+   ========================================================================= */
+var Compose = (function () {
+  var C = Core;
+
+  var mask = null, xc = null;       /* glyph mask */
+  var inkc = null, ic = null;       /* ink map, cell size */
+  var srcc = null, sc = null;       /* picture colours, cell size */
+  var spl = null, hc = null;        /* colour split layer */
+  var bl1 = null, b1 = null, bl2 = null, b2 = null;   /* glow */
+  var noiseTile = null, scanPat = null, scanKey = "";
+  var inkImg = null;
+  var edgeX = null, edgeY = null;
+
+  function mk() { return document.createElement("canvas"); }
+  function need() {
+    if (mask) return;
+    mask = mk(); xc = mask.getContext("2d");
+    inkc = mk(); ic = inkc.getContext("2d");
+    srcc = mk(); sc = srcc.getContext("2d");
+    spl = mk(); hc = spl.getContext("2d");
+    bl1 = mk(); b1 = bl1.getContext("2d");
+    bl2 = mk(); b2 = bl2.getContext("2d");
+  }
+
+  /* v: values 0..1, nLev levels, kind: none/bayer/floyd/atkinson, amt:
+     dither strength. Writes integer levels 0..nLev-1 into out. */
+  function quantize(v, w, h, nLev, kind, amt, out) {
+    var last = nLev - 1, T = w * h, i, x, y;
+    if (kind === "none" || !kind) {
+      for (i = 0; i < T; i++) out[i] = C.clamp(Math.round(v[i] * last), 0, last);
+      return out;
+    }
+    if (kind === "bayer") {
+      for (y = 0, i = 0; y < h; y++) {
+        for (x = 0; x < w; x++, i++) {
+          var t = (BAYER8[(y & 7) * 8 + (x & 7)] - 0.5) * amt;
+          out[i] = C.clamp(Math.round(v[i] * last + t), 0, last);
+        }
+      }
+      return out;
+    }
+    var e = new Float32Array(T);
+    for (i = 0; i < T; i++) e[i] = v[i];
+    var atk = kind === "atkinson";
+    for (y = 0, i = 0; y < h; y++) {
+      for (x = 0; x < w; x++, i++) {
+        var old = e[i];
+        var q = C.clamp(Math.round(old * last), 0, last);
+        out[i] = q;
+        var err = (old - q / last) * amt;
+        if (atk) {
+          var d8 = err / 8;
+          if (x + 1 < w) e[i + 1] += d8;
+          if (x + 2 < w) e[i + 2] += d8;
+          if (y + 1 < h) {
+            if (x > 0) e[i + w - 1] += d8;
+            e[i + w] += d8;
+            if (x + 1 < w) e[i + w + 1] += d8;
+          }
+          if (y + 2 < h) e[i + 2 * w] += d8;
+        } else {
+          if (x + 1 < w) e[i + 1] += err * 0.4375;
+          if (y + 1 < h) {
+            if (x > 0) e[i + w - 1] += err * 0.1875;
+            e[i + w] += err * 0.3125;
+            if (x + 1 < w) e[i + w + 1] += err * 0.0625;
+          }
+        }
+      }
+    }
+    return out;
+  }
+
+  /* Sobel edges: mag = strength (about 0..1), dir = 0 "-", 1 "\", 2 "|", 3 "/"
+     (the direction the edge runs, across the slope). Border cells are 0. */
+  function sobel(v, w, h, mag, dir) {
+    for (var y = 0; y < h; y++) {
+      for (var x = 0; x < w; x++) {
+        var i = y * w + x;
+        if (x === 0 || y === 0 || x === w - 1 || y === h - 1) { mag[i] = 0; dir[i] = 0; continue; }
+        var a = v[i - w - 1], b = v[i - w], c = v[i - w + 1];
+        var d = v[i - 1], f = v[i + 1];
+        var g = v[i + w - 1], hh = v[i + w], k = v[i + w + 1];
+        var gx = (c + 2 * f + k) - (a + 2 * d + g);
+        var gy = (g + 2 * hh + k) - (a + 2 * b + c);
+        mag[i] = Math.sqrt(gx * gx + gy * gy) / 5.657;
+        var ang = Math.atan2(gy, gx) + Math.PI / 2;
+        ang = ((ang % Math.PI) + Math.PI) % Math.PI;
+        dir[i] = Math.round(ang / Math.PI * 4) & 3;
+      }
+    }
+  }
+
+  /* braille dot order, from the lightest pattern up */
+  var BRAILLE_ORDER = [0, 3, 1, 4, 2, 5, 6, 7];
+
+  var levBuf = null, magBuf = null, dirBuf = null, tmpBuf = null, shadeBuf = null;
+  function levels(gr, p, tSec, seed, gamma) {
+    p = effective(p, gr);
+    var cols = gr.cols, rows = gr.rows, n = cols * rows, i;
+    if (!levBuf || levBuf.length !== n) {
+      levBuf = new Int32Array(n);
+      magBuf = new Float32Array(n);
+      dirBuf = new Int32Array(n);
+      tmpBuf = new Float32Array(n);
+      shadeBuf = new Float32Array(n);
+    }
+    var nLev = Atlas.levelsOf(p);
+    var last = nLev - 1;
+    var g = gamma == null ? 1 : gamma;
+
+    for (i = 0; i < n; i++) {
+      var v = gr.lum[i];
+      v = v < 0 ? 0 : (v > 1 ? 1 : v);
+      tmpBuf[i] = g === 1 ? v : Math.pow(v, g);
+    }
+
+    if (p.mode === "braille") {
+      for (i = 0; i < n; i++) {
+        var t = tmpBuf[i] + (p.thresh - 0.5) * -1;
+        var d = C.clamp(t, 0, 1);
+        var on = Math.round(d * 8);
+        if (p.reverse) on = 8 - on;
+        var m = 0;
+        for (var q = 0; q < on; q++) m |= 1 << BRAILLE_ORDER[q];
+        levBuf[i] = m;              /* a bit mask, not a level */
+        shadeBuf[i] = on / 8;       /* so ink follows brightness, not the pattern */
+      }
+      return { lev: levBuf, nLev: 256, shade: shadeBuf };
+    }
+
+    if (p.mode === "edges") {
+      sobel(tmpBuf, cols, rows, magBuf, dirBuf);
+      for (i = 0; i < n; i++) {
+        levBuf[i] = magBuf[i] > p.edgeThresh ? 1 + dirBuf[i] : 0;
+        shadeBuf[i] = levBuf[i] ? 1 : 0;
+      }
+      return { lev: levBuf, nLev: 5, shade: shadeBuf };
+    }
+
+    quantize(tmpBuf, cols, rows, nLev, p.dither, p.ditherAmt, levBuf);
+    if (p.reverse) for (i = 0; i < n; i++) levBuf[i] = last - levBuf[i];
+
+    if (p.scramble > 0) {
+      var step = (Math.floor(tSec * Math.max(1, p.scrambleRate)) | 0);
+      var gs = (seed ^ Math.imul(step, 2246822519)) >>> 0;
+      for (var y = 0, j = 0; y < rows; y++) {
+        for (var x = 0; x < cols; x++, j++) {
+          if (levBuf[j] <= 0) continue;         /* empty cells stay empty */
+          if (C.rnd(x, y, gs) < p.scramble) {
+            levBuf[j] = 1 + Math.floor(C.rnd(x + 977, y + 401, gs) * last);
+          }
+        }
+      }
+    }
+
+    for (i = 0; i < n; i++) shadeBuf[i] = levBuf[i] / last;
+
+    if (p.edges && (p.mode === "ascii" || p.mode === "shade")) {
+      sobel(tmpBuf, cols, rows, magBuf, dirBuf);
+      for (i = 0; i < n; i++) {
+        /* edge tiles sit after the ramp; the shade is kept, so the line
+           takes the colour of what it outlines */
+        if (magBuf[i] > p.edgeThresh) levBuf[i] = nLev + dirBuf[i];
+        else if (p.edgeOnly) { levBuf[i] = 0; shadeBuf[i] = 0; }
+      }
+    }
+    return { lev: levBuf, nLev: nLev, shade: shadeBuf };
+  }
+
+  function paintBG(tc, w, h, p) {
+    if (p.bgMode === "none") { tc.clearRect(0, 0, w, h); return; }
+    if (p.bgMode === "grad") {
+      var a = p.bgAngle * Math.PI / 180;
+      var r = Math.hypot(w, h) / 2, cx = w / 2, cy = h / 2;
+      var gd = tc.createLinearGradient(cx - Math.cos(a) * r, cy - Math.sin(a) * r,
+        cx + Math.cos(a) * r, cy + Math.sin(a) * r);
+      gd.addColorStop(0, p.bg); gd.addColorStop(1, p.bg2);
+      tc.fillStyle = gd; tc.fillRect(0, 0, w, h);
+      return;
+    }
+    tc.fillStyle = p.bg; tc.fillRect(0, 0, w, h);
+  }
+
+  /* 128x128 grain tile, made once with a fixed seed (repeatable) */
+  function makeNoise() {
+    var c = mk(); c.width = c.height = 128;
+    var g = c.getContext("2d"), d = g.createImageData(128, 128);
+    for (var i = 0, s = 0x9e3779b9 >>> 0; i < d.data.length; i += 4) {
+      s = (Math.imul(s, 1664525) + 1013904223) >>> 0;
+      var v = s >>> 24;
+      d.data[i] = d.data[i + 1] = d.data[i + 2] = v; d.data[i + 3] = 255;
+    }
+    g.putImageData(d, 0, 0);
+    noiseTile = c;
+  }
+  function scanPattern(tc, size, amount) {
+    var k = size + "|" + amount;
+    if (!scanPat || k !== scanKey) {
+      var c = mk(); c.width = 1; c.height = Math.max(2, size * 2);
+      var g = c.getContext("2d");
+      g.fillStyle = "rgba(0,0,0," + amount + ")";
+      g.fillRect(0, 0, 1, size);
+      scanPat = c; scanKey = k;
+    }
+    return tc.createPattern(scanPat, "repeat");
+  }
+
+  /* 2D effects, in the same order as the shader */
+  function postFX(tc, w, h, p, scale, layer) {
+    if (p.splitAmt > 0 && layer) {
+      var off = p.splitAmt * scale, a = p.splitAngle * Math.PI / 180;
+      var dx = Math.cos(a) * off, dy = Math.sin(a) * off;
+      var sets = {
+        rb: [["#ff2040", -1], ["#20a0ff", 1]],
+        rgb: [["#ff0000", -1], ["#00ff00", 0], ["#0000ff", 1]],
+        cm: [["#00ffe0", -1], ["#ff00c8", 1]],
+        ink: [[p.fg, -1], [p.fg2, 1]]
+      };
+      var list = sets[p.splitMode] || sets.rb;
+      spl.width = w; spl.height = h;
+      hc.setTransform(1, 0, 0, 1, 0, 0);
+      for (var q = 0; q < list.length; q++) {
+        hc.globalCompositeOperation = "source-over";
+        hc.clearRect(0, 0, w, h);
+        hc.drawImage(layer, 0, 0);
+        hc.globalCompositeOperation = "source-in";
+        hc.fillStyle = list[q][0];
+        hc.fillRect(0, 0, w, h);
+        tc.save();
+        tc.globalCompositeOperation = "lighter";
+        tc.globalAlpha = 0.55;
+        tc.drawImage(spl, dx * list[q][1], dy * list[q][1]);
+        tc.restore();
+      }
+    }
+    if (p.glow > 0 && layer) {
+      var w1 = Math.max(2, w >> 3), h1 = Math.max(2, h >> 3);
+      bl1.width = w1; bl1.height = h1;
+      b1.clearRect(0, 0, w1, h1);
+      b1.imageSmoothingEnabled = true;
+      b1.drawImage(layer, 0, 0, w1, h1);
+      var w2 = Math.max(2, w1 >> 1), h2 = Math.max(2, h1 >> 1);
+      bl2.width = w2; bl2.height = h2;
+      b2.clearRect(0, 0, w2, h2);
+      b2.imageSmoothingEnabled = true;
+      b2.drawImage(bl1, 0, 0, w2, h2);
+      tc.save();
+      tc.globalCompositeOperation = "lighter";
+      tc.imageSmoothingEnabled = true;
+      tc.globalAlpha = p.glow * 0.75; tc.drawImage(bl1, 0, 0, w, h);
+      tc.globalAlpha = p.glow * 0.55; tc.drawImage(bl2, 0, 0, w, h);
+      tc.restore();
+    }
+    if (p.scan > 0) {
+      tc.save();
+      tc.fillStyle = scanPattern(tc, Math.max(1, Math.round(p.scanSize * scale)), p.scan);
+      tc.fillRect(0, 0, w, h);
+      tc.restore();
+    }
+    if (p.grain > 0) {
+      if (!noiseTile) makeNoise();
+      tc.save();
+      tc.globalCompositeOperation = "overlay";
+      tc.globalAlpha = p.grain;
+      tc.fillStyle = tc.createPattern(noiseTile, "repeat");
+      tc.fillRect(0, 0, w, h);
+      tc.restore();
+    }
+    if (p.vignette > 0) {
+      var vg = tc.createRadialGradient(w / 2, h / 2, Math.min(w, h) * 0.25,
+        w / 2, h / 2, Math.max(w, h) * 0.72);
+      vg.addColorStop(0, "rgba(0,0,0,0)");
+      vg.addColorStop(1, "rgba(0,0,0," + p.vignette + ")");
+      tc.save(); tc.fillStyle = vg; tc.fillRect(0, 0, w, h); tc.restore();
+    }
+  }
+
+  /* PIXELATE needs picture colours. With no picture colours it becomes
+     solid squares. (With a source set this never happens.) */
+  function effective(p, gr) {
+    if (p.mode !== "pixel" || gr.hasRGB) return p;
+    var q = {};
+    for (var k in p) if (p.hasOwnProperty(k)) q[k] = p[k];
+    q.mode = "squares";
+    return q;
+  }
+
+  function paint(target, gr, lv, p, pulse, scale, allowGL) {
+    p = effective(p, gr);
+    var gp = allowGL === false ? null : GLPaint.forCanvas(target);
+    if (gp) {
+      var cols = gr.cols, rows = gr.rows;
+      var cwG = Math.max(2, Math.round(target.width / cols));
+      var chG = Math.max(2, Math.round(target.height / rows));
+      var atG = (p.mode === "pixel" && gr.hasRGB) ? null : Atlas.build(p, cwG, chG);
+      var inkG = Ink.build(gr, lv.lev, lv.shade, p, pulse);
+      gp.draw(gr, lv, p, atG, inkG, target.width, target.height, scale);
+      return true;
+    }
+    paint2d(target, gr, lv, p, pulse, scale);
+    return false;
+  }
+
+  function paint2d(target, gr, lv, p, pulse, scale) {
+    need();
+    var tc = target.getContext("2d");
+    var cols = gr.cols, rows = gr.rows;
+    var w = target.width, h = target.height;
+    /* Each cell edge is rounded on its own, so the cells cover the frame
+       exactly (rounding the cell size, then multiplying, left bars). */
+    if (!edgeX || edgeX.length !== cols + 1) edgeX = new Int32Array(cols + 1);
+    if (!edgeY || edgeY.length !== rows + 1) edgeY = new Int32Array(rows + 1);
+    var ii;
+    for (ii = 0; ii <= cols; ii++) edgeX[ii] = Math.round(ii * w / cols);
+    for (ii = 0; ii <= rows; ii++) edgeY[ii] = Math.round(ii * h / rows);
+    var cw = Math.max(2, Math.round(w / cols));
+    var ch = Math.max(2, Math.round(h / rows));
+
+    tc.setTransform(1, 0, 0, 1, 0, 0);
+    tc.clearRect(0, 0, w, h);
+    paintBG(tc, w, h, p);
+
+    if (p.mode === "pixel" && gr.hasRGB) {
+      inkc.width = cols; inkc.height = rows;
+      if (!inkImg || inkImg.width !== cols || inkImg.height !== rows) inkImg = ic.createImageData(cols, rows);
+      inkImg.data.set(gr.rgb.subarray(0, cols * rows * 4));
+      ic.putImageData(inkImg, 0, 0);
+      mask.width = w; mask.height = h;
+      xc.setTransform(1, 0, 0, 1, 0, 0);
+      xc.globalCompositeOperation = "source-over";
+      xc.globalAlpha = 1;
+      xc.clearRect(0, 0, w, h);
+      xc.imageSmoothingEnabled = false;
+      xc.drawImage(inkc, 0, 0, w, h);
+      tc.drawImage(mask, 0, 0);
+      postFX(tc, w, h, p, scale, mask);
+      return;
+    }
+
+    var at = Atlas.build(p, cw, ch);
+    var lev = lv.lev;
+
+    mask.width = w; mask.height = h;
+    xc.setTransform(1, 0, 0, 1, 0, 0);
+    xc.globalCompositeOperation = "source-over";
+    xc.globalAlpha = 1;
+    xc.clearRect(0, 0, w, h);
+    for (var y = 0, i = 0; y < rows; y++) {
+      var dy = edgeY[y], dh = edgeY[y + 1] - dy;
+      for (var x = 0; x < cols; x++, i++) {
+        var t = lev[i];
+        if (t === 0) continue;
+        var dx = edgeX[x];
+        xc.drawImage(at.cv, (t % at.cols) * cw, Math.floor(t / at.cols) * ch,
+          cw, ch, dx, dy, edgeX[x + 1] - dx, dh);
+      }
+    }
+
+    var mapData = Ink.build(gr, lev, lv.shade, p, pulse);
+    inkc.width = cols; inkc.height = rows;
+    if (!inkImg || inkImg.width !== cols || inkImg.height !== rows) inkImg = ic.createImageData(cols, rows);
+    inkImg.data.set(mapData.subarray(0, cols * rows * 4));
+    ic.putImageData(inkImg, 0, 0);
+
+    xc.globalCompositeOperation = at.color ? "destination-in" : "source-in";
+    xc.imageSmoothingEnabled = false;
+    xc.drawImage(inkc, 0, 0, w, h);
+    xc.globalCompositeOperation = "source-over";
+
+    if (p.bgImage > 0 && gr.hasRGB) {
+      tc.save();
+      tc.globalAlpha = p.bgImage;
+      tc.imageSmoothingEnabled = false;
+      srcc.width = cols; srcc.height = rows;
+      var si = sc.createImageData(cols, rows);
+      si.data.set(gr.rgb.subarray(0, cols * rows * 4));
+      sc.putImageData(si, 0, 0);
+      tc.drawImage(srcc, 0, 0, w, h);
+      tc.restore();
+    }
+
+    tc.drawImage(mask, 0, 0);
+    postFX(tc, w, h, p, scale, mask);
+  }
+
+  return { levels: levels, paint: paint, quantize: quantize, sobel: sobel };
+})();
+
+/* ============================================================================
+   SOURCE — the picture sampler (one per engine).
+   ----------------------------------------------------------------------------
+   sampleTo(W, H, p, vAspect) draws the source into a W x H buffer (one pixel
+   per cell), with FRAME (fill or fit), ROTATE (0/90/180/270), MIRROR, FLIP
+   and SOFTEN, then the IMAGE group: one 256-entry lookup table for
+   brightness, contrast, gamma, invert and posterize, then a 3x3 matrix for
+   hue, then saturation. Returns RGBA bytes, or null when there is no frame.
+
+   vAspect is the cell shape (params.aspect). The picture is drawn into a
+   buffer that many times taller and squashed back, so a cell samples the
+   area it really covers on screen.
+
+   The last good frame is kept: a video has no frame for a moment at its loop
+   point and after a seek. Then the kept frame is returned, not black.
+
+   Sampling at cell size is what makes this cheap: 110 x 60 cells is 6600
+   pixels whatever the video size. The browser's downscale filter averages
+   the pixels of each cell, which keeps moving edges from crawling.
+   ========================================================================= */
+function makeSource() {
+  var samp = null, sc = null;
+  var LUT = new Uint8ClampedArray(256);
+  var el = null;
+  var lastData = null, lastW = 0, lastH = 0;
+
+  /* Safari has no canvas filter: SOFTEN uses three box blurs there (close
+     to a Gaussian of the same sigma). */
+  var CAN_FILTER = typeof CanvasRenderingContext2D !== "undefined" &&
+    "filter" in CanvasRenderingContext2D.prototype;
+  var blurTmp = null;
+  function boxSizes(sigma, n) {
+    var wIdeal = Math.sqrt(12 * sigma * sigma / n + 1);
+    var wl = Math.floor(wIdeal); if (wl % 2 === 0) wl--;
+    var wu = wl + 2;
+    var m = Math.round((12 * sigma * sigma - n * wl * wl - 4 * n * wl - 3 * n) / (-4 * wl - 4));
+    var out = [];
+    for (var i = 0; i < n; i++) out.push(i < m ? wl : wu);
+    return out;
+  }
+  function boxPass(src, dst, w, h, r, horiz) {
+    var len = horiz ? w : h, lines = horiz ? h : w;
+    var step = horiz ? 4 : w * 4;
+    var inv = 1 / (2 * r + 1), last = len - 1;
+    for (var L = 0; L < lines; L++) {
+      var o = horiz ? L * w * 4 : L * 4;
+      var sr = 0, sg = 0, sb = 0, k, q;
+      for (k = -r; k <= r; k++) {
+        q = o + (k < 0 ? 0 : (k > last ? last : k)) * step;
+        sr += src[q]; sg += src[q + 1]; sb += src[q + 2];
+      }
+      for (var i = 0; i < len; i++) {
+        q = o + i * step;
+        dst[q] = sr * inv; dst[q + 1] = sg * inv; dst[q + 2] = sb * inv; dst[q + 3] = src[q + 3];
+        var a = o + (i + r + 1 > last ? last : i + r + 1) * step;
+        var z = o + (i - r < 0 ? 0 : i - r) * step;
+        sr += src[a] - src[z]; sg += src[a + 1] - src[z + 1]; sb += src[a + 2] - src[z + 2];
+      }
+    }
+  }
+  function softBlur(d, w, h, sigma) {
+    if (!blurTmp || blurTmp.length !== d.length) blurTmp = new Uint8ClampedArray(d.length);
+    var sizes = boxSizes(sigma, 3);
+    for (var i = 0; i < 3; i++) {
+      var r = (sizes[i] - 1) >> 1;
+      if (r < 1) continue;
+      boxPass(d, blurTmp, w, h, r, true);
+      boxPass(blurTmp, d, w, h, r, false);
+    }
+  }
+
+  function need() {
+    if (samp) return;
+    samp = document.createElement("canvas");
+    sc = samp.getContext("2d", { willReadFrequently: true });
+  }
+  function setSource(node) {
+    el = node || null;
+    lastData = null; lastW = 0; lastH = 0;
+  }
+
+  /* brightness (-100..100), imgContrast (-100..100), gamma, invert,
+     levels (posterize, 0/1 = off) -> one table for all three channels */
+  function buildLUT(p) {
+    var b = p.brightness * 2.55;
+    var c = p.imgContrast;
+    var f = (259 * (c + 255)) / (255 * (259 - c));
+    var ig = 1 / Math.max(0.05, p.gamma);
+    var L = Math.max(0, p.levels | 0);
+    for (var i = 0; i < 256; i++) {
+      var v = i + b;
+      v = f * (v - 128) + 128;
+      v = 255 * Math.pow(Math.min(1, Math.max(0, v / 255)), ig);
+      if (p.invert) v = 255 - v;
+      if (L > 1) v = Math.round(v / 255 * (L - 1)) / (L - 1) * 255;
+      LUT[i] = v;
+    }
+  }
+
+  /* applies the IMAGE group to RGBA bytes in place */
+  function adjust(d, p) {
+    buildLUT(p);
+    var sat = p.saturation, h = p.hue * Math.PI / 180;
+    var doHue = Math.abs(p.hue) > 0.5, doSat = Math.abs(sat - 1) > 0.001;
+    var m0 = 1, m1 = 0, m2 = 0, m3 = 0, m4 = 1, m5 = 0, m6 = 0, m7 = 0, m8 = 1;
+    if (doHue) {
+      var cs = Math.cos(h), sn = Math.sin(h);
+      m0 = 0.213 + cs * 0.787 - sn * 0.213; m1 = 0.715 - cs * 0.715 - sn * 0.715; m2 = 0.072 - cs * 0.072 + sn * 0.928;
+      m3 = 0.213 - cs * 0.213 + sn * 0.143; m4 = 0.715 + cs * 0.285 + sn * 0.140; m5 = 0.072 - cs * 0.072 - sn * 0.283;
+      m6 = 0.213 - cs * 0.213 - sn * 0.787; m7 = 0.715 - cs * 0.715 + sn * 0.715; m8 = 0.072 + cs * 0.928 + sn * 0.072;
+    }
+    for (var i = 0; i < d.length; i += 4) {
+      var r = LUT[d[i]], g = LUT[d[i + 1]], b = LUT[d[i + 2]];
+      if (doHue) {
+        var R = r * m0 + g * m1 + b * m2;
+        var G2 = r * m3 + g * m4 + b * m5;
+        var B = r * m6 + g * m7 + b * m8;
+        r = R; g = G2; b = B;
+      }
+      if (doSat) {
+        var l = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+        r = l + (r - l) * sat; g = l + (g - l) * sat; b = l + (b - l) * sat;
+      }
+      d[i] = r; d[i + 1] = g; d[i + 2] = b;
+    }
+    return d;
+  }
+
+  /* cover = fill the frame (crop), contain = fit inside (bars) */
+  function fitBox(sw, sh, dw, dh, mode) {
+    var k = (mode === "contain") ? Math.min(dw / sw, dh / sh) : Math.max(dw / sw, dh / sh);
+    var w = sw * k, h = sh * k;
+    return { x: (dw - w) / 2, y: (dh - h) / 2, w: w, h: h };
+  }
+
+  function sampleTo(W, H, p, vAspect) {
+    need();
+    if (!el || W < 1 || H < 1) return null;
+    var sw = el.videoWidth || el.naturalWidth || el.width || 0;
+    var sh = el.videoHeight || el.naturalHeight || el.height || 0;
+    if (!sw || !sh) return null;
+    var rot = Math.round(p.rotate) & 3;
+    if (rot & 1) { var sx = sw; sw = sh; sh = sx; }
+
+    var held = (lastData && lastW === W && lastH === H) ? lastData : null;
+    if (el.readyState !== undefined && el.readyState < 2) return held;   /* no frame yet */
+
+    if (samp.width !== W || samp.height !== H) { samp.width = W; samp.height = H; }
+    sc.setTransform(1, 0, 0, 1, 0, 0);
+    sc.clearRect(0, 0, W, H);
+    sc.imageSmoothingEnabled = true;
+    sc.imageSmoothingQuality = "high";
+    try { sc.filter = p.blur > 0 ? "blur(" + p.blur + "px)" : "none"; } catch (e) { }
+
+    var aspect = vAspect || 1;
+    var vh = H * aspect;
+    var box = fitBox(sw, sh, W, vh, Math.round(p.fit) ? "contain" : "cover");
+    sc.save();
+    sc.setTransform(1, 0, 0, 1 / aspect, 0, 0);
+    sc.translate(W / 2, vh / 2);
+    if (rot) sc.rotate(rot * Math.PI / 2);
+    sc.scale(Math.round(p.flipH) ? -1 : 1, Math.round(p.flipV) ? -1 : 1);
+    var dw = (rot & 1) ? box.h : box.w, dh = (rot & 1) ? box.w : box.h;
+    try { sc.drawImage(el, -dw / 2, -dh / 2, dw, dh); }
+    catch (e) { sc.restore(); return held; }
+    sc.restore();
+    try { sc.filter = "none"; } catch (e) { }
+
+    var raw = sc.getImageData(0, 0, W, H).data;
+    /* a draw that put nothing down (all alpha 0): keep the last frame */
+    if (held) {
+      var blank = true, n = W * H, stepN = Math.max(1, (n / 64) | 0);
+      for (var q = 0; q < n; q += stepN) {
+        if (raw[q * 4 + 3] !== 0) { blank = false; break; }
+      }
+      if (blank) return held;
+    }
+    if (!CAN_FILTER && p.blur > 0) softBlur(raw, W, H, p.blur);
+    lastData = adjust(raw, p);
+    lastW = W; lastH = H;
+    return lastData;
+  }
+
+  return { setSource: setSource, sampleTo: sampleTo, adjust: adjust };
+}
+
+/* ============================================================================
+   PARAMS — every parameter, the defaults, the looks (presets).
+   ----------------------------------------------------------------------------
+   PARAM_SPECS is the full reference. Each entry:
+     key     the property name in engine.params
+     group   SOURCE, WARP, IMAGE, GLYPH, COLOUR or FX (the app's tabs)
+     type    "range" (min/max/step), "select" (opts: [[value, name]...]),
+             "toggle" (boolean), "color" (#rrggbb), "text"
+     label   the app's label
+     def     default value (the app's start value)
+     show    (optional) function(p) -> false when the parameter has no effect
+             with the current settings. The app hides the control then.
+     doc     what it does
+   An app UI can be built from this list alone (the demo below does).
+   ========================================================================= */
+var PARAMS = (function () {
+  function opts(obj) {
+    return Object.keys(obj).map(function (k) { return [k, typeof obj[k] === "string" ? obj[k] : obj[k].n]; });
+  }
+  function charMode(p) { return Atlas.isCharMode(p); }
+  function glyphMode(p) { return p.mode === "ascii" || p.mode === "braille" || p.mode === "edges"; }
+  function emojiMode(p) { return isEmojiMode(p.mode); }
+  function keepOpts(p) {
+    return p && p.kal === "quad"
+      ? [[0, "Top left"], [1, "Top right"], [2, "Bottom left"], [3, "Bottom right"]]
+      : [[0, "Left"], [1, "Right"], [2, "Top"], [3, "Bottom"]];
+  }
+
+  var SPECS = [
+    /* ---- SOURCE: the ASCIIFY style's own controls, and the grid ---- */
+    { key: "fit", group: "SOURCE", type: "select", label: "FRAME", def: 0, opts: [[0, "Fill"], [1, "Fit in"]],
+      doc: "0 fills the frame (crops the picture), 1 fits the whole picture inside (bars)." },
+    { key: "rotate", group: "SOURCE", type: "select", label: "ROTATE", def: 0, opts: [[0, "0 deg"], [1, "90 deg"], [2, "180 deg"], [3, "270 deg"]],
+      doc: "Turns the picture by 90 degree steps before it is sampled." },
+    { key: "flipH", group: "SOURCE", type: "select", label: "MIRROR", def: 0, opts: [[0, "Off"], [1, "On"]],
+      doc: "1 mirrors the picture left to right (selfie view)." },
+    { key: "flipV", group: "SOURCE", type: "select", label: "FLIP", def: 0, opts: [[0, "Off"], [1, "On"]],
+      doc: "1 flips the picture upside down." },
+    { key: "blur", group: "SOURCE", type: "range", label: "SOFTEN", def: 0, min: 0, max: 4, step: 0.1,
+      doc: "Blurs the picture before sampling, in cell pixels. Calms noisy or busy video." },
+    { key: "contrast", group: "SOURCE", type: "range", label: "CONTRAST", def: 1, min: 0.4, max: 2.5, step: 0.05,
+      doc: "Glyph contrast. The cell brightness is raised to the power 1/contrast before it picks a glyph: above 1 lifts dark areas into more glyphs, below 1 empties them. Not the same as IMAGE contrast." },
+    { key: "cols", group: "SOURCE", type: "range", label: "COLUMNS", def: 110, min: 12, max: 360, step: 1,
+      doc: "Number of character columns. Rows follow from the output shape and the cell shape. The app starts at startCols(window width) and limits the slider to 120 / 180 / 360 for windows up to 480 / 960 / wider." },
+    { key: "aspect", group: "SOURCE", type: "range", label: "CELL SHAPE", def: 1.85, min: 0.6, max: 3.2, step: 0.05,
+      doc: "Cell height divided by cell width. About 1.85 matches a monospaced character; 1 gives square cells." },
+    { key: "gap", group: "SOURCE", type: "range", label: "CELL GAP", def: 0, min: 0, max: 6, step: 1,
+      doc: "Pixels of space inside each cell. Applies to shade blocks, halftone and squares (the drawn shapes)." },
+
+    /* ---- WARP ---- */
+    { key: "sym", group: "WARP", type: "select", label: "SYMMETRY", def: "off", opts: [["off", "Off"], ["mirror", "Mirror"], ["quad", "Four ways"]],
+      doc: "Folds the grid and stretches the kept half (or quarter) to full size." },
+    { key: "kal", group: "WARP", type: "select", label: "KALEIDOSCOPE", def: "off", opts: [["off", "Off"], ["mirror", "Mirror"], ["quad", "Four ways"]],
+      doc: "Folds the grid without stretching: one half or quarter is kept at its size and copied over the rest." },
+    { key: "kalKeep", group: "WARP", type: "select", label: "KEEP", def: 0, opts: keepOpts, show: function (p) { return p.kal !== "off"; },
+      doc: "Which part the kaleidoscope keeps. Mirror: 0 left, 1 right, 2 top, 3 bottom. Four ways: 0 top left, 1 top right, 2 bottom left, 3 bottom right. opts is a function of params." },
+    { key: "polar", group: "WARP", type: "select", label: "BEND", def: "off", opts: [["off", "Off"], ["tunnel", "Into a tunnel"], ["dome", "Into a dome"]],
+      doc: "Maps the grid to polar co-ordinates: an endless tunnel, or a dome." },
+    { key: "twist", group: "WARP", type: "range", label: "TWIST", def: 0, min: -2, max: 2, step: 0.05, show: function (p) { return p.polar !== "off"; },
+      doc: "With BEND: turns the picture more with distance from the centre." },
+
+    /* ---- IMAGE: tone and colour of the picture, before it becomes glyphs ---- */
+    { key: "brightness", group: "IMAGE", type: "range", label: "BRIGHTNESS", def: 0, min: -100, max: 100, step: 1, doc: "Adds to every channel (100 = +255)." },
+    { key: "imgContrast", group: "IMAGE", type: "range", label: "CONTRAST", def: 0, min: -100, max: 100, step: 1, doc: "Picture contrast around mid grey (standard contrast curve)." },
+    { key: "gamma", group: "IMAGE", type: "range", label: "GAMMA", def: 1, min: 0.2, max: 3, step: 0.05, doc: "Above 1 lifts the mid tones, below 1 darkens them." },
+    { key: "saturation", group: "IMAGE", type: "range", label: "SATURATION", def: 1, min: 0, max: 3, step: 0.05, doc: "0 is grey. Changes the brightness used for glyphs only slightly; mainly affects 'From the picture' ink, palette matching and pixelate." },
+    { key: "hue", group: "IMAGE", type: "range", label: "HUE SHIFT", def: 0, min: -180, max: 180, step: 1, doc: "Turns all hues by this many degrees." },
+    { key: "invert", group: "IMAGE", type: "toggle", label: "INVERT TONES", def: false, doc: "Inverts the picture (a negative)." },
+    { key: "levels", group: "IMAGE", type: "range", label: "POSTERIZE", def: 0, min: 0, max: 16, step: 1, doc: "Reduces each channel to this many steps. 0 or 1 is off." },
+
+    /* ---- GLYPH ---- */
+    { key: "mode", group: "GLYPH", type: "select", label: "EFFECT", def: "ascii", opts: opts(MODES), doc: "What each cell is drawn with. See MODES in TABLES." },
+    { key: "charset", group: "GLYPH", type: "select", label: "CHARACTER SET", def: "standard", opts: opts(CHARSETS), show: charMode,
+      doc: "The ramp for the ascii effect. 'custom' uses the 'custom' text. (The app shows it for braille, shade and edges too, but those ignore it.)" },
+    { key: "custom", group: "GLYPH", type: "text", label: "YOUR OWN CHARACTERS", def: " .:-=+*#%@", show: charMode,
+      doc: "Your own ramp, dark to light. A space first keeps the darkest cells empty. The app sets charset to 'custom' when you type here." },
+    { key: "emojiSet", group: "GLYPH", type: "select", label: "EMOJI SET", def: "mixed", opts: opts(EMOJI_SETS), show: emojiMode,
+      doc: "The emoji for the emoji effect. They are measured and sorted dark to light automatically." },
+    { key: "emojiCustom", group: "GLYPH", type: "text", label: "YOUR OWN EMOJI", def: "\u{1F30A}\u{1F525}\u{1F331}\u{2B50}\u{1F48E}", show: emojiMode,
+      doc: "Your own emoji, any order. Used when emojiSet is 'custom' (the app sets it when you type)." },
+    { key: "reverse", group: "GLYPH", type: "toggle", label: "INVERT THE RAMP", def: false, show: function (p) { return p.mode !== "pixel" && p.mode !== "edges"; },
+      doc: "Bright areas get the first glyphs of the ramp, dark areas the last. Good on a light background." },
+    { key: "thresh", group: "GLYPH", type: "range", label: "DOT THRESHOLD", def: 0.5, min: 0.05, max: 0.95, step: 0.01, show: function (p) { return p.mode === "braille"; },
+      doc: "Braille only. Lower values light more dots." },
+    { key: "font", group: "GLYPH", type: "select", label: "FONT", def: "robotomono", opts: opts(FONTS), show: glyphMode, doc: "Font for the ascii, braille and edge glyphs." },
+    { key: "weight", group: "GLYPH", type: "select", label: "WEIGHT", def: 700, opts: [[400, "Light"], [700, "Bold"], [900, "Heavy"]], show: glyphMode, doc: "CSS font weight of the glyphs." },
+    { key: "glyphScale", group: "GLYPH", type: "range", label: "GLYPH SIZE", def: 1, min: 0.4, max: 1.4, step: 0.02, show: function (p) { return p.mode !== "pixel"; },
+      doc: "Glyph size relative to the cell. Above 1 lets glyphs overlap their neighbours." },
+    { key: "scramble", group: "GLYPH", type: "range", label: "SCRAMBLED CELLS", def: 0, min: 0, max: 1, step: 0.02, show: function (p) { return p.mode === "ascii"; },
+      doc: "Share of non-empty cells that show a random glyph. Changes scrambleRate times a second of render time." },
+    { key: "scrambleRate", group: "GLYPH", type: "range", label: "CHANGES EACH SECOND", def: 8, min: 1, max: 30, step: 1, show: function (p) { return p.mode === "ascii" && p.scramble > 0; },
+      doc: "How often the scramble pattern changes." },
+    { key: "dither", group: "GLYPH", type: "select", label: "PATTERN", def: "none", opts: opts(DITHERS), show: function (p) { return p.mode !== "edges" && p.mode !== "pixel"; },
+      doc: "Dither between ramp steps: ordered 8x8, Floyd-Steinberg or Atkinson error diffusion." },
+    { key: "ditherAmt", group: "GLYPH", type: "range", label: "STRENGTH", def: 1, min: 0, max: 2, step: 0.05, show: function (p) { return p.dither !== "none" && p.mode !== "edges" && p.mode !== "pixel"; },
+      doc: "Dither strength." },
+    { key: "edges", group: "GLYPH", type: "toggle", label: "DRAW EDGE LINES", def: false, show: function (p) { return p.mode === "ascii" || p.mode === "shade"; },
+      doc: "Draws - \\ | / over strong edges (Sobel), in the colour of the cell." },
+    { key: "edgeThresh", group: "GLYPH", type: "range", label: "EDGE THRESHOLD", def: 0.22, min: 0.02, max: 1, step: 0.01, show: function (p) { return p.edges || p.mode === "edges"; },
+      doc: "How strong an edge must be to get a line. Lower = more lines." },
+    { key: "edgeOnly", group: "GLYPH", type: "toggle", label: "EDGES ONLY", def: false, show: function (p) { return p.edges && p.mode !== "edges"; },
+      doc: "With DRAW EDGE LINES: clears every cell that is not an edge." },
+
+    /* ---- COLOUR ---- */
+    { key: "inkMode", group: "COLOUR", type: "select", label: "INK", def: "spread", opts: opts(INK_MODES),
+      doc: "How the glyphs are coloured. See INK. Emoji ignore the ink colour (they keep their own) but still use its brightness." },
+    { key: "fg", group: "COLOUR", type: "color", label: "INK COLOUR", def: "#C7C7C7", show: function (p) { return p.inkMode === "mono" || p.inkMode === "grad" || p.inkMode === "spread"; },
+      doc: "The ink. Also the first colour of the 'ink' split." },
+    { key: "fg2", group: "COLOUR", type: "color", label: "SECOND INK", def: "#4EDEC8", show: function (p) { return p.inkMode === "grad"; },
+      doc: "The second ink of the gradient. Also the second colour of the 'ink' split." },
+    { key: "inkAngle", group: "COLOUR", type: "range", label: "INK ANGLE", def: 90, min: 0, max: 360, step: 5, show: function (p) { return p.inkMode === "grad"; },
+      doc: "Direction of the two-ink gradient, degrees. 90 = top to bottom." },
+    { key: "spread", group: "COLOUR", type: "range", label: "SPREAD", def: 0, min: 0, max: 1, step: 0.01, show: function (p) { return p.inkMode === "spread"; },
+      doc: "How far the hue opens around the colour wheel. 0 = one colour." },
+    { key: "spreadAxis", group: "COLOUR", type: "select", label: "SPREAD ACROSS", def: "bright", opts: opts(SPREAD_AXES), show: function (p) { return p.inkMode === "spread"; },
+      doc: "What moves along the spread. 'depth' is constant for a picture (one hue)." },
+    { key: "palette", group: "COLOUR", type: "select", label: "PALETTE", def: "gameboy", opts: opts(PALETTES), show: function (p) { return p.inkMode === "palette"; },
+      doc: "Each cell takes the nearest palette colour to its picture colour." },
+    { key: "palCustom", group: "COLOUR", type: "text", label: "YOUR OWN PALETTE, IN HEX", def: "#0f380f, #306230, #8bac0f, #9bbc0f", show: function (p) { return p.inkMode === "palette" && p.palette === "custom"; },
+      doc: "Any text with #rrggbb colours in it." },
+    { key: "inkBoost", group: "COLOUR", type: "range", label: "COLOUR BOOST", def: 1, min: 0, max: 3, step: 0.05, show: function (p) { return p.inkMode === "palette" || p.inkMode === "source"; },
+      doc: "Saturation of the ink. 0 = grey." },
+    { key: "tone", group: "COLOUR", type: "range", label: "SHADE BY LEVEL", def: 0.6, min: 0, max: 1, step: 0.02,
+      doc: "Darkens the ink of dark cells (up to 55%). 0 = every glyph at full ink." },
+    { key: "bgMode", group: "COLOUR", type: "select", label: "TYPE", def: "solid", opts: opts(BG_MODES),
+      doc: "Background: flat colour, two-colour gradient, or clear (transparent in 2D, black on the GPU path)." },
+    { key: "bg", group: "COLOUR", type: "color", label: "BACKGROUND", def: "#000000", show: function (p) { return p.bgMode !== "none"; }, doc: "Background colour." },
+    { key: "bg2", group: "COLOUR", type: "color", label: "SECOND COLOUR", def: "#04120A", show: function (p) { return p.bgMode === "grad"; }, doc: "Second background colour." },
+    { key: "bgAngle", group: "COLOUR", type: "range", label: "ANGLE", def: 90, min: 0, max: 360, step: 5, show: function (p) { return p.bgMode === "grad"; }, doc: "Background gradient direction, degrees." },
+    { key: "bgImage", group: "COLOUR", type: "range", label: "GHOST OF THE PICTURE", def: 0, min: 0, max: 1, step: 0.02,
+      doc: "Shows the cell-sized picture behind the glyphs at this opacity." },
+
+    /* ---- FX ---- */
+    { key: "glow", group: "FX", type: "range", label: "GLOW", def: 0, min: 0, max: 1.2, step: 0.02, doc: "Bloom around bright glyphs." },
+    { key: "scan", group: "FX", type: "range", label: "SCAN LINES", def: 0, min: 0, max: 0.9, step: 0.02, doc: "Darkness of horizontal scan lines." },
+    { key: "scanSize", group: "FX", type: "range", label: "SCAN PITCH", def: 3, min: 1, max: 12, step: 1, show: function (p) { return p.scan > 0; },
+      doc: "Scan line height in pixels at 1280 px wide (scales with the output width)." },
+    { key: "splitAmt", group: "FX", type: "range", label: "SPLIT DISTANCE", def: 0, min: 0, max: 16, step: 1,
+      doc: "Colour split (chromatic aberration): coloured copies of the glyphs moved this many pixels at 1280 px wide." },
+    { key: "splitAngle", group: "FX", type: "range", label: "SPLIT ANGLE", def: 0, min: 0, max: 360, step: 5, show: function (p) { return p.splitAmt > 0; }, doc: "Direction of the split, degrees." },
+    { key: "splitMode", group: "FX", type: "select", label: "SPLIT COLOURS", def: "rb", opts: opts(SPLIT_MODES), show: function (p) { return p.splitAmt > 0; }, doc: "Colours of the split copies." },
+    { key: "grain", group: "FX", type: "range", label: "GRAIN", def: 0, min: 0, max: 0.6, step: 0.02, doc: "Film grain (a fixed 128 px noise tile, overlay blend)." },
+    { key: "vignette", group: "FX", type: "range", label: "VIGNETTE", def: 0, min: 0, max: 1, step: 0.02, doc: "Darkens the corners." },
+    { key: "beat", group: "FX", type: "range", label: "BEAT PULSE", def: 0, min: 0, max: 1, step: 0.02,
+      doc: "Brightens the ink by beat x pulse, where pulse is the value passed to render(t, { pulse }). The app feeds it from the audio; without a pulse it does nothing." }
+  ];
+
+  /* the defaults, as one object */
+  function defaults() {
+    var o = {};
+    SPECS.forEach(function (s) { o[s.key] = s.def; });
+    return o;
+  }
+
+  /* ---- LOOKS (the app's presets) ----
+     applyLook(values): every key in LOOKBASE is set first, then the look's
+     own values. So a look gives the same result whatever was set before.
+     Keys NOT in LOOKBASE (and not in the look) are left as they are: fit,
+     rotate, flipH, flipV, blur, contrast, cols (unless the look sets it),
+     the warp, custom, emoji settings, fg2, palette, palCustom, bg2, bg (unless
+     set) and fg (unless set). This is how the app behaves. */
+  var LOOKBASE = {
+    mode: "ascii", charset: "standard", reverse: false, scramble: 0, scrambleRate: 8,
+    font: "robotomono", weight: 700, glyphScale: 1, gap: 0, aspect: 1.85,
+    edges: false, edgeOnly: false, edgeThresh: 0.22, thresh: 0.5,
+    brightness: 0, imgContrast: 0, gamma: 1, saturation: 1, hue: 0, invert: false, levels: 0,
+    dither: "none", ditherAmt: 1,
+    inkMode: "mono", spread: 0.00, spreadAxis: "bright", inkBoost: 1, inkAngle: 90,
+    tone: 0.55, bgMode: "solid", bgAngle: 90, bgImage: 0,
+    glow: 0, scan: 0, scanSize: 3, grain: 0, vignette: 0,
+    splitAmt: 0, splitAngle: 0, splitMode: "rb", beat: 0
+  };
+
+  var LOOKS = [
+    ["TERMINAL", { fg: "#7BE39B", bg: "#050A06", cols: 120, glow: 0.32, scan: 0.14, grain: 0.04, vignette: 0.2 }],
+    ["MATRIX RAIN", { charset: "katakana", fg: "#35FF6B", bg: "#000600", cols: 150, aspect: 1.6, scramble: 0.08, scrambleRate: 5, glow: 0.55, scan: 0.1, grain: 0.05, vignette: 0.3 }],
+    ["NEWSPRINT", { mode: "halftone", fg: "#12100E", bg: "#EFE7D6", cols: 140, aspect: 1, grain: 0.1, imgContrast: 12, tone: 0 }],
+    ["GAME BOY", { mode: "shade", inkMode: "palette", palette: "gameboy", cols: 96, aspect: 1, bg: "#0f380f", glow: 0.12, vignette: 0.18, dither: "bayer", ditherAmt: 0.9, tone: 0 }],
+    ["BRAILLE FINE", { mode: "braille", fg: "#EAF2F8", bg: "#05070A", cols: 150, dither: "floyd", glow: 0.15, vignette: 0.25 }],
+    ["AMBER CRT", { charset: "detailed", fg: "#FF9B21", bg: "#150800", cols: 130, glow: 0.5, scan: 0.24, grain: 0.07, vignette: 0.42, splitAmt: 2 }],
+    ["EDGE SKETCH", { mode: "edges", fg: "#14120F", bg: "#F7F3EA", cols: 160, aspect: 1.4, edgeThresh: 0.22, grain: 0.05 }],
+    ["FRUTIGER GLASS", { charset: "circles", inkMode: "grad", fg: "#BFF1FF", fg2: "#A6E83A", inkAngle: 120, cols: 120, aspect: 1.2, bgMode: "grad", bg: "#02386E", bg2: "#31B6E7", bgAngle: 110, glow: 0.45, vignette: 0.25 }],
+    ["SUNSET SPREAD", { charset: "eighths", inkMode: "spread", fg: "#FF8A3D", spread: 0.62, spreadAxis: "vert", cols: 120, aspect: 1.1, bgMode: "grad", bg: "#1B1033", bg2: "#5C2A5C", bgAngle: 90, glow: 0.3, grain: 0.05, vignette: 0.3 }],
+    ["NEON SPLIT", { charset: "soft", fg: "#8EF0FF", bg: "#05010F", cols: 100, aspect: 1.8, glow: 0.4, scan: 0.08, splitAmt: 9, splitAngle: 0, splitMode: "rb", vignette: 0.35 }],
+    ["DEEP SPREAD", { mode: "braille", inkMode: "spread", fg: "#D5F6FF", spread: 0.5, spreadAxis: "depth", cols: 130, bg: "#050B1E", glow: 0.4, grain: 0.04, vignette: 0.3, beat: 0.35 }],
+    ["PARENT LOOK", { fg: "#EBEBEB", bg: "#000000", cols: 110, aspect: 1.85, tone: 0.55 }]
+  ];
+
+  /* RESET goes here (through LOOKBASE, like a look). The app also sets
+     DEFAULTS.cols to its start column count; reset(cols) does the same. */
+  var RESET = {
+    fg: "#C7C7C7", bg: "#000000", cols: 110, aspect: 1.85,
+    inkMode: "spread", spread: 0.00, spreadAxis: "bright", tone: 0.60
+  };
+
+  function applyLook(V, vals) {
+    var k;
+    for (k in LOOKBASE) if (LOOKBASE.hasOwnProperty(k)) V[k] = LOOKBASE[k];
+    for (k in vals) if (vals.hasOwnProperty(k)) V[k] = vals[k];
+  }
+
+  /* SURPRISE ME. Uses Math.random. Never picks pixelate, edges or emoji. */
+  function randomise(V) {
+    function pick(a) { return a[Math.floor(Math.random() * a.length)]; }
+    applyLook(V, {});
+    V.charset = pick(Object.keys(CHARSETS).filter(function (k) { return k !== "custom"; }));
+    V.mode = pick(["ascii", "ascii", "ascii", "shade", "halftone", "squares", "braille"]);
+    V.cols = 80 + Math.floor(Math.random() * 160);
+    V.aspect = 0.9 + Math.random() * 1.4;
+    V.inkMode = pick(["mono", "spread", "spread", "grad", "palette"]);
+    V.fg = pick(INKS)[1];
+    V.fg2 = pick(INKS)[1];
+    V.palette = pick(Object.keys(PALETTES).filter(function (k) { return k !== "custom"; }));
+    V.spread = 0.2 + Math.random() * 0.7;
+    V.spreadAxis = pick(["bright", "vert", "radial", "depth"]);
+    V.glow = Math.random() * 0.6;
+    V.scan = Math.random() < 0.4 ? Math.random() * 0.3 : 0;
+    V.grain = Math.random() < 0.5 ? Math.random() * 0.2 : 0;
+    V.vignette = Math.random() * 0.45;
+    V.splitAmt = Math.random() < 0.3 ? Math.floor(Math.random() * 8) : 0;
+    V.beat = Math.random() < 0.5 ? Math.random() * 0.6 : 0;
+  }
+
+  /* The app's start column count for a window px wide. */
+  var CAPS = [[480, 100], [960, 150], [Infinity, 300]];
+  function capFor(px) {
+    for (var i = 0; i < CAPS.length; i++) if (px <= CAPS[i][0]) return CAPS[i][1];
+    return CAPS[CAPS.length - 1][1];
+  }
+  function startCols(px) {
+    px = Math.max(120, px || 1024);
+    return Math.max(12, Math.min(capFor(px), Math.floor(px * 0.15)));
+  }
+
+  return {
+    SPECS: SPECS, defaults: defaults, LOOKBASE: LOOKBASE, LOOKS: LOOKS, RESET: RESET,
+    applyLook: applyLook, randomise: randomise, startCols: startCols
+  };
+})();
+
+/* ============================================================================
+   PUBLIC API — AsciifyEngine.create(canvas, options)
+   ----------------------------------------------------------------------------
+   One frame, exactly as the app's ASCIIFY does it:
+     Grid.begin(cols, aspect, W, H)
+     sampleTo(cols, rows, params, aspect) -> lum (Rec.709 luma / 255), rgb
+     depth = 1 for every cell
+     Grid.warp(params)
+     gamma = 1 / max(0.2, params.contrast)
+     Compose.levels(grid, params, t, seed, gamma)
+     Compose.paint(canvas, grid, levels, params, pulse, W / 1280)
+   ========================================================================= */
+function create(canvas, options) {
+  if (!canvas || !canvas.getContext) throw new Error("AsciifyEngine.create needs a <canvas>");
+  options = options || {};
+  var allowGL = options.webgl !== false;
+  var seed = (options.seed == null ? 0x9E3779B9 : options.seed) >>> 0;
+  var src = makeSource();
+  var params = PARAMS.defaults();
+  var gl = null;              /* true/false after the first render */
+
+  function render(t, opts) {
+    var W = canvas.width, H = canvas.height;
+    if (W < 2 || H < 2) return false;
+    var p = params;
+    var gr = Grid.begin(p.cols, p.aspect, W, H);
+    var n = gr.cols * gr.rows;
+    var d = src.sampleTo(gr.cols, gr.rows, p, p.aspect);
+    if (!d) return false;
+    gr.rgb.set(d.subarray(0, n * 4));
+    gr.hasRGB = true;
+    for (var i = 0, q = 0; i < n; i++, q += 4) {
+      gr.lum[i] = (0.2126 * d[q] + 0.7152 * d[q + 1] + 0.0722 * d[q + 2]) / 255;
+      gr.depth[i] = 1;
+    }
+    Grid.warp(p);
+    var gamma = 1 / Math.max(0.2, p.contrast == null ? 1 : p.contrast);
+    var lv = Compose.levels(gr, p, t || 0, seed, gamma);
+    var pulse = (opts && opts.pulse) || 0;
+    gl = Compose.paint(canvas, gr, lv, p, pulse, W / 1280, allowGL);
+    return true;
+  }
+
+  return {
+    params: params,
+    setSource: function (el) { src.setSource(el); },
+    render: render,
+    applyLook: function (name) {
+      for (var i = 0; i < PARAMS.LOOKS.length; i++) {
+        if (PARAMS.LOOKS[i][0] === name) { PARAMS.applyLook(params, PARAMS.LOOKS[i][1]); return true; }
+      }
+      return false;
+    },
+    applyValues: function (vals) { PARAMS.applyLook(params, vals); },
+    reset: function (cols) {
+      var r = {}, k;
+      for (k in PARAMS.RESET) r[k] = PARAMS.RESET[k];
+      if (cols) r.cols = cols;
+      PARAMS.applyLook(params, r);
+    },
+    randomise: function () { PARAMS.randomise(params); },
+    usingWebGL: function () { return gl === true; },
+    grid: function () { return Grid.get(); },     /* the last frame's grid, read-only */
+    destroy: function () { src.setSource(null); GLPaint.drop(canvas); }
+  };
+}
+
+return {
+  create: create,
+  PARAMS: PARAMS.SPECS,
+  LOOKS: PARAMS.LOOKS,
+  LOOKBASE: PARAMS.LOOKBASE, RESET: PARAMS.RESET, applyLook: PARAMS.applyLook, randomise: PARAMS.randomise,
+  get DEFAULTS() { return PARAMS.defaults(); },
+  startCols: PARAMS.startCols,
+  TABLES: {
+    CHARSETS: CHARSETS, PALETTES: PALETTES, FONTS: FONTS, MODES: MODES,
+    EMOJI_SETS: EMOJI_SETS, EMOJI_FONT: EMOJI_FONT, DITHERS: DITHERS,
+    SPREAD_AXES: SPREAD_AXES, INK_MODES: INK_MODES, BG_MODES: BG_MODES,
+    SPLIT_MODES: SPLIT_MODES, INKS: INKS
+  },
+  /* internals, for tests and advanced use */
+  _internal: { Core: Core, Grid: Grid, Ink: Ink, Atlas: Atlas, GLPaint: GLPaint, Compose: Compose, makeSource: makeSource }
+};
+})();
+/* ===== END MODULE: Asciify ===== */
+
 /* ===== MODULE: Fx ===== */
 // Clip effects (§17), ported from neofx. v1.4.0: Time Map. Settings are plain JSON on the clip
 // (clip.effect = { id, kind, on, params }); nothing is rendered when a setting changes: each renderer (the
@@ -3711,8 +5813,17 @@ const Fx = (() => {
       composite: t.composite, look: { tint: false, tintColors: ['#ffffff', '#ff7a00'], tintAmount: 100, ageBrightness: 1 }
     };
   }
-  const KINDS = [['timemap', 'Time Map'], ['slitscan', 'Slit Scan'], ['datamosh', 'Datamosh']];
-  const DEFAULTS = { timemap: timemapDefaults, slitscan: slitDefaults, datamosh: () => Mosh.defaults() };
+  const KINDS = [['timemap', 'Time Map'], ['slitscan', 'Slit Scan'], ['datamosh', 'Datamosh'], ['asciify', 'Asciify']];
+  // Asciify (v1.8, §17.19): the engine's own parameters (Asciify.PARAMS), flat in effect.params. BEAT PULSE is
+  // kept in the settings but not shown (neocut has no beat to feed it yet: placeholder, §16).
+  const DEFAULTS = { timemap: timemapDefaults, slitscan: slitDefaults, datamosh: () => Mosh.defaults(), asciify: () => Asciify.DEFAULTS };
+  const ASCII_SPECS = Asciify.PARAMS.filter(q => q.key !== 'beat');
+  // Every number of Asciify can have keyframes.
+  const ASCII_KEYED = ASCII_SPECS.filter(q => q.type === 'range').map(q => q.key);
+  const ASCII_INT = new Set(ASCII_SPECS.filter(q => q.type === 'range' && q.step >= 1).map(q => q.key));
+  // The 12 looks of the engine, as presets (a look sets LOOKBASE, then its own values: the engine's rule).
+  const LOOK_NAMES = { 'GAME BOY': 'Game Boy', 'AMBER CRT': 'Amber CRT' };
+  const ASCII_PRESETS = Asciify.LOOKS.map(([name, v]) => ({ id: name.toLowerCase().replace(/ /g, '-'), name: LOOK_NAMES[name] || name[0] + name.slice(1).toLowerCase(), s: v }));
   const isMosh = c => !!(c && c.effect && c.effect.on && c.effect.kind === 'datamosh');
   // Mosh in Time Map and Slit Scan (v1.7, §17.9): on, with its encoder look and Refresh in effect.mosh.
   // The Slit Scan Mosh trail needs Time on (neofx).
@@ -3724,7 +5835,7 @@ const Fx = (() => {
   const appliesTo = c => !!c && c.type !== 'audio';
   function make(kind, id) {
     const e = { id, kind, on: true, params: DEFAULTS[kind]() };
-    if (kind !== 'datamosh') e.mosh = moshDefaults();
+    if (kind === 'timemap' || kind === 'slitscan') e.mosh = moshDefaults();
     return e;
   }
 
@@ -3833,12 +5944,13 @@ const Fx = (() => {
     ['moshtrail', 'Mosh trail', m2({ time: true, rate: 2, angle: 90, x: 0.4 }), 0.03],
     ['moshmelttrail', 'Melting trail', m2({ time: true, rate: 1, angle: 0, y: 0.45 }, tint(['#ffffff', '#ff2bd6'], 0.4)), 0.02]
   ].map(([id, name, s, m]) => ({ id, name, s, mosh: m }));
-  const presetsFor = kind => kind === 'slitscan' ? SLIT_PRESETS : kind === 'timemap' ? PRESETS : [];
-  const keyedFor = kind => kind === 'slitscan' ? SLIT_KEYED : kind === 'datamosh' ? [] : KEYED;
+  const presetsFor = kind => kind === 'slitscan' ? SLIT_PRESETS : kind === 'timemap' ? PRESETS : kind === 'asciify' ? ASCII_PRESETS : [];
+  const keyedFor = kind => kind === 'slitscan' ? SLIT_KEYED : kind === 'datamosh' ? [] : kind === 'asciify' ? ASCII_KEYED : KEYED;
   // Apply preset id to effect e: defaults + the preset; Fill and the map file are kept.
   function applyPreset(e, id) {
     const p = presetsFor(e.kind).find(x => x.id === id);
     if (!p) return false;
+    if (e.kind === 'asciify') { Asciify.applyLook(e.params, p.s); return true; }
     const keep = { fill: e.params.fill, mediaId: e.params.map && e.params.map.mediaId };
     e.params = merge(DEFAULTS[e.kind](), p.s);
     e.params.fill = keep.fill;
@@ -4584,7 +6696,10 @@ void main() {
     function drop(id) { const st = states.get(id); if (st) { freeState(st); states.delete(id); } if (mdec) mdec.drop(id); }
 
     // State of clip c, made again when its picture size, depth or source changes.
+    // The clip's own picture: what decides the frames (a new key, a new state).
+    const srcKeyOf = (c, info) => `${c.type}:${c.mediaId}:${c.reversed}:${c.speed}:${c.inPoint}:${c.start}:${info.w}x${info.h}:${c.type === 'text' ? JSON.stringify(c.text) : c.type === 'generator' ? JSON.stringify(c.gen) : ''}`;
     function stateFor(c) {
+      if (c.effect && c.effect.kind === 'asciify') return ascState(c);
       const info = sourceInfo(c);
       if (!info) return null;
       const [W, H] = sizeFor(info);
@@ -4596,7 +6711,7 @@ void main() {
       const maxLayers = Math.min(gl.getParameter(gl.MAX_ARRAY_TEXTURE_LAYERS), STORE_MAX, Math.max(3, Math.floor(budget() / frameBytes)));
       // The delay window, 2 spare slots and AHEAD frames that playback loads before the clock.
       const N = Math.min(maxLayers, Math.max(D, motion) + 3 + AHEAD);
-      const srcKey = `${c.type}:${c.mediaId}:${c.reversed}:${c.speed}:${c.inPoint}:${c.start}:${info.w}x${info.h}:${c.type === 'text' ? JSON.stringify(c.text) : c.type === 'generator' ? JSON.stringify(c.gen) : ''}`;
+      const srcKey = srcKeyOf(c, info);
       const prevKey = prev ? `${prev.id}:${prev.type}:${prev.mediaId}:${prev.reversed}:${prev.speed}:${prev.inPoint}:${prev.start}:${prev.fit}:${prev.flipH}:${prev.flipV}:${JSON.stringify(Keys.params(prev, c.start - 1 / Store.fps()))}:${c.fit}:${c.flipH}:${c.flipV}:${JSON.stringify(Keys.params(c, c.start))}:${c.text ? JSON.stringify(c.text) : ''}:${prev.text ? JSON.stringify(prev.text) : ''}:${prev.gen ? JSON.stringify(prev.gen) : ''}` : '';
       // Slit Scan: the history (one row of line pixels for each frame, row = frame mod rows): the clip's frames
       // and Max age frames before it (Fill), at most 4096 rows and a quarter of the memory budget.
@@ -5035,6 +7150,7 @@ void main() {
 
     // Export (and tests): every frame the effect needs at time t, in order. Waits for them.
     async function prepare(c, t) {
+      if (c.effect.kind === 'asciify') return ascPrepare(c, t);
       if (c.effect.kind === 'datamosh') {
         await Mosh.ready(c);
         const st = moshState(c);
@@ -5069,8 +7185,105 @@ void main() {
     }
     // Preview: start filling the frames for time t (and a few ahead while playing) in the background.
     // onFrame is called after each new frame (the preview draws again).
+    // ---------- Asciify (v1.8, §17.19) ----------
+    // Frame k of the clip (its own picture, upright, at the effect size W x H) is drawn into a 2D canvas; the
+    // engine (one per renderer, for every Asciify clip) turns it into glyphs on its own WebGL canvas, which is
+    // copied into the clip's output texture (premultiplied). The engine runs again only when the frame or a
+    // setting changes. Its scramble clock is the clip's own time (k / fps): the preview and the export agree.
+    let asc = null;
+    const ascEngine = () => asc || (asc = (() => { const cv = document.createElement('canvas'); return { cv, eng: Asciify.create(cv) }; })());
+    function ascState(c) {
+      const info = sourceInfo(c);
+      if (!info) return null;
+      const [W, H] = sizeFor(info);
+      const key = `asc:${W}x${H}:${srcKeyOf(c, info)}|${Store.fps()}`;
+      let st = states.get(c.id);
+      if (st && st.key === key) { st.used = performance.now(); return st; }
+      if (st) freeState(st);
+      const fcan = document.createElement('canvas'); fcan.width = W; fcan.height = H;
+      st = { key, asc: true, W, H, N: 0, D: 0, frames: [], streams: {}, out: target(tex2D(gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, W, H)),
+        fcan, fctx: fcan.getContext('2d'), k: null, outKey: '', cells: null, filling: null, want: null, onFrame: null, used: performance.now(), bytes: W * H * 8 };
+      states.set(c.id, st);
+      return st;
+    }
+    // The CSS font of the glyphs (null: the device's emoji or no glyphs), to load before the engine draws.
+    function ascFont(P) {
+      if (P.mode === 'emoji' || P.mode === 'pixel' || P.mode === 'halftone' || P.mode === 'squares' || P.mode === 'shade') return null;
+      const f = Asciify.TABLES.FONTS[P.font] || Asciify.TABLES.FONTS.robotomono;
+      return `${P.weight || 700} 32px ${f.f}`;
+    }
+    // The settings at timeline time t (keyframes; whole numbers stay whole).
+    function ascParams(c, t) {
+      const P = Object.assign({}, c.effect.params);
+      if (c.keys) for (const k of ASCII_KEYED) if (c.keys['fx.' + k] && c.keys['fx.' + k].length) { const v = value(c, k, t); P[k] = ASCII_INT.has(k) ? Math.round(v) : v; }
+      return P;
+    }
+    // Draw frame k into the state's canvas (upright: rot is the MP4 rotation, as u_rot in the store shader).
+    async function ascLoad(c, st, k) {
+      const pic = await picture(st, c, c.start + k / Store.fps(), 0);
+      if (st.dead) return;
+      const g = st.fctx, W = st.W, H = st.H;
+      g.setTransform(1, 0, 0, 1, 0, 0); g.clearRect(0, 0, W, H);
+      if (pic) {
+        const q = (pic.rot || 0) / 90 | 0, dw = q & 1 ? H : W, dh = q & 1 ? W : H;
+        g.translate(W / 2, H / 2); g.rotate(q * Math.PI / 2);
+        g.drawImage(pic.src, -dw / 2, -dh / 2, dw, dh);
+        g.setTransform(1, 0, 0, 1, 0, 0);
+      }
+      st.k = k; st.outKey = '';
+    }
+    async function ascPrepare(c, t) {
+      const st = ascState(c);
+      if (!st) return;
+      const k = frameOfTime(c, t), f = ascFont(ascParams(c, t));
+      if (f) await document.fonts.load(f, 'Ag@#');
+      if (st.filling) await st.filling;
+      if (st.k !== k) await ascLoad(c, st, k);
+    }
+    function ascPump(c, t, onFrame) {
+      const st = ascState(c);
+      if (!st) return;
+      st.want = frameOfTime(c, t); st.onFrame = onFrame;
+      if (st.filling || st.k === st.want) return;
+      st.filling = (async () => {
+        try {
+          while (!st.dead && st.k !== st.want && c.effect && c.effect.kind === 'asciify') { await ascLoad(c, st, st.want); if (st.onFrame) st.onFrame(); }
+        } catch (e) { console.warn('Asciify frame', e); }
+        finally { st.filling = null; }
+      })();
+    }
+    // The output for time t: the newest loaded frame (the frame at t once it is loaded).
+    function ascOutput(c, t) {
+      const st = ascState(c);
+      if (!st || st.k == null) return null;
+      const fps = Store.fps(), tk = c.start + st.k / fps, P = ascParams(c, tk), f = ascFont(P);
+      if (f && !document.fonts.check(f, 'Ag@#')) {
+        document.fonts.load(f, 'Ag@#').then(() => { if (st.onFrame) st.onFrame(); }, () => {});
+        return null;
+      }
+      const key = st.k + '|' + JSON.stringify(P);
+      if (st.outKey === key) return st.out;
+      const A = ascEngine();
+      if (A.cv.width !== st.W) A.cv.width = st.W;
+      if (A.cv.height !== st.H) A.cv.height = st.H;
+      Object.assign(A.eng.params, P);
+      A.eng.setSource(st.fcan);
+      if (!A.eng.render(st.k / fps)) return null;
+      const g = A.eng.grid();
+      st.cells = [g.cols, g.rows];
+      scratch(() => {
+        gl.bindTexture(gl.TEXTURE_2D, st.out.tex);
+        gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true);
+        gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, gl.RGBA, gl.UNSIGNED_BYTE, A.cv);
+        gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+      });
+      st.outKey = key;
+      return st.out;
+    }
+
     function pump(c, t, playing, onFrame) {
       if (c.effect.kind === 'datamosh') { moshPump(c, t, onFrame); return; }
+      if (c.effect.kind === 'asciify') { ascPump(c, t, onFrame); return; }
       const st = stateFor(c);
       if (!st) return;
       const k = frameOfTime(c, t);
@@ -5399,6 +7612,7 @@ void main() {
     }
     function output(c, t) {
       if (c.effect.kind === 'datamosh') { const st = moshState(c); return st && st.shown ? st.out : null; }
+      if (c.effect.kind === 'asciify') return ascOutput(c, t);
       const st = stateFor(c);
       if (!st) return null;
       if (st.slit) return outputSlit(c, st, t);
@@ -5465,11 +7679,12 @@ void main() {
       for (const [id, st] of states) if (!keep.has(id) && now - st.used > idleMs) drop(id);
       if (mdec) mdec.prune();
     }
-    function dispose() { for (const id of [...states.keys()]) drop(id); if (mdec) { mdec.dispose(); mdec = null; } }
+    function dispose() { for (const id of [...states.keys()]) drop(id); if (mdec) { mdec.dispose(); mdec = null; } if (asc) { asc.eng.destroy(); asc = null; } }
     function info(c) {
       const st = states.get(c.id);
       if (!st) return null;
       if (st.mosh) return { W: st.W, H: st.H, mosh: true, shown: st.shown, mb: Math.round(st.bytes / 1048576) };
+      if (st.asc) return { W: st.W, H: st.H, asc: true, cells: st.cells, k: st.k };
       const o = { W: st.W, H: st.H, N: st.N, D: st.D, limited: st.limited, mb: Math.round(st.bytes / 1048576), stored: [...st.frames].filter(k => k > -0x7fffffff).length };
       if (st.slit) Object.assign(o, { rows: st.slit.H, maxAge: st.slit.maxM, history: st.slit.rowFrame.filter(k => k > -0x7fffffff).length });
       if (st.ms) Object.assign(o, { mosh: true, moshW: st.ms.w, moshH: st.ms.h, cur: st.ms.cur, shown: st.ms.shownK });
@@ -5483,6 +7698,8 @@ void main() {
       gl.readPixels(x, y, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);
       return [...px];
     }
+    // Tests: frame k of an Asciify clip is this canvas.
+    function testAsc(c, k, src) { const st = ascState(c); if (!st) return; st.fctx.clearRect(0, 0, st.W, st.H); st.fctx.drawImage(src, 0, 0, st.W, st.H); st.k = k; st.outKey = ''; }
     function testRows(c) { const st = states.get(c.id); return st && st.slit ? [...st.slit.rowFrame].filter(k => k > -0x7fffffff).sort((a, b) => a - b) : []; }
     // Tests: the moshed picture of frame k of clip c (RGBA at the Mosh size, the first row at the top).
     async function testMosh(c, k) {
@@ -5491,13 +7708,13 @@ void main() {
       return readTarget(st.ms.out.fb, st.ms.w, st.ms.h);
     }
     const testCheckpoints = c => moshDec().checkpoints(c.id);
-    return { testRows, testMosh, testCheckpoints, prepare, prepareMap, pump, output, layerTexture, prune, dispose, drop, info, testWrite, testRead, get states() { return states; } };
+    return { testAsc, testRows, testMosh, testCheckpoints, prepare, prepareMap, pump, output, layerTexture, prune, dispose, drop, info, testWrite, testRead, get states() { return states; } };
   }
 
   return {
     MAPS, MAP_INDEX, CURVES, BLENDS, KINDS, KEYED, SLIT_KEYED, keyedFor, PRESETS, SLIT_PRESETS, presetsFor, RATE_TYPES, MAX_HISTORY, rateAt, distanceTable, ageAt, lineGeometry,
     lineShown: id => linesShown.has(id), setLineShown(id, on) { if (on) linesShown.add(id); else linesShown.delete(id); }, DEFAULTS, appliesTo, make, get, set, isKey, value, mapValue, mapParam,
-    maxDelayOf, applyPreset, isMosh, spliceOn, moshDefaults, moshPending, videoMapFrame, curvePoints, isLinear, fixSteps, dynamicMap, clipBefore, prevMapping, sourceInfo, renderer, curveTable, monotoneCurve
+    ASCII_SPECS, ASCII_KEYED, maxDelayOf, applyPreset, isMosh, spliceOn, moshDefaults, moshPending, videoMapFrame, curvePoints, isLinear, fixSteps, dynamicMap, clipBefore, prevMapping, sourceInfo, renderer, curveTable, monotoneCurve
   };
 })();
 /* ===== END MODULE: Fx ===== */
@@ -8368,6 +10585,7 @@ const Drawer = (() => {
     const kinds = buttonRow(Fx.KINDS.map(([k, label]) => [label, () => { if (k !== E.kind) setEffect(k); }, 'effect.kind:' + k]));
     kinds.dataset.act = 'fx-kind'; kinds.classList.add('fx-kinds');
     if (E.kind === 'datamosh') return moshPanel(c, head, kinds);
+    if (E.kind === 'asciify') return asciifyPanel(c, head, kinds);
     // Presets.
     const pr = document.createElement('label'); pr.className = 'dp-field';
     const prT = document.createElement('span'); prT.textContent = 'Preset';
@@ -8551,6 +10769,74 @@ const Drawer = (() => {
     return fxGroup('splice', 'Mosh', items);
   }
   // Datamosh (§17.10): the look of the encode (neomosh settings), the Mosh size and the proxy.
+  // ---------- Asciify panel (v1.8, §17.19) ----------
+  // Built from the engine's parameter list (Asciify.PARAMS): one control per parameter, in its groups; a
+  // control whose "show" test fails for the current settings is hidden. Numbers can have keyframes.
+  // Labels: the engine's, in sentence case (COLOUR -> color, as the rest of the app).
+  const ASCII_GROUPS = [['SOURCE', 'Source'], ['WARP', 'Warp'], ['IMAGE', 'Image'], ['GLYPH', 'Glyph'], ['COLOUR', 'Color'], ['FX', 'Film effects']];
+  const asciiLabel = l => { const x = l.replace(/COLOUR/g, 'COLOR').toLowerCase(); return x[0].toUpperCase() + x.slice(1); };
+  const ASCII_UNITS = { hue: '°', inkAngle: '°', bgAngle: '°', splitAngle: '°', blur: ' px', gap: ' px', splitAmt: ' px', scanSize: ' px' };
+  function asciifyPanel(c, head, kinds) {
+    const P = c.effect.params, items = [];
+    const add = x => { items.push(x); return x; };
+    const pr = document.createElement('label'); pr.className = 'dp-field';
+    const prT = document.createElement('span'); prT.textContent = 'Preset';
+    const prS = document.createElement('select'); prS.className = 'dp-select'; prS.setAttribute('aria-label', 'Preset');
+    const none = document.createElement('option'); none.value = ''; none.textContent = 'Choose…'; prS.appendChild(none);
+    for (const q of Fx.presetsFor('asciify')) { const o = document.createElement('option'); o.value = q.id; o.textContent = q.name; prS.appendChild(o); }
+    prS.onchange = () => { const id = prS.value; prS.value = ''; if (id) edit(x => { Fx.applyPreset(x.effect, id); for (const k of Object.keys(x.keys)) if (Fx.isKey(k)) delete x.keys[k]; }, 'Preset'); };
+    pr.append(prT, prS);
+    const dropKeys = x => { for (const k of Object.keys(x.keys)) if (Fx.isKey(k)) delete x.keys[k]; };
+    // Surprise me: the engine's random look (placeholder, §16: keep it?).
+    const reset = buttonRow([
+      ['Reset to defaults', () => edit(x => { x.effect.params = Fx.DEFAULTS.asciify(); dropKeys(x); }, 'Reset effect')],
+      ['Surprise me', () => edit(x => { Asciify.randomise(x.effect.params); x.effect.params.beat = 0; dropKeys(x); }, 'Surprise me')]
+    ]);
+    reset.dataset.act = 'asc-reset';
+    const control = q => {
+      const label = asciiLabel(q.label);
+      let it;
+      if (q.type === 'range') {
+        const dec = q.step >= 1 ? 0 : q.step >= 0.1 ? 1 : 2;
+        it = fxSlider(q.key, label, q.min, q.max, dec, ASCII_UNITS[q.key] || '', { keyed: true });
+      } else if (q.type === 'select') {
+        const opts = (typeof q.opts === 'function' ? q.opts(P) : q.opts).map(([v, n]) => [String(v), n]);
+        it = fxSelect(label, q.key, opts, (x, v) => { if (typeof q.def === 'number') pset(x, q.key, +v); });
+      } else if (q.type === 'toggle') it = fxToggle(label, q.key);
+      else {
+        // A color or a text field. Typing your own characters or emoji selects them (the engine app's rule).
+        const w = document.createElement('label'); w.className = 'dp-field';
+        const t = document.createElement('span'); t.textContent = label;
+        const inp = document.createElement('input');
+        inp.type = q.type === 'color' ? 'color' : 'text'; inp.className = q.type === 'color' ? 'dp-color' : 'dp-text'; inp.setAttribute('aria-label', label);
+        if (q.type === 'text') { inp.spellcheck = false; inp.autocomplete = 'off'; }
+        inp.addEventListener('input', () => edit(x => {
+          pset(x, q.key, q.type === 'color' ? inp.value.toUpperCase() : inp.value);
+          if (q.key === 'custom') pset(x, 'charset', 'custom');
+          if (q.key === 'emojiCustom') pset(x, 'emojiSet', 'custom');
+        }, label, false));
+        inp.addEventListener('change', () => Store.commit(label));
+        w.append(t, inp);
+        it = { el: w, update: x => { const v = String(pget(x, q.key)); if (document.activeElement !== inp && inp.value.toLowerCase() !== v.toLowerCase()) inp.value = v; } };
+      }
+      const upd = it.update;
+      return add({ el: it.el, update: x => { setHidden(it.el, !!q.show && !q.show(x.effect.params)); if (upd) upd(x); } });
+    };
+    const groups = ASCII_GROUPS.map(([g, title]) => fxGroup('asc-' + g.toLowerCase(), title, Fx.ASCII_SPECS.filter(q => q.group === g).map(control)));
+    const cells = document.createElement('div'); cells.className = 'dp-note fx-buffer'; cells.dataset.act = 'asc-cells';
+    return {
+      els: [head, kinds, pr, reset, cells, ...groups.map(g => g.el)],
+      update: () => {
+        const x = Store.selectedClip();
+        if (!x || !x.effect || x.effect.kind !== 'asciify') return;
+        pressState([head, kinds]);
+        for (const it of items) it.update(x);
+        const info = Gfx.fx && Gfx.fx.info(x);
+        const t = info && info.cells ? `Grid: ${info.cells[0]} × ${info.cells[1]} cells at ${info.W}×${info.H}` : '';
+        if (cells.textContent !== t) cells.textContent = t;
+      }
+    };
+  }
   function moshPanel(c, head, kinds) {
     const items = [];
     const add = x => { items.push(x); return x; };
@@ -8619,7 +10905,7 @@ const Drawer = (() => {
   const offsetUsed = c => c.effect.kind === 'timemap' && c.effect.params.look.offset > 0 || !!(c.keys && c.keys['fx.look.offset'] && c.keys['fx.look.offset'].length);
   // The panel is built again when the parts that are shown change (§17.11).
   const builderKeys = {
-    effects: c => !c.effect ? 'none' : c.effect.kind === 'datamosh' ? 'datamosh' : c.effect.kind === 'slitscan' ? [c.effect.kind, c.effect.params.time, c.effect.params.rateType, c.effect.params.composite.mode,
+    effects: c => !c.effect ? 'none' : c.effect.kind === 'datamosh' ? 'datamosh' : c.effect.kind === 'asciify' ? 'asciify:' + c.effect.params.kal : c.effect.kind === 'slitscan' ? [c.effect.kind, c.effect.params.time, c.effect.params.rateType, c.effect.params.composite.mode,
       c.effect.params.composite.decay, c.effect.params.look.tint, c.effect.params.look.tintColors.length, !!(c.effect.mosh && c.effect.mosh.on)].join(':') : [c.effect.kind, c.effect.params.map.source, c.effect.params.map.type, c.effect.params.composite.mode,
       c.effect.params.composite.decay, c.effect.params.look.tint, c.effect.params.look.tintColors.length, c.effect.params.map.mediaId, offsetUsed(c), !!(c.effect.mosh && c.effect.mosh.on), Fx.spliceOn(c) ? Mosh.frameCount(c) : 0].join(':')
   };
@@ -11136,7 +13422,7 @@ const Tests = (() => {
       Store.reset();
     });
     test('Fx: Slit Scan model, presets, rate and distance table, line geometry (v1.5)', () => {
-      eq(Fx.KINDS.map(k => k[0]).join(), 'timemap,slitscan,datamosh');
+      eq(Fx.KINDS.map(k => k[0]).join(), 'timemap,slitscan,datamosh,asciify');
       eq(Fx.SLIT_PRESETS.length, 16, 'the 14 Slit Scan presets of neofx and its 2 Mosh trails');
       const e = Fx.make('slitscan', 'fx1');
       eq(e.params.maxAge, 600); eq(e.params.fill, true); eq(e.params.time, true);
@@ -11218,6 +13504,49 @@ const Tests = (() => {
       // A new line empties the history and writes the rows of the stored frames again.
       P.x = 0.25; R.fx.output(c, 3.0);
       eq(R.fx.testRows(c).join(), '8,9,10', 'the rows of the stored frames, written again');
+      R.fx.dispose();
+      const lose = R.gl.getExtension('WEBGL_lose_context'); if (lose) lose.loseContext();
+      Store.reset();
+    });
+    test('Fx: Asciify model, presets, keys, pixels, Clear is transparent (v1.8)', () => {
+      Store.reset();
+      const s = Store.project.settings;
+      Object.assign(s, { width: 128, height: 72, fps: 10, fpsNum: 10, fpsDen: 1 });
+      const e = Fx.make('asciify', 'fx1');
+      eq(e.kind, 'asciify'); ok(!e.mosh, 'no Mosh for Asciify');
+      eq(e.params.font, 'robotomono', 'built-in font by default');
+      eq(Fx.presetsFor('asciify').length, 12, '12 looks');
+      ok(Fx.ASCII_SPECS.every(q => q.key !== 'beat'), 'no beat pulse');
+      ok(Fx.keyedFor('asciify').includes('cols'), 'columns can have keyframes');
+      const before = JSON.stringify(e.params);
+      Fx.applyPreset(e, 'matrix-rain');
+      ok(JSON.stringify(e.params) !== before, 'a preset changes settings');
+      const R = Gfx.create(new OffscreenCanvas(128, 72));
+      ok(R && R.fx, 'renderer'); if (!R) return;
+      const c = Store.addClip(Store.makeClip({ type: 'generator', trackId: 'V1', start: 0, inPoint: 0, outPoint: 2 }));
+      c.effect = Fx.make('asciify', 'fx2');
+      const P = c.effect.params;
+      P.mode = 'pixel'; P.cols = 16;                       // flat cells: no font
+      const cv = new OffscreenCanvas(128, 72), g = cv.getContext('2d');
+      const fill = v => { g.fillStyle = `rgb(${v},${v},${v})`; g.fillRect(0, 0, 128, 72); return cv; };
+      const sum = () => { let a = 0; for (const [x, y] of [[8, 8], [40, 20], [70, 40], [100, 60], [64, 36]]) { const px = R.fx.testRead(c, x, y); a += px[0] + px[1] + px[2]; } return a; };
+      R.fx.testAsc(c, 0, fill(255)); ok(R.fx.output(c, 0), 'output');
+      const white = sum();
+      R.fx.testAsc(c, 0, fill(0)); R.fx.output(c, 0);
+      const black = sum();
+      ok(white > black + 300, `bright picture -> bright cells: ${white} vs ${black}`);
+      ok(R.fx.info(c).cells[0] === 16, 'grid columns');
+      // Same frame, same settings: the same pixels (the output is kept).
+      eq(sum(), black);
+      // Clear background: a black picture shows through (alpha 0 somewhere).
+      P.bgMode = 'none'; P.mode = 'halftone';
+      R.fx.testAsc(c, 0, fill(0)); R.fx.output(c, 0);
+      let a0 = 0; for (let x = 2; x < 128; x += 9) for (let y = 2; y < 72; y += 9) if (R.fx.testRead(c, x, y)[3] === 0) a0++;
+      ok(a0 > 0, 'Clear is transparent');
+      // Keyframed columns: a whole number at any time.
+      Keys.set(c, 'fx.cols', 0, 12, 10); Keys.set(c, 'fx.cols', 1, 40, 10);
+      R.fx.testAsc(c, 5, fill(128)); R.fx.output(c, 0.5);
+      eq(R.fx.info(c).cells[0], 26, 'keyed columns at the middle');
       R.fx.dispose();
       const lose = R.gl.getExtension('WEBGL_lose_context'); if (lose) lose.loseContext();
       Store.reset();
