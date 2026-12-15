@@ -27,12 +27,14 @@
   --c-overlay: rgba(14, 14, 16, 0.92);
   --c-lane: #1a1a1e;
   --c-lane-out: rgba(0, 0, 0, 0.35);
+  /* Clip colours (user decision, v1.6.1): one palette per theme, in tune with its accent and panels. */
   --c-clip-video: #2c4f8a;
   --c-clip-image: #3f5f3a;
   --c-clip-audio: #2f6b63;
   --c-clip-text: #7a4f8a;
   --c-clip-gen: #8a6a2c;
-  --c-wave: rgba(220, 240, 255, 0.75);
+  --c-wave: rgba(237, 237, 237, 0.75);       /* greyscale (user decision): the brightness of the old blue-white */
+  --c-wave-bg: #2a2a2a;                       /* strip under a video clip's waveform: the darkness of the old one, grey */
 
   --font: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
   --fs-s: 12px;
@@ -63,12 +65,18 @@ html[data-theme="os"] {
   --c-app: #000; --c-panel: #1c1c1e; --c-panel-2: #2c2c2e; --c-panel-3: #3a3a3c; --c-line: #38383a;
   --c-text: #fff; --c-text-dim: #8e8e93; --c-lane: #161618; --c-overlay: rgba(28, 28, 30, .95);
   --c-accent: #ffd60a; --c-accent-dim: rgba(255, 214, 10, .18); --c-on-accent: #000; --c-danger: #ff3b30;
+  /* iOS system colours, dimmed: blue, green, teal, indigo, orange. */
+  --c-clip-video: #1e4f8f; --c-clip-image: #2a6b3a; --c-clip-audio: #1f6a70; --c-clip-text: #4b3f8f; --c-clip-gen: #8f5a14;
+  --c-wave-bg: #2a2a2c;
 }
 /* Contrast: white accent, full white text, outlines on the controls. */
 html[data-theme="contrast"] {
   --c-app: #000; --c-panel: #000; --c-panel-2: #000; --c-panel-3: #000; --c-line: rgba(255, 255, 255, .6);
   --c-text: #fff; --c-text-dim: #fff; --c-lane: #0a0a0a; --c-overlay: #000;
   --c-accent: #fff; --c-accent-dim: rgba(255, 255, 255, .24); --c-on-accent: #000; --c-danger: #fff;
+  /* Deep, fully saturated, far apart in hue: white labels and outlines stay readable on all of them. */
+  --c-clip-video: #0040a0; --c-clip-image: #00661f; --c-clip-audio: #006666; --c-clip-text: #6a1aa0; --c-clip-gen: #8a4a00;
+  --c-wave-bg: #1c1c1c;
 }
 html[data-theme="contrast"] .panel, html[data-theme="contrast"] .tl-menu, html[data-theme="contrast"] .clip-menu,
 html[data-theme="contrast"] .job-card { box-shadow: 0 0 0 1.5px #fff; }
@@ -82,7 +90,10 @@ html[data-theme="night"] {
   --c-app: #0d0b09; --c-panel: #1c1814; --c-panel-2: #241f1a; --c-panel-3: #2f2822; --c-line: rgba(255, 226, 196, .10);
   --c-text: #f2e6d8; --c-text-dim: #a8998a; --c-lane: #1f1b17; --c-overlay: rgba(28, 24, 20, .95);
   --c-accent: #e8b27d; --c-accent-dim: rgba(232, 178, 125, .18); --c-on-accent: #1c1814; --c-danger: #d9785a;
-  --c-wave: rgba(255, 236, 214, .75);
+  --c-wave: rgba(238, 238, 238, .75);
+  /* Warm and muted: dusty blue, olive, sage, plum, copper. */
+  --c-clip-video: #46587a; --c-clip-image: #5a6a3c; --c-clip-audio: #3c6a5e; --c-clip-text: #74465e; --c-clip-gen: #8a5a32;
+  --c-wave-bg: #292929;
 }
 @media (prefers-reduced-motion: reduce) {
   :root { --dur-panel: 0ms; }
@@ -506,7 +517,7 @@ html[data-reduce-motion] .fx-group > summary::before { transition: none; }
 
 <script>
 'use strict';
-const APP_VERSION = '1.6.1';
+const APP_VERSION = '1.6.5';
 const MAX_VIDEO_TRACKS = 2;   // §1.1
 const MAX_AUDIO_TRACKS = 4;   // §1.1: start with 2
 
@@ -3530,7 +3541,9 @@ const Mosh = (() => {
     function prune() {
       for (const [pid, p] of sent) if (proxies.get(p.key) !== p) { sent.delete(pid); if (wp) wp.then(x => x.postMessage({ cmd: 'dropProxy', pid })); }
     }
-    return { render, drop, dispose, prune, refKey };
+    // Tests: the checkpoints of clip id in the worker: { frames, bytes (compressed), raw }.
+    const checkpoints = id => call({ cmd: 'cpInfo', sid: id });
+    return { render, drop, dispose, prune, refKey, checkpoints };
   }
 
   function defaults() { return { size: 480, ...LOOK }; }
@@ -6173,7 +6186,7 @@ const Timeline = (() => {
     colors = {
       video: v('--c-clip-video'), image: v('--c-clip-image'), audio: v('--c-clip-audio'), text: v('--c-clip-text'), generator: v('--c-clip-gen'),
       lane: v('--c-lane'), out: v('--c-lane-out'), ruler: v('--c-panel-2'), tick: v('--c-text-dim'),
-      line: v('--c-line'), wave: v('--c-wave'), accent: v('--c-accent'), accentDim: v('--c-accent-dim'), danger: v('--c-danger')
+      line: v('--c-line'), wave: v('--c-wave'), waveBg: v('--c-wave-bg'), accent: v('--c-accent'), accentDim: v('--c-accent-dim'), danger: v('--c-danger')
     };
   }
 
@@ -6389,7 +6402,7 @@ const Timeline = (() => {
     else if (showWave && c.type === 'video' && m && m.hasAudio && !c.audioDetached) wave = Math.max(6, Math.round(size * 0.3));
     if (showThumbs && m && (c.type === 'video' || c.type === 'image')) drawThumbs(c, m, a, b, pos, size - (c.type === 'video' ? wave : 0));
     if (wave && m && m.peaks) {
-      if (c.type === 'video') { g.fillStyle = 'rgba(0,0,0,.45)'; g.fillRect(...R(a, pos + size - wave, len, wave)); }
+      if (c.type === 'video') { g.fillStyle = colors.waveBg; g.fillRect(...R(a, pos + size - wave, len, wave)); }
       drawWave(c, m, a, b, pos + size - wave, wave);
     }
     // Label: name, plus a badge for speed or reverse.
