@@ -796,6 +796,14 @@ Manifest:
 - Run with the URL hash `#test`. Show results in an overlay.
 - Cover: keyframe evaluation, frame snapping, V1 ripple logic, overlap resolution on free tracks, undo/redo, MP4 mux round trip (mux, then demux, compare sample tables), `.neocut` round trip with a small generated media Blob, AAC encoder (§8.7), time stretch (§10.2), autosave write and restore.
 
+### 14.3 Test tools (dev only, `tools/`)
+
+- `check.mjs`: self-tests plus the browser checks of every phase (must pass at each phase).
+- `fuzz.mjs`: random edits with effects, generators and Mosh; project invariants after each step, undo/redo and project-file round trips.
+- `edge.mjs`: effect edge cases, each in a fresh page (tiny clips, reverse/speed with Mosh, changes while a proxy encodes, export after reopening).
+- `emulate-android.mjs`: an Android phone running Opera (Galaxy A54 size, Opera UA and client hints, touch only, 4x CPU throttle, deviceMemory 4, no save-as picker, `navigator.share`). Runs the main flow with touch and prints CPU, heap and layouts per state; `--dark` adds forced dark mode. User decision: keep it for future testing.
+- `ref/asciify-engine-v1.0.0.html`: the reference template for the Asciify effect (user supplied).
+
 ---
 
 ## 15. Phases
