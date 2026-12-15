@@ -274,7 +274,7 @@ Vertical mode (user decision, v1.6.1): the whole track axis is mirrored, the tim
 ### 3.9 Clip visuals
 
 - Video clips: filmstrip thumbnails. Generate them lazily for visible areas and the current zoom. Cache them as `ImageBitmap` at 3 zoom buckets.
-- Clips with audio: waveform strip at the bottom of the clip (min/max peaks).
+- Clips with audio: waveform strip at the bottom of the clip (min/max peaks). The waveform is greyscale (user decision, v1.6.1): light grey lines; on a video clip, on a dark grey strip.
 - Image clips: one repeated thumbnail. Text clips: a colored bar with the first words of the text.
 - Selected clip: keyframe dots at keyframe times (for all parameters, merged).
 - Transitions: a small bow-tie icon over the cut on V1. Tap selects the transition.

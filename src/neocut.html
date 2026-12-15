@@ -32,7 +32,8 @@
   --c-clip-audio: #2f6b63;
   --c-clip-text: #7a4f8a;
   --c-clip-gen: #8a6a2c;
-  --c-wave: rgba(220, 240, 255, 0.75);
+  --c-wave: rgba(237, 237, 237, 0.75);       /* greyscale (user decision): the brightness of the old blue-white */
+  --c-wave-bg: #2a2a2a;                       /* strip under a video clip's waveform: the darkness of the old one, grey */
 
   --font: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
   --fs-s: 12px;
@@ -82,7 +83,7 @@ html[data-theme="night"] {
   --c-app: #0d0b09; --c-panel: #1c1814; --c-panel-2: #241f1a; --c-panel-3: #2f2822; --c-line: rgba(255, 226, 196, .10);
   --c-text: #f2e6d8; --c-text-dim: #a8998a; --c-lane: #1f1b17; --c-overlay: rgba(28, 24, 20, .95);
   --c-accent: #e8b27d; --c-accent-dim: rgba(232, 178, 125, .18); --c-on-accent: #1c1814; --c-danger: #d9785a;
-  --c-wave: rgba(255, 236, 214, .75);
+  --c-wave: rgba(238, 238, 238, .75);
 }
 @media (prefers-reduced-motion: reduce) {
   :root { --dur-panel: 0ms; }
@@ -6173,7 +6174,7 @@ const Timeline = (() => {
     colors = {
       video: v('--c-clip-video'), image: v('--c-clip-image'), audio: v('--c-clip-audio'), text: v('--c-clip-text'), generator: v('--c-clip-gen'),
       lane: v('--c-lane'), out: v('--c-lane-out'), ruler: v('--c-panel-2'), tick: v('--c-text-dim'),
-      line: v('--c-line'), wave: v('--c-wave'), accent: v('--c-accent'), accentDim: v('--c-accent-dim'), danger: v('--c-danger')
+      line: v('--c-line'), wave: v('--c-wave'), waveBg: v('--c-wave-bg'), accent: v('--c-accent'), accentDim: v('--c-accent-dim'), danger: v('--c-danger')
     };
   }
 
@@ -6389,7 +6390,7 @@ const Timeline = (() => {
     else if (showWave && c.type === 'video' && m && m.hasAudio && !c.audioDetached) wave = Math.max(6, Math.round(size * 0.3));
     if (showThumbs && m && (c.type === 'video' || c.type === 'image')) drawThumbs(c, m, a, b, pos, size - (c.type === 'video' ? wave : 0));
     if (wave && m && m.peaks) {
-      if (c.type === 'video') { g.fillStyle = 'rgba(0,0,0,.45)'; g.fillRect(...R(a, pos + size - wave, len, wave)); }
+      if (c.type === 'video') { g.fillStyle = colors.waveBg; g.fillRect(...R(a, pos + size - wave, len, wave)); }
       drawWave(c, m, a, b, pos + size - wave, wave);
     }
     // Label: name, plus a badge for speed or reverse.
