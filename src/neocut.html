@@ -506,7 +506,7 @@ html[data-reduce-motion] .fx-group > summary::before { transition: none; }
 
 <script>
 'use strict';
-const APP_VERSION = '1.6.0';
+const APP_VERSION = '1.6.1';
 const MAX_VIDEO_TRACKS = 2;   // §1.1
 const MAX_AUDIO_TRACKS = 4;   // §1.1: start with 2
 
@@ -6162,6 +6162,8 @@ const Timeline = (() => {
     const mv = gest && gest.mode === 'move' && Store.project.clips.find(x => x.id === gest.clipId);
     const nA = order.filter(t => t.kind === 'audio').length;
     if (mv && mv.type === 'audio' && nA < MAX_AUDIO_TRACKS) order = [...order, { id: 'A' + (nA + 1), kind: 'audio', phantom: true }];
+    // Vertical layout (user decision): the columns mirrored, so V1 is on the left of V2.
+    if (!horiz) order = order.slice().reverse();
     tracks = trackSizes(order, avail, horiz).map(t => ({ ...t, pos: t.pos + ruler() }));
   }
 
@@ -8728,18 +8730,47 @@ const Export = (() => {
     return { blob, frames: N, duration, codec: cfg.codec, audio: audio ? audio.encoder : null, seconds: (performance.now() - t0) / 1000, videoSeconds: tVideo };
   }
 
-  async function save(blob, name, handle) {
-    if (handle) {
-      const w = await handle.createWritable();
-      await blob.stream().pipeTo(w);
-      return 'saved';
+  // Phones and tablets: no save-as picker. Android's picker makes the file at once, then refuses to write
+  // it when the export ends (an empty file was left in the gallery): Download and Share buttons instead.
+  const MOBILE = !!(navigator.userAgentData && navigator.userAgentData.mobile) || /Android|iPhone|iPad|Mobile/.test(navigator.userAgent);
+  // Desktop: the save-as picker, and the file opened for writing at once (while the click still counts), so
+  // the write at the end is allowed. null: download instead. 'cancel': the user closed the picker.
+  async function target(name, types) {
+    if (MOBILE || !window.showSaveFilePicker) return null;
+    let handle;
+    try { handle = await window.showSaveFilePicker({ suggestedName: name, types }); }
+    catch (e) { return e && e.name === 'AbortError' ? 'cancel' : null; }
+    try { return { handle, writable: await handle.createWritable() }; }
+    catch (e) {
+      // The picker made an empty file: take it away (where the browser allows it), then download instead.
+      try { if (handle.remove) await handle.remove(); } catch (e2) { /* left as it is */ }
+      return null;
     }
-    const url = URL.createObjectURL(blob);
+  }
+  // Write blob to the picked file (t), else download it. A file that cannot be written is downloaded.
+  let dl = null;            // the last download link
+  async function save(blob, name, t) {
+    if (t && t.writable) {
+      try { await blob.stream().pipeTo(t.writable); return 'saved'; }
+      catch (e) { try { await t.writable.abort(); } catch (e2) { /* closed */ } }
+    }
+    // The link stays valid for 10 minutes (until the next download): Android's browser can ask first and read
+    // the file only after the tap, and a link freed by then gives an empty file.
+    if (dl) { URL.revokeObjectURL(dl.url); clearTimeout(dl.timer); }
+    const url = URL.createObjectURL(blob instanceof File ? blob : new File([blob], name, { type: blob.type || 'application/octet-stream' }));
+    dl = { url, timer: setTimeout(() => { URL.revokeObjectURL(url); dl = null; }, 600000) };
     const a = document.createElement('a');
     a.href = url; a.download = name;
     document.body.appendChild(a); a.click(); a.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 60000);
     return 'downloaded';
+  }
+  // The system share sheet (on a phone: save to the gallery, or send to an app), where it takes files.
+  function shareable(blob, name) {
+    try { return !!(navigator.canShare && navigator.canShare({ files: [new File([blob], name, { type: blob.type })] })); } catch (e) { return false; }
+  }
+  async function share(blob, name) {
+    try { await navigator.share({ files: [new File([blob], name, { type: blob.type || 'video/mp4' })], title: name }); }
+    catch (e) { if (!e || e.name !== 'AbortError') Env.notice('Share failed: ' + ((e && e.message) || e)); }
   }
 
   let last = null;          // last result (dev checks)
@@ -8771,14 +8802,12 @@ const Export = (() => {
     ]);
     async function start() {
       const bitrate = bitrateFor(q.value, +custom.value, s);
-      let handle = null;
-      if (window.showSaveFilePicker) {
-        try { handle = await window.showSaveFilePicker({ suggestedName: fileName(p), types: [{ description: 'MP4 video', accept: { 'video/mp4': ['.mp4'] } }] }); }
-        catch (e) { if (e && e.name === 'AbortError') return; handle = null; }
-      }
+      const tgt = await target(fileName(p), [{ description: 'MP4 video', accept: { 'video/mp4': ['.mp4'] } }]);
+      if (tgt === 'cancel') return;
       let r;
       try { r = await Jobs.run(d, 'Preparing', job => run(job, { bitrate })); }
       catch (e) {
+        if (tgt && tgt.writable) { try { await tgt.writable.abort(); if (tgt.handle.remove) await tgt.handle.remove(); } catch (e2) { /* left */ } }
         const msg = e && e.message === 'cancelled' ? 'Export cancelled.' : 'Export failed: ' + ((e && e.message) || e);
         const t = document.createElement('p'); t.textContent = msg;
         d.content.replaceChildren(t); d.setActions([['Close', () => d.close(), true]]);
@@ -8786,16 +8815,26 @@ const Export = (() => {
         return;
       }
       last = r;
-      const how = await save(r.blob, fileName(p), handle).catch(e => 'not saved: ' + e.message);
-      const t = document.createElement('p');
-      t.textContent = `Done in ${Jobs.fmt(r.seconds)}: ${r.frames} frames, ${(r.blob.size / 1e6).toFixed(1)} MB${how === 'saved' ? ', saved.' : how === 'downloaded' ? ', downloaded.' : ' (' + how + ').'}`;
-      const again = () => save(r.blob, fileName(p), null);
+      const name = fileName(p), t = document.createElement('p');
+      const done = `Done in ${Jobs.fmt(r.seconds)}: ${r.frames} frames, ${(r.blob.size / 1e6).toFixed(1)} MB`;
+      const acts = [];
+      if (MOBILE) {
+        // On a phone the buttons save it (a tap counts as the user's choice; a download started by the app
+        // after a long export can be blocked). Share: to the gallery or an app.
+        t.textContent = done + '. Download it, or Share to save it to your gallery or send it to an app.';
+        acts.push(['Download', () => save(r.blob, name, null)]);
+        if (shareable(r.blob, name)) acts.push(['Share…', () => share(r.blob, name)]);
+      } else {
+        const how = await save(r.blob, name, tgt).catch(e => 'not saved: ' + e.message);
+        t.textContent = done + (how === 'saved' ? ', saved.' : how === 'downloaded' ? ', downloaded.' : ' (' + how + ').');
+        acts.push(['Download again', () => save(r.blob, name, null)]);
+      }
       d.content.replaceChildren(t);
-      d.setActions([['Download again', again], ['Close', () => d.close(), true]]);
+      d.setActions([...acts, ['Close', () => d.close(), true]]);
     }
   }
 
-  return { open, run, aacEncoder, bitrateFor, fileName, save, audioClips, renderSegment, PRESETS, get last() { return last; } };
+  return { open, run, aacEncoder, bitrateFor, fileName, save, target, share, shareable, MOBILE, audioClips, renderSegment, PRESETS, get last() { return last; } };
 })();
 /* ===== END MODULE: Export ===== */
 
@@ -9169,15 +9208,12 @@ const ProjectIO = (() => {
     upd(); body.unshift(info);
     const d = Jobs.dialog('Save project', body, [['Close', () => d.close()], ['Save', () => go(), true]]);
     async function go() {
-      let handle = null;
-      if (window.showSaveFilePicker) {
-        try { handle = await window.showSaveFilePicker({ suggestedName: fileName(p), types: [{ description: 'neocut project', accept: { 'application/octet-stream': ['.neocut'] } }] }); }
-        catch (e) { if (e && e.name === 'AbortError') return; handle = null; }
-      }
+      const tgt = await Export.target(fileName(p), [{ description: 'neocut project', accept: { 'application/octet-stream': ['.neocut'] } }]);
+      if (tgt === 'cancel') return;
       const blob = build(p, !keep || keep.checked);
       const t = document.createElement('p');
       try {
-        const how = await Export.save(blob, fileName(p), handle);
+        const how = await Export.save(blob, fileName(p), tgt);
         t.textContent = `${how === 'saved' ? 'Saved' : 'Downloaded'}: ${fileName(p)} (${(blob.size / 1e6).toFixed(1)} MB).`;
         last = { ok: true, blob, how };
       } catch (e) {

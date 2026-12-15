@@ -1,7 +1,7 @@
 // Dev check (Playwright): runs self-tests and layout checks on the dist build.
 // Usage: node tools/check.mjs [version]   Screenshots go to $SHOTS (optional).
 import { createRequire } from 'node:module';
-const { chromium } = createRequire(import.meta.url)('playwright');
+const { chromium, devices } = createRequire(import.meta.url)('playwright');
 import { readFileSync, writeFileSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { resolve, join } from 'node:path';
@@ -1672,6 +1672,70 @@ if (+version.split('.')[0] > 1 || (+version.split('.')[0] === 1 && +version.spli
       else console.log(`datamosh chain: the second clip starts on the first one's moshed last frame (${chain.f[67]})`);
     }
     if (errors.length) fail(`${tag}: errors ${errors.join(' | ')}`);
+    await ctx.close();
+  }
+}
+
+// Export saving (v1.6.1): a phone gets no save-as picker, and Download gives the whole file; on desktop the
+// picked file is written; a picked file that cannot be written is removed and the export downloaded.
+// Vertical layout: the track columns are mirrored (V1 left of V2).
+if (+version.split('.')[0] > 1 || (+version.split('.')[0] === 1 && (+version.split('.')[1] > 6 || (+version.split('.')[1] === 6 && +version.split('.')[2] >= 1)))) {
+  const media = readFileSync(resolve('tools/testmedia.js'), 'utf8');
+  const setup = async ctx => {
+    const p = await ctx.newPage();
+    const errors = []; p.on('pageerror', e => errors.push(e.message));
+    await p.goto(full); await p.waitForTimeout(300);
+    await p.addScriptTag({ content: media });
+    await p.evaluate(async () => { Object.assign(Store.project.settings, { width: 640, height: 360 }); Store.commit('x'); await Timeline.importFiles([await __gen({ secs: 1, audio: true })]); });
+    return { p, errors };
+  };
+  const exportNow = async p => {
+    await p.locator('[role="dialog"] button:has-text("Export")').last().click();
+    await p.waitForFunction(() => Export.last && (Export.last.blob || Export.last.error), null, { timeout: 60000 });
+    await p.waitForTimeout(300);
+  };
+  {
+    const ctx = await browser.newContext({ ...devices['Pixel 7'], acceptDownloads: true });
+    const { p, errors } = await setup(ctx);
+    await p.evaluate(() => { window.__picked = 0; window.showSaveFilePicker = async () => { __picked++; throw new Error('picker'); }; Export.open(); });
+    await exportNow(p);
+    const [dl] = await Promise.all([p.waitForEvent('download'), p.locator('[role="dialog"] button:has-text("Download")').click()]);
+    const size = readFileSync(await dl.path()).length, want = await p.evaluate(() => Export.last.blob.size), picked = await p.evaluate(() => __picked);
+    if (!(want > 1000 && size === want && picked === 0)) fail(`phone export: downloaded ${size} of ${want} bytes, picker ${picked}`);
+    else console.log(`phone export: no picker, Download gives the whole file (${size} bytes)`);
+    if (errors.length) fail('phone export errors ' + errors.join(' | '));
+    await ctx.close();
+  }
+  for (const refuse of [false, true]) {
+    const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 }, acceptDownloads: true });
+    const { p, errors } = await setup(ctx);
+    await p.evaluate(refuse => {
+      window.__file = { bytes: 0, removed: false };
+      window.showSaveFilePicker = async () => ({
+        async createWritable() { if (refuse) throw new DOMException('not allowed', 'NotAllowedError'); return new WritableStream({ write(c) { __file.bytes += c.byteLength; } }); },
+        async remove() { __file.removed = true; }
+      });
+      Export.open();
+    }, refuse);
+    const dlP = refuse ? p.waitForEvent('download', { timeout: 60000 }) : null;
+    await exportNow(p);
+    const r = await p.evaluate(() => ({ ...__file, blob: Export.last.blob.size }));
+    if (refuse) {
+      const size = readFileSync(await (await dlP).path()).length;
+      if (!(r.removed && r.bytes === 0 && size === r.blob)) fail(`desktop export, write refused: ${JSON.stringify(r)} downloaded ${size}`);
+      else console.log('desktop export, write refused: the empty file removed, downloaded instead');
+    } else if (!(r.bytes === r.blob && !r.removed)) fail(`desktop export to the picked file: ${JSON.stringify(r)}`);
+    else console.log(`desktop export: written to the picked file (${r.bytes} bytes)`);
+    if (errors.length) fail('desktop export errors ' + errors.join(' | '));
+    await ctx.close();
+  }
+  {
+    const ctx = await browser.newContext({ viewport: { width: 390, height: 844 } });
+    const { p } = await setup(ctx);
+    await p.waitForTimeout(300);
+    const order = await p.evaluate(() => [...document.querySelectorAll('.tl-head')].map(h => [h.textContent.trim().slice(0, 2), h.getBoundingClientRect().left]).sort((a, b) => a[1] - b[1]).map(x => x[0]).join());
+    if (order !== 'V1,V2') fail(`vertical track columns ${order}`);
+    else console.log('vertical layout: V1 left of V2');
     await ctx.close();
   }
 }
