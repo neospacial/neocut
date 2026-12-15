@@ -203,7 +203,7 @@ Top layer first, horizontal mode (top to bottom):
 
 `V2, V1, A1, A2 …`
 
-Vertical mode (user decision, v1.6.1): the same order mirrored, left to right, so V1 is left of V2: `… A2, A1, V1, V2`.
+Vertical mode (user decision, v1.6.1): the whole track axis is mirrored, the timecode ruler with it: left to right `… A2, A1, V1, V2`, then the ruler on the right edge (the + button above it, the playhead marker on it). One mapping does it for drawing and for touch.
 
 - A narrow track header strip shows track names, mute, and hide toggles.
 - Audio tracks exist only while they hold clips. Before each undo step is saved, empty audio tracks are removed and the rest are renumbered (A1, A2 …, in order). There are no add/remove track buttons.

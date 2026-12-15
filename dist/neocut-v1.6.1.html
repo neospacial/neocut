@@ -170,14 +170,14 @@ svg { display: block; }
 #app[data-mode="horizontal"] .tl-playhead { top: 0; bottom: 0; left: 50%; width: var(--playhead-w); margin-left: calc(var(--playhead-w) / -2); }
 #app[data-mode="horizontal"] .tl-playhead::before { top: -5px; left: calc(var(--playhead-w) / 2 - 5px); }
 #app[data-mode="vertical"] .tl-playhead { left: 0; right: 0; top: 50%; height: var(--playhead-w); margin-top: calc(var(--playhead-w) / -2); }
-#app[data-mode="vertical"] .tl-playhead::before { left: -5px; top: calc(var(--playhead-w) / 2 - 5px); }
+#app[data-mode="vertical"] .tl-playhead::before { right: -5px; top: calc(var(--playhead-w) / 2 - 5px); }   /* on the ruler side (mirrored, v1.6.1) */
 .tl-empty {
   position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
   padding: 16px; text-align: center; color: var(--c-text-dim); font-size: var(--fs-s);
   pointer-events: none;
 }
 #app[data-mode="horizontal"] .tl-empty { justify-content: flex-start; padding-left: calc(50% + 60px); }
-#app[data-mode="vertical"] .tl-empty { inset: calc(50% + 52px) 0 0 32px; align-items: flex-start; }
+#app[data-mode="vertical"] .tl-empty { inset: calc(50% + 52px) 32px 0 0; align-items: flex-start; }
 #app:not([data-empty]) .if-empty, #app[data-empty] .if-clips { display: none; }
 
 #preview .stage { touch-action: none; }
@@ -6103,7 +6103,10 @@ const Timeline = (() => {
   // ---------- geometry ----------
   function ruler() { return dims.horiz ? RULER.h : RULER.v; }
   function head() { return dims.horiz ? HEAD.h : HEAD.v; }
-  function R(m, c, ml, cl) { return dims.horiz ? [m, c, ml, cl] : [c, m, cl, ml]; }
+  // Vertical layout (user decision, v1.6.1): the cross axis is mirrored, so the timecode ruler is on the right
+  // edge and the tracks read … A1, V1, V2 from the left. XC: a cross position to x in vertical mode.
+  function XC(c) { return dims.cross - c; }
+  function R(m, c, ml, cl) { return dims.horiz ? [m, c, ml, cl] : [XC(c + cl), m, cl, ml]; }
   function center() { return dims.main / 2; }
   function mainOf(t) { return center() + (t - viewTime) * pxps; }
   function timeAt(m) { return viewTime + (m - center()) / pxps; }
@@ -6174,8 +6177,6 @@ const Timeline = (() => {
     const mv = gest && gest.mode === 'move' && Store.project.clips.find(x => x.id === gest.clipId);
     const nA = order.filter(t => t.kind === 'audio').length;
     if (mv && mv.type === 'audio' && nA < MAX_AUDIO_TRACKS) order = [...order, { id: 'A' + (nA + 1), kind: 'audio', phantom: true }];
-    // Vertical layout (user decision): the columns mirrored, so V1 is on the left of V2.
-    if (!horiz) order = order.slice().reverse();
     tracks = trackSizes(order, avail, horiz).map(t => ({ ...t, pos: t.pos + ruler() }));
   }
 
@@ -6412,7 +6413,7 @@ const Timeline = (() => {
       const lm = Math.max(a, head()) + 4;
       g.font = '600 10px ' + uiFont();
       g.textBaseline = 'top';
-      const [x, y] = R(lm, pos + 3, 0, 0);
+      const [x, y] = dims.horiz ? [lm, pos + 3] : [XC(pos + size) + 3, lm];
       g.fillStyle = 'rgba(0,0,0,.55)';
       const w = g.measureText(label).width;
       g.fillRect(x - 2, y - 1, Math.min(w + 4, dims.horiz ? len : size), 13);
@@ -6442,7 +6443,7 @@ const Timeline = (() => {
         roundRect(...R(a + 1, v1.pos + 1, Math.max(1, b - a - 2), v1.size - 2), 4); g.stroke();
       }
       const t = bowTie(w, v1), r = t.r;
-      const [x, y] = dims.horiz ? [t.x, t.y] : [t.y, t.x];
+      const [x, y] = dims.horiz ? [t.x, t.y] : [XC(t.y), t.x];
       g.beginPath();                               // two triangles meeting at the cut
       if (dims.horiz) { g.moveTo(x - r, y - r * 0.7); g.lineTo(x, y); g.lineTo(x - r, y + r * 0.7); g.closePath();
         g.moveTo(x + r, y - r * 0.7); g.lineTo(x, y); g.lineTo(x + r, y + r * 0.7); g.closePath(); }
@@ -6473,7 +6474,7 @@ const Timeline = (() => {
     for (const t of Keys.times(c)) {
       const m = mainOf(c.start + t);
       if (m < a - 0.5 || m > b + 0.5) continue;      // keys outside the clip range are not drawn
-      const [x, y] = dims.horiz ? [m, cc] : [cc, m];
+      const [x, y] = dims.horiz ? [m, cc] : [XC(cc), m];
       g.beginPath();
       g.moveTo(x, y - r); g.lineTo(x + r, y); g.lineTo(x, y + r); g.lineTo(x - r, y); g.closePath();
       g.fillStyle = colors.accent; g.fill();
@@ -6516,7 +6517,7 @@ const Timeline = (() => {
     for (let k = Math.ceil(t0 / step - 1e-9); k * step <= t1; k++) {
       const t = k * step, m = Math.round(mainOf(t));
       g.fillRect(...R(m, rs - 9, 1, 9));
-      const [x, y] = dims.horiz ? [m + 3, 3] : [3, m + 2];
+      const [x, y] = dims.horiz ? [m + 3, 3] : [XC(rs) + 3, m + 2];
       g.fillText(rulerLabel(t, step, fps), x, y);
     }
     g.fillStyle = colors.line;
@@ -6582,14 +6583,15 @@ const Timeline = (() => {
     headsKey = key;
     const rs = ruler(), hs = head(), s = heads.style;
     if (dims.horiz) Object.assign(s, { left: '0px', top: rs + 'px', width: hs + 'px', height: (dims.cross - rs) + 'px' });
-    else Object.assign(s, { left: rs + 'px', top: '0px', width: (dims.cross - rs) + 'px', height: hs + 'px' });
+    else Object.assign(s, { left: '0px', top: '0px', width: (dims.cross - rs) + 'px', height: hs + 'px' });
     heads.dataset.compact = String(tracks.length && tracks[0].size < 26);
     const frag = document.createDocumentFragment();
     for (const tr of tracks) {
       const t = Store.track(tr.id);
       const el = document.createElement('div');
       el.className = 'tl-head';
-      const [x, y, w, h] = R(0, tr.pos - rs, hs, tr.size);
+      // (Relative to the strip: it starts after the ruler in horizontal mode, at the left edge in vertical.)
+      const [x, y0, w, h] = R(0, tr.pos, hs, tr.size), y = dims.horiz ? y0 - rs : y0;
       Object.assign(el.style, { left: x + 'px', top: y + 'px', width: w + 'px', height: h + 'px' });
       const name = document.createElement('span'); name.textContent = tr.id;
       if (tr.phantom) { el.classList.add('tl-head-new'); name.textContent = 'New'; el.append(name); frag.appendChild(el); continue; }
@@ -6615,7 +6617,9 @@ const Timeline = (() => {
   // The + button fills the corner above the track headers (§3.5, user decision).
   function placeAdd() {
     const [cw, ch] = dims.horiz ? [head(), ruler()] : [ruler(), head()];
-    if (here.style.width !== cw + 'px' || here.style.height !== ch + 'px') Object.assign(here.style, { width: cw + 'px', height: ch + 'px' });
+    // (Vertical: the corner above the ruler, on the right edge.)
+    const side = dims.horiz ? { left: '0px', right: '' } : { left: 'auto', right: '0px' };
+    if (here.style.width !== cw + 'px' || here.style.height !== ch + 'px' || here.style.right !== side.right) Object.assign(here.style, { width: cw + 'px', height: ch + 'px' }, side);
   }
 
   // ---------- add menu (§3.5, user decision) ----------
@@ -6710,7 +6714,7 @@ const Timeline = (() => {
   function initGestures() {
     const pts = new Map();
     let pinch = null, wheelTimer = 0, autoRaf = 0;
-    const local = p => { const r = card.getBoundingClientRect(); const x = p.x - r.left, y = p.y - r.top; return dims.horiz ? { m: x, c: y } : { m: y, c: x }; };
+    const local = p => { const r = card.getBoundingClientRect(); const x = p.x - r.left, y = p.y - r.top; return dims.horiz ? { m: x, c: y } : { m: y, c: XC(x) }; };
     const dist = () => { const [p, q] = [...pts.values()]; return Math.hypot(p.x - q.x, p.y - q.y) || 1; };
     // Right click on a clip (mouse): select it and open the clip menu. No browser menu on the timeline.
     card.addEventListener('contextmenu', e => {
@@ -7029,7 +7033,7 @@ const Timeline = (() => {
   function dropPoint(clientX, clientY) {
     const r = card.getBoundingClientRect();
     if (clientX < r.left || clientX > r.right || clientY < r.top || clientY > r.bottom) return null;
-    const x = clientX - r.left, y = clientY - r.top, m = dims.horiz ? x : y, cr = dims.horiz ? y : x;
+    const x = clientX - r.left, y = clientY - r.top, m = dims.horiz ? x : y, cr = dims.horiz ? y : XC(x);
     const tr = trackAt(cr);
     const id = tr ? tr.id : 'V2';
     if (id !== 'V1' && id !== 'V2') return null;
@@ -7135,7 +7139,7 @@ const Timeline = (() => {
       const tr = Store.project.transitions.find(t => t.id === id), w = tr && Store.transitionWindow(tr), v1 = tracks.find(t => t.id === 'V1');
       if (!w || !v1) return null;
       const b = bowTie(w, v1), r = card.getBoundingClientRect();
-      return dims.horiz ? { x: r.left + b.x, y: r.top + b.y } : { x: r.left + b.y, y: r.top + b.x };
+      return dims.horiz ? { x: r.left + b.x, y: r.top + b.y } : { x: r.left + XC(b.y), y: r.top + b.x };
     },
     laneRect(trackId) {
       const tr = tracks.find(t => t.id === trackId), r = card.getBoundingClientRect();
