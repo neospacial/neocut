@@ -199,9 +199,11 @@ Rules:
 
 ### 3.2 Track order
 
-Top layer first. Horizontal (top to bottom) and vertical (left to right) use the same order:
+Top layer first, horizontal mode (top to bottom):
 
 `V2, V1, A1, A2 …`
+
+Vertical mode (user decision, v1.6.1): the whole track axis is mirrored, the timecode ruler with it: left to right `… A2, A1, V1, V2`, then the ruler on the right edge (the + button above it, the playhead marker on it). One mapping does it for drawing and for touch.
 
 - A narrow track header strip shows track names, mute, and hide toggles.
 - Audio tracks exist only while they hold clips. Before each undo step is saved, empty audio tracks are removed and the rest are renumbered (A1, A2 …, in order). There are no add/remove track buttons.
@@ -530,7 +532,9 @@ At startup and before export, check:
 - Settings: quality preset (Low / Medium / High / Custom bitrate), range (whole project). Resolution and frame rate come from Project settings.
 - Show a progress bar, elapsed time, estimated time left, and a Cancel button.
 - Quality presets (v0.9.0): Low 4, Medium 8, High 16 Mbps at 1080p30, scaled by pixel count and by (fps / 30)^0.75; Custom 0.5–100 Mbps.
-- Where `showSaveFilePicker` exists, the file is chosen when Export is pressed (the picker needs the tap), and the finished file is written to it. Else the file downloads. "Download again" stays available until the dialog closes.
+- Where `showSaveFilePicker` exists on a desktop, the file is chosen when Export is pressed (the picker needs the tap) and opened for writing at once; the finished file is written to it. If it cannot be opened, the empty file is removed and the export downloads instead. Else the file downloads. "Download again" stays available until the dialog closes.
+- **Phones and tablets (v1.6.1):** no picker (on Android it made an empty file in the gallery, then refused the write after the export). When the export is done the dialog has **Download** and, where the browser can share files, **Share…** (the system share sheet: save to the gallery, or send to an app). A download link stays valid for 10 minutes (Android can read it only after its own confirm).
+- The `.neocut` Save follows the same rules.
 - While the dialog is open, editing shortcuts are off.
 
 ### 8.3 Video path (frame accurate)
