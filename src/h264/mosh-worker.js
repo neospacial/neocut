@@ -112,6 +112,10 @@ const splices = new Map();   // sid -> { dec, pid, w, h, key, cur, cps, bytes, p
 const parsed = new Map();    // pid -> Map frame -> record (least recently used first)
 let parsedBytes = 0;
 const PARSED_BYTES = 128 << 20;
+// The step being made may go past PARSED_BYTES (its own records are not dropped while it uses them), up to
+// PARSED_HARD: past that, records go least recently used first (slow, as each is parsed again).
+const PARSED_HARD = 384 << 20;
+let using = null;              // { pid, frames: Set } of the step being made
 function recs(pid, sIdx, mbW, mbH) {
   let m = parsed.get(pid);
   if (!m) parsed.set(pid, m = new Map());
@@ -121,14 +125,24 @@ function recs(pid, sIdx, mbW, mbH) {
   if (!pkt || pkt.type !== 'p') return null;
   r = parsePacket(pkt, mbW, mbH);
   m.set(sIdx, r); parsedBytes += r.bytes;
-  for (const [q, mm] of parsed) {
-    for (const [k, v] of mm) {
-      if (parsedBytes <= PARSED_BYTES) return r;
-      if (q === pid && k === sIdx) continue;
-      mm.delete(k); parsedBytes -= v.bytes;
-    }
-  }
+  if (parsedBytes > PARSED_BYTES) evictParsed(pid, sIdx);
   return r;
+}
+// Make room. Least recently used would drop the records that the next frame needs (a step reads all the
+// frames of its delays, so the one read first is the oldest use, and is read again next step): with
+// more delays than fit, every record would be parsed again each frame. So: records of other proxies
+// first, then this proxy's records that the step does not use, the oldest frame first (going forward,
+// it is needed last, or never).
+function evictParsed(pid, sIdx) {
+  for (const [q, mm] of parsed) {
+    if (q === pid) continue;
+    for (const [k, v] of mm) { if (parsedBytes <= PARSED_BYTES) return; mm.delete(k); parsedBytes -= v.bytes; }
+  }
+  const mm = parsed.get(pid), keep = using && using.pid === pid ? using.frames : null;
+  const ks = [...mm.keys()].filter(k => k !== sIdx && !(keep && keep.has(k))).sort((a, b) => a - b);
+  for (const k of ks) { if (parsedBytes <= PARSED_BYTES) return; parsedBytes -= mm.get(k).bytes; mm.delete(k); }
+  // The step alone is too big: it may go to PARSED_HARD, then least recently used.
+  for (const [k, v] of mm) { if (parsedBytes <= PARSED_HARD) return; if (k === sIdx) continue; mm.delete(k); parsedBytes -= v.bytes; }
 }
 function dropParsed(pid) { const m = parsed.get(pid); if (m) { for (const v of m.values()) parsedBytes -= v.bytes; parsed.delete(pid); } }
 function splice(m) {
@@ -200,7 +214,11 @@ async function sStep(m) {
       }
     }
   }
-  compose(D, D, i => { const sIdx = t - delays[i]; return sIdx >= 1 ? recs(s.pid, sIdx, mbW, mbH) : null; });
+  const frames = new Set();
+  for (let i = 0; i < delays.length; i++) if (t - delays[i] >= 1) frames.add(t - delays[i]);
+  using = { pid: s.pid, frames };
+  try { compose(D, D, i => { const sIdx = t - delays[i]; return sIdx >= 1 ? recs(s.pid, sIdx, mbW, mbH) : null; }); }
+  finally { using = null; }
   if (P && m.refresh > 0) {
     // Refresh: the picture moves a share r toward the plain effect.
     const k = Math.round(Math.min(1, m.refresh) * 256);

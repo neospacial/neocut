@@ -1504,7 +1504,8 @@ if (+version.split('.')[0] > 1 || (+version.split('.')[0] === 1 && +version.spli
     const kind = await p.evaluate(() => { const c = Store.project.clips[0]; return c.effect && c.effect.kind + ':' + c.effect.on; });
     if (kind !== 'slitscan:true') fail(`${tag}: Add effect ${kind}`);
     const groups = await p.evaluate(() => [...document.querySelectorAll('[data-panel="effects"] .fx-group')].map(d => d.dataset.group).join());
-    if (groups !== 'line,time,warp,mix,look') fail(`${tag}: groups ${groups}`);
+    const wantGroups = 'line,time,warp,mix,look' + (+version.split('.')[0] > 1 || +version.split('.')[1] >= 7 ? ',splice' : '');      // the Mosh group from v1.7
+    if (groups !== wantGroups) fail(`${tag}: groups ${groups}`);
     if (shots) await p.screenshot({ path: `${shots}/v${version}-slit-${w}x${h}.png` });
     // Line y 8/360 (row 8.5), angle 0 flipped: scans down. The code row (108.5) is 100 px on: age 10 at 10 px/f.
     await p.evaluate(() => { const P = Store.project.clips[0].effect.params; Object.assign(P, { y: 8 / 360, angle: 0, flip: true, rate: 10 }); Store.commit('fx'); });
