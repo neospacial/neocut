@@ -517,7 +517,7 @@ html[data-reduce-motion] .fx-group > summary::before { transition: none; }
 
 <script>
 'use strict';
-const APP_VERSION = '1.6.1';
+const APP_VERSION = '1.6.5';
 const MAX_VIDEO_TRACKS = 2;   // §1.1
 const MAX_AUDIO_TRACKS = 4;   // §1.1: start with 2
 
@@ -3541,7 +3541,9 @@ const Mosh = (() => {
     function prune() {
       for (const [pid, p] of sent) if (proxies.get(p.key) !== p) { sent.delete(pid); if (wp) wp.then(x => x.postMessage({ cmd: 'dropProxy', pid })); }
     }
-    return { render, drop, dispose, prune, refKey };
+    // Tests: the checkpoints of clip id in the worker: { frames, bytes (compressed), raw }.
+    const checkpoints = id => call({ cmd: 'cpInfo', sid: id });
+    return { render, drop, dispose, prune, refKey, checkpoints };
   }
 
   function defaults() { return { size: 480, ...LOOK }; }

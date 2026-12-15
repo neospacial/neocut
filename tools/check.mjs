@@ -1740,6 +1740,37 @@ if (+version.split('.')[0] > 1 || (+version.split('.')[0] === 1 && (+version.spl
   }
 }
 
+// Mosh checkpoints compressed (v1.6.5): a 6 s Datamosh clip decoded in order keeps a checkpoint every 30 frames,
+// smaller than the raw pictures; seeks back and forth give the same pixels as decoding in order.
+{
+  const [a, b, c] = version.split('.').map(Number);
+  if (a > 1 || (a === 1 && (b > 6 || (b === 6 && c >= 5)))) {
+    const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+    const p = await ctx.newPage();
+    const errors = []; p.on('pageerror', e => errors.push(e.message)); p.on('console', m => { if (m.type() === 'error') errors.push(m.text()); });
+    await p.goto(full); await p.waitForTimeout(300);
+    await p.addScriptTag({ content: readFileSync(resolve('tools/testmedia.js'), 'utf8') });
+    const r = await p.evaluate(async () => {
+      Object.assign(Store.project.settings, { width: 640, height: 360 }); Store.commit('x');
+      await Timeline.importFiles([await __gen({ secs: 6, audio: false })]);
+      const c = Store.project.clips[0]; c.effect = Fx.make('datamosh', 'm'); Store.commit('m');
+      await Mosh.ready(c);
+      const dec = Mosh.decoder(), sum = r => { let s = 0; const u = new Uint8Array(r.rgba); for (let i = 0; i < u.length; i += 61) s = (s * 31 + u[i]) >>> 0; return s; };
+      const seq = [];
+      for (let k = 0; k < 180; k++) seq.push(sum(await dec.render(c, k)));
+      const info = await dec.checkpoints(c.id);
+      const seeks = [];
+      for (const k of [95, 31, 150, 0, 61, 179, 7]) seeks.push(sum(await dec.render(c, k)) === seq[k]);
+      dec.dispose();
+      return { frames: info.frames.join(), bytes: info.bytes, raw: info.raw, seeks };
+    });
+    if (r.frames !== '0,30,60,90,120,150' || !(r.bytes < r.raw / 2) || !r.seeks.every(Boolean)) fail(`mosh checkpoints ${JSON.stringify(r)}`);
+    else console.log(`mosh checkpoints: ${r.frames}, ${Math.round(r.bytes / 1024)} KB compressed (raw ${Math.round(r.raw / 1024)} KB); seeks exact`);
+    if (errors.length) fail('mosh checkpoints errors ' + errors.join(' | '));
+    await ctx.close();
+  }
+}
+
 // Error screen when a feature is missing.
 {
   const ctx = await browser.newContext();
