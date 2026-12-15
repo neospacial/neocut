@@ -1760,6 +1760,7 @@ const Codec = (() => {
       return k;
     }
     async frameAt(sec) {
+      if (this.closed) return null;                    // closed (its clip left the preview): nothing more
       const T = Math.round(sec * 1e6) + 1000;          // 1 ms tolerance (float time vs µs timestamps)
       const k = this.keyFor(T);
       const heldTs = this.held ? this.held.timestamp : -Infinity;
@@ -1771,6 +1772,7 @@ const Codec = (() => {
         this.open(k);
       }
       for (;;) {
+        if (this.closed) return null;
         if (this.error) throw this.error;
         while (this.queue.length && this.queue[0].timestamp <= T) {
           const f = this.queue.shift();
@@ -1784,21 +1786,25 @@ const Codec = (() => {
           while (this.feed < this.tr.n && fed < 6 && this.dec.decodeQueueSize < 8) {
             const i = this.feed++;
             const data = await this.reader.read(this.tr.offset[i], this.tr.size[i], runEnd(this.tr, i));
+            if (this.closed) return null;                // closed while it read
             this.dec.decode(new EncodedVideoChunk({ type: this.tr.key[i] ? 'key' : 'delta', timestamp: this.pts[i], data }));
             fed++;
           }
           if (!fed || this.dec.decodeQueueSize > 0) await this.sleep();
         } else {
           await this.dec.flush().catch(e => { this.error = this.error || e; });
+          if (this.closed) return null;
           this.flushed = true;
         }
       }
     }
     close() {
+      this.closed = true;
       if (this.dec && this.dec.state !== 'closed') this.dec.close();
       for (const f of this.queue) f.close();
       this.queue = [];
       if (this.held) { this.held.close(); this.held = null; }
+      this.poke();
     }
   }
 
@@ -3397,7 +3403,7 @@ const Mosh = (() => {
     if (p) { p.used = performance.now(); return p; }
     if (!start) return null;
     const info = Fx.sourceInfo(c), [w, h] = dims(info.w, info.h, paramsOf(c).size);
-    p = { key, pid: nextPid++, w, h, n: frameCount(c), pkts: [], count: 0, done: false, error: null, bytes: 0, used: performance.now(), job: null, cancelled: false };
+    p = { key, pid: nextPid++, mediaId: c.mediaId || null, w, h, n: frameCount(c), pkts: [], count: 0, done: false, error: null, bytes: 0, used: performance.now(), job: null, cancelled: false };
     proxies.set(key, p);
     p.job = encode(p, JSON.parse(JSON.stringify(c)), lookOf(paramsOf(c))).finally(() => { p.job = null; evict(); emit(); });
     emit();
@@ -3570,6 +3576,12 @@ const Mosh = (() => {
     const checkpoints = id => call({ cmd: 'cpInfo', sid: sidOf(id) });
     return { render, splice, drop, dispose, prune, refKey, checkpoints };
   }
+
+  // Proxies of media that left, and all of them with a new or opened project: their packets leave the
+  // decode worker (and the worker closes when none is left).
+  function dropWhere(test) { for (const p of [...proxies.values()]) if (test(p)) { if (p.job) p.cancelled = true; else forget(p); } }
+  Media.on((kind, m) => { if (kind === 'remove') dropWhere(p => p.mediaId === m.id); });
+  Store.on(ev => { if (ev === 'reset' || ev === 'load') dropWhere(() => true); });
 
   function defaults() { return { size: 480, ...LOOK }; }
   return {
@@ -5073,7 +5085,8 @@ void main() {
         try {
           const complete = j => has(st, j) && !needed(c, st, j).length;
           for (;;) {
-            if (st.dead) return;
+            // Gone, or the clip's effect changed under it (its new state takes over at the next pump).
+            if (st.dead || !c.effect || c.effect.kind !== 'timemap') return;
             const kk = st.want, last = Math.max(0, Math.ceil((Store.clipEnd(c) - c.start) * Store.fps()) - 1);
             if (c.effect.params.map.source === 'video' && !(st.mapFrames && st.mapFrames.has(kk))) { await prepareMap(c, st, kk); if (st.onFrame) st.onFrame(); }
             let target, list;
@@ -5114,7 +5127,7 @@ void main() {
       const run = (async () => {
         try {
           for (;;) {
-            if (st.dead) return;
+            if (st.dead || !c.effect || c.effect.kind !== 'slitscan') return;
             slitSync(c, st);
             const kk = st.want, last = Math.max(0, Math.ceil((Store.clipEnd(c) - c.start) * Store.fps()) - 1);
             if (!st.playing) {
