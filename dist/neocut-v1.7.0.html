@@ -3375,7 +3375,8 @@ const Mosh = (() => {
 
   // ---------- proxies ----------
   // A proxy is the encode of one clip's frames (its media, in-point, speed, direction, length, frame rate,
-  // Mosh size and look). { key, w, h, n, pkts, done, error, bytes, used, job, listeners }
+  // Mosh size and look). { key, w, h, n, pkts, count, done, error, bytes, used, job }. pkts: while it encodes; once it is
+  // made, its packets are in the decode worker only (handOver).
   const proxies = new Map();
   let nextPid = 1;
   function proxyKey(c) {
@@ -3395,7 +3396,7 @@ const Mosh = (() => {
     for (const p of [...proxies.values()].sort((a, b) => a.used - b.used)) {
       if (total <= CACHE_BYTES) break;
       if (keep.has(p.key) || p.job) continue;
-      total -= p.bytes; proxies.delete(p.key);
+      total -= p.bytes; forget(p);
     }
   }
   // The proxy of clip c: started in the background if there is none. ({ ...proxy } or null.)
@@ -3406,7 +3407,7 @@ const Mosh = (() => {
     if (p) { p.used = performance.now(); return p; }
     if (!start) return null;
     const info = Fx.sourceInfo(c), [w, h] = dims(info.w, info.h, paramsOf(c).size);
-    p = { key, pid: nextPid++, w, h, n: frameCount(c), pkts: [], done: false, error: null, bytes: 0, used: performance.now(), job: null, cancelled: false };
+    p = { key, pid: nextPid++, w, h, n: frameCount(c), pkts: [], count: 0, done: false, error: null, bytes: 0, used: performance.now(), job: null, cancelled: false };
     proxies.set(key, p);
     p.job = encode(p, JSON.parse(JSON.stringify(c)), lookOf(paramsOf(c))).finally(() => { p.job = null; evict(); emit(); });
     emit();
@@ -3434,13 +3435,14 @@ const Mosh = (() => {
         w.postMessage({ cmd: 'encFrame', index: k, rgba: rgba.buffer }, [rgba.buffer]);
         // One frame ahead: the next picture is decoded while this one encodes.
         const pkt = await got;
-        p.pkts[k] = pkt; p.bytes += pkt.bits.byteLength + 32;
+        p.pkts[k] = pkt; p.count++; p.bytes += pkt.bits.byteLength + 32;
         if (performance.now() - last > 150) { last = performance.now(); emit(); }
       }
+      handOver(p);
       p.done = true;
     } catch (e) {
       p.error = p.cancelled ? 'cancelled' : String(e.message || e);
-      proxies.delete(p.key);
+      proxies.delete(p.key); p.pkts = null;
       if (!p.cancelled) console.warn('Mosh proxy', e);
     } finally {
       w.terminate();
@@ -3460,26 +3462,41 @@ const Mosh = (() => {
     const p = proxy(c, false);
     if (!p) return { state: 'none' };
     if (p.done) return { state: 'ready', frames: p.n };
-    return { state: 'encoding', done: p.pkts.filter(Boolean).length, frames: p.n };
+    return { state: 'encoding', done: p.count, frames: p.n };
   }
 
-  // ---------- decoding (one decoder per renderer) ----------
-  // A decoder: { render(c, k) -> RGBA of frame k of Datamosh clip c, at its Mosh size }.
+  // ---------- decoding ----------
+  // One decode worker for the page (v1.7): it holds the only copy of each proxy's packets (moved there when
+  // the proxy is made). Every renderer's decoder talks to it; their sessions are named "decoder:clip".
+  let hubP = null, hubReq = 1, nextDid = 1;
+  const hubPending = new Map();                      // req -> { r, did }
+  function hub() {
+    if (!hubP) hubP = worker().then(x => {
+      x.onmessage = e => { const m = e.data, q = hubPending.get(m.req); if (q) { hubPending.delete(m.req); q.r(m); } };
+      return x;
+    });
+    return hubP;
+  }
+  const hubCall = (did, msg, transfer) => hub().then(x => new Promise(r => { const id = hubReq++; hubPending.set(id, { r, did }); x.postMessage({ ...msg, req: id }, transfer || []); }));
+  const hubPost = msg => { if (hubP) hubP.then(x => x.postMessage(msg)); };
+  // The packets of a made proxy go to the decode worker, moved (not copied): the page keeps none.
+  function handOver(p) {
+    const pkts = p.pkts, bufs = [...new Set(pkts.map(x => x.bits.buffer))];
+    p.pkts = null;
+    hub().then(x => x.postMessage({ cmd: 'packets', pid: p.pid, from: 0, pkts }, bufs));
+  }
+  // A proxy that is no longer kept: its packets go from the worker; with no proxy left, the worker goes.
+  function forget(p) {
+    proxies.delete(p.key);
+    if (p.done) hubPost({ cmd: 'dropProxy', pid: p.pid });
+    if (!proxies.size && !hubPending.size && hubP) { hubP.then(x => x.terminate()); hubP = null; }
+  }
+  // A decoder (one per renderer): { render(c, k) -> RGBA of frame k of Datamosh clip c, at its Mosh size }.
   function decoder() {
-    let wp = null, req = 1;
-    const pending = new Map(), sent = new Map();     // pid -> packets sent
+    const did = nextDid++, used = new Set();          // clip ids with a session in the worker
     const refs = new Map();                          // clip id -> { key, rgba }
-    async function w() {
-      if (!wp) wp = worker().then(x => {
-        x.onmessage = e => { const m = e.data, r = pending.get(m.req); if (r) { pending.delete(m.req); r(m); } };
-        return x;
-      });
-      return wp;
-    }
-    async function call(msg, transfer) {
-      const x = await w(), id = req++;
-      return new Promise(r => { pending.set(id, r); x.postMessage({ ...msg, req: id }, transfer || []); });
-    }
+    const sidOf = id => did + ':' + id;
+    const call = (msg, transfer) => hubCall(did, msg, transfer);
     // The name of clip c's reference, without its pixels: the cut, the clip before and (moshed) its own.
     function refKey(c, depth = 0) {
       const prev = Fx.clipBefore(c), fps = Store.fps();
@@ -3530,20 +3547,19 @@ const Mosh = (() => {
       if (!r || r.key !== key) { r = { key, rgba: reference(c, p, depth) }; refs.set(c.id, r); r.rgba.catch(() => { if (refs.get(c.id) === r) refs.delete(c.id); }); }
       return r.rgba;
     }
-    async function send(p) { if (!sent.has(p.pid)) { (await w()).postMessage({ cmd: 'packets', pid: p.pid, from: 0, pkts: p.pkts }); sent.set(p.pid, p); } }
     // A splice message (v1.7) for clip c on proxy p (made): its session is the clip's id.
     async function splice(c, p, msg, transfer) {
-      await send(p);
-      const m = await call({ ...msg, sid: c.id, pid: p.pid, w: p.w, h: p.h }, transfer);
+      used.add(c.id);
+      const m = await call({ ...msg, sid: sidOf(c.id), pid: p.pid, w: p.w, h: p.h }, transfer);
       if (m.cmd === 'error') throw new Error('Mosh: ' + m.message);
       return m;
     }
     // Frame k of Datamosh clip c: { rgba, w, h, key } (key: the reference and proxy it came from).
     async function render(c, k, depth = 0) {
       const p = await ready(c);
-      await send(p);
+      used.add(c.id);
       const key = p.key + '|' + refKey(c, depth), kk = Math.min(k, p.n - 1);
-      const msg = { cmd: 'render', sid: c.id, pid: p.pid, w: p.w, h: p.h, refKey: key, ref: null, off: 0, k: kk, budget: 48 << 20 };
+      const msg = { cmd: 'render', sid: sidOf(c.id), pid: p.pid, w: p.w, h: p.h, refKey: key, ref: null, off: 0, k: kk, budget: 48 << 20 };
       let m = await call(msg);
       if (m.cmd === 'need' && m.what === 'ref') {
         const copy = (await refPixels(c, p, key, depth)).slice();
@@ -3552,19 +3568,16 @@ const Mosh = (() => {
       if (m.cmd !== 'frame') throw new Error(m.message || 'Datamosh: ' + m.what);
       return { rgba: m.rgba, w: p.w, h: p.h, key, k: kk };
     }
-    function drop(id) { refs.delete(id); if (wp) wp.then(x => x.postMessage({ cmd: 'drop', sid: id })); }
+    function drop(id) { refs.delete(id); if (used.delete(id)) hubPost({ cmd: 'drop', sid: sidOf(id) }); }
     function dispose() {
-      if (wp) wp.then(x => x.terminate());
-      wp = null; refs.clear(); sent.clear();
-      for (const r of pending.values()) r({ cmd: 'error', message: 'closed' });
-      pending.clear();
+      for (const id of used) hubPost({ cmd: 'drop', sid: sidOf(id) });
+      used.clear(); refs.clear();
+      for (const [id, q] of hubPending) if (q.did === did) { hubPending.delete(id); q.r({ cmd: 'error', message: 'closed' }); }
     }
-    // Packets of proxies that are no longer cached go from the worker too.
-    function prune() {
-      for (const [pid, p] of sent) if (proxies.get(p.key) !== p) { sent.delete(pid); if (wp) wp.then(x => x.postMessage({ cmd: 'dropProxy', pid })); }
-    }
+    // (Packets of proxies no longer kept leave the worker in forget().)
+    function prune() {}
     // Tests: the checkpoints of clip id in the worker: { frames, bytes (compressed), raw }.
-    const checkpoints = id => call({ cmd: 'cpInfo', sid: id });
+    const checkpoints = id => call({ cmd: 'cpInfo', sid: sidOf(id) });
     return { render, splice, drop, dispose, prune, refKey, checkpoints };
   }
 
