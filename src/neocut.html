@@ -27,6 +27,7 @@
   --c-overlay: rgba(14, 14, 16, 0.92);
   --c-lane: #1a1a1e;
   --c-lane-out: rgba(0, 0, 0, 0.35);
+  /* Clip colours (user decision, v1.6.1): one palette per theme, in tune with its accent and panels. */
   --c-clip-video: #2c4f8a;
   --c-clip-image: #3f5f3a;
   --c-clip-audio: #2f6b63;
@@ -64,12 +65,18 @@ html[data-theme="os"] {
   --c-app: #000; --c-panel: #1c1c1e; --c-panel-2: #2c2c2e; --c-panel-3: #3a3a3c; --c-line: #38383a;
   --c-text: #fff; --c-text-dim: #8e8e93; --c-lane: #161618; --c-overlay: rgba(28, 28, 30, .95);
   --c-accent: #ffd60a; --c-accent-dim: rgba(255, 214, 10, .18); --c-on-accent: #000; --c-danger: #ff3b30;
+  /* iOS system colours, dimmed: blue, green, teal, indigo, orange. */
+  --c-clip-video: #1e4f8f; --c-clip-image: #2a6b3a; --c-clip-audio: #1f6a70; --c-clip-text: #4b3f8f; --c-clip-gen: #8f5a14;
+  --c-wave-bg: #2a2a2c;
 }
 /* Contrast: white accent, full white text, outlines on the controls. */
 html[data-theme="contrast"] {
   --c-app: #000; --c-panel: #000; --c-panel-2: #000; --c-panel-3: #000; --c-line: rgba(255, 255, 255, .6);
   --c-text: #fff; --c-text-dim: #fff; --c-lane: #0a0a0a; --c-overlay: #000;
   --c-accent: #fff; --c-accent-dim: rgba(255, 255, 255, .24); --c-on-accent: #000; --c-danger: #fff;
+  /* Deep, fully saturated, far apart in hue: white labels and outlines stay readable on all of them. */
+  --c-clip-video: #0040a0; --c-clip-image: #00661f; --c-clip-audio: #006666; --c-clip-text: #6a1aa0; --c-clip-gen: #8a4a00;
+  --c-wave-bg: #1c1c1c;
 }
 html[data-theme="contrast"] .panel, html[data-theme="contrast"] .tl-menu, html[data-theme="contrast"] .clip-menu,
 html[data-theme="contrast"] .job-card { box-shadow: 0 0 0 1.5px #fff; }
@@ -84,6 +91,9 @@ html[data-theme="night"] {
   --c-text: #f2e6d8; --c-text-dim: #a8998a; --c-lane: #1f1b17; --c-overlay: rgba(28, 24, 20, .95);
   --c-accent: #e8b27d; --c-accent-dim: rgba(232, 178, 125, .18); --c-on-accent: #1c1814; --c-danger: #d9785a;
   --c-wave: rgba(238, 238, 238, .75);
+  /* Warm and muted: dusty blue, olive, sage, plum, copper. */
+  --c-clip-video: #46587a; --c-clip-image: #5a6a3c; --c-clip-audio: #3c6a5e; --c-clip-text: #74465e; --c-clip-gen: #8a5a32;
+  --c-wave-bg: #292929;
 }
 @media (prefers-reduced-motion: reduce) {
   :root { --dur-panel: 0ms; }
