@@ -1867,6 +1867,56 @@ if (+version.split('.')[0] > 1 || (+version.split('.')[0] === 1 && +version.spli
   }
 }
 
+// Effects stack into Datamosh (v1.8.1): a Datamosh clip after a Time Map clip starts from the Time Map's last
+// picture (its 10-frame delay), after an Asciify clip from the ASCII picture; preview = export; the reference
+// is kept when scrubbing away and back, and remade when the clip before changes.
+if (+version.split('.')[0] > 1 || (+version.split('.')[0] === 1 && (+version.split('.')[1] > 8 || (+version.split('.')[1] === 8 && +version.split('.')[2] >= 1)))) {
+  const media = readFileSync(resolve('tools/testmedia.js'), 'utf8');
+  const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+  const p = await ctx.newPage();
+  const errors = []; p.on('pageerror', e => errors.push(e.message)); p.on('console', m => { if (m.type() === 'error') errors.push(m.text()); });
+  await p.goto(full); await p.waitForTimeout(300);
+  await p.addScriptTag({ content: media });
+  const r = await p.evaluate(async () => {
+    Object.assign(Store.project.settings, { width: 640, height: 360 }); Store.commit('x');
+    await Timeline.importFiles([await __gen({ secs: 3, audio: false })]);
+    const a = Store.project.clips[0]; a.outPoint = 1.5;
+    a.effect = Fx.make('timemap', 'ea'); Object.assign(a.effect.params, { maxDelay: 10, frameBlend: false });
+    a.effect.params.map.type = 'corners'; a.effect.params.map.params = { corners: { tl: 1, tr: 1, bl: 1, br: 1 } };
+    const b = Store.makeClip({ type: 'video', mediaId: a.mediaId, trackId: 'V1', start: 1.5, inPoint: 1.5, outPoint: 3 });
+    b.effect = Fx.make('datamosh', 'eb'); Store.project.clips.push(b); Store.commit('b');
+    const ex = async () => (await __analyze((await Export.run({ cancelled: false, progress() {} }, { bitrate: 4e6 })).blob)).frames.map(f => f.code);
+    const out = {};
+    out.tm = (await ex()).slice(43, 47);                          // 33 34 | 34 (the Time Map's last picture)
+    // Preview: seek onto the Datamosh clip, away, and back: the same reference entry (not made again).
+    const sh = async t => { Engine.setTime(t); for (let i = 0; i < 100; i++) { await new Promise(r => setTimeout(r, 50)); const st = Gfx.fx.states.get(b.id); if (st && st.shown && st.shown.startsWith(Math.round((t - 1.5) * 30) + '|') && !st.filling) break; } };
+    await sh(1.5);
+    const e1 = [...Mosh.refs.values()];
+    await sh(0.3); await sh(2.5); await sh(1.5);
+    const e2 = [...Mosh.refs.values()];
+    out.kept = e1.length > 0 && e1.every(x => e2.includes(x));
+    // The clip before changes (Max delay 5): a new reference.
+    a.effect.params.maxDelay = 5; Store.commit('d5');
+    out.d5 = (await ex()).slice(44, 46);                          // 39 | 39
+    // Asciify before (Pixelate, inverted): the reference is the inverted picture of frame 44.
+    a.effect = Fx.make('asciify', 'ec'); Object.assign(a.effect.params, { mode: 'pixel', cols: 140, invert: true }); Store.commit('asc');
+    out.asc = (await ex()).slice(44, 46);                         // 83 | 83 (127 - 44)
+    out.hidden = Fx.hiddenOpen;
+    await new Promise(r => setTimeout(r, 5500));
+    out.hiddenLater = Fx.hiddenOpen;
+    return out;
+  });
+  const okTm = r.tm[0] === 33 && r.tm[1] === 34 && r.tm[2] === 34;
+  if (!okTm) fail(`stack: Time Map then Datamosh ${r.tm}`);
+  if (!r.kept) fail('stack: the reference was made again after scrubbing');
+  if (!(r.d5[0] === 39 && r.d5[1] === 39)) fail(`stack: changed clip before ${r.d5}`);
+  if (!(r.asc[0] === 83 && r.asc[1] === 83)) fail(`stack: Asciify then Datamosh ${r.asc}`);
+  if (r.hiddenLater) fail('stack: the hidden renderer stays open');
+  console.log(`stack: Datamosh after Time Map starts on its picture (${r.tm}), after a change (${r.d5}), after Asciify (${r.asc}); reference kept across scrubbing; hidden renderer closes`);
+  if (errors.length) fail(`stack: errors ${errors.join(' | ')}`);
+  await ctx.close();
+}
+
 // Export saving (v1.6.1): a phone gets no save-as picker, and Download gives the whole file; on desktop the
 // picked file is written; a picked file that cannot be written is removed and the export downloaded.
 // Vertical layout: the track columns are mirrored (V1 left of V2).

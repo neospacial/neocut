@@ -517,7 +517,7 @@ html[data-reduce-motion] .fx-group > summary::before { transition: none; }
 
 <script>
 'use strict';
-const APP_VERSION = '1.8.0';
+const APP_VERSION = '1.8.1';
 const MAX_VIDEO_TRACKS = 2;   // §1.1
 const MAX_AUDIO_TRACKS = 4;   // §1.1: start with 2
 
@@ -3487,62 +3487,99 @@ const Mosh = (() => {
     if (p.done) hubPost({ cmd: 'dropProxy', pid: p.pid });
     if (!proxies.size && !hubPending.size && hubP) { hubP.then(x => x.terminate()); hubP = null; }
   }
+  // The name of clip c's reference, without its pixels: the cut, the clip before and its effect (v1.8.1:
+  // a Datamosh clip after a Time Map, Slit Scan or Asciify clip starts from that clip's effect picture).
+  function refKey(c, depth = 0) {
+    const prev = Fx.clipBefore(c), fps = Store.fps();
+    if (!prev || depth > 8) return 'self';
+    const E = prev.effect && prev.effect.on && Fx.appliesTo(prev) ? prev.effect : null;
+    const moshed = !!E && E.kind === 'datamosh';
+    // An effect picture depends on the effect, its keyframes, the clip's own end (its last frame) and, for
+    // Time Map and Slit Scan, frames of the clip before it (Fill from previous clip, Mosh): its own refKey.
+    const fx = E && !moshed ? [E.kind, E.params, E.mosh || null, Object.entries(prev.keys || {}).filter(([k]) => Fx.isKey(k)), prev.outPoint,
+      E.kind === 'asciify' ? '' : refKey(prev, depth + 1)] : null;
+    return JSON.stringify([prev.id, prev.type, prev.start, prev.inPoint, prev.speed, prev.reversed, prev.mediaId, prev.fit, prev.flipH, prev.flipV, prev.text, prev.gen,
+      Keys.params(prev, c.start - 1 / fps), c.fit, c.flipH, c.flipV, Keys.params(c, c.start), Store.clipEnd(prev), fx]) +
+      (moshed ? '<' + proxyKey(prev) + '<' + refKey(prev, depth + 1) : '');
+  }
+  // References (v1.8.1): kept for the page like the proxies, shared by every decoder (preview and export),
+  // so scrubbing away and back does not make one again. A reference is remade only when its key changes
+  // (the clip before, its effect or the cut). Least recently used first out past REF_BUDGET.
+  const REF_BUDGET = 64 << 20;
+  const refs = new Map();                            // proxy key | refKey -> { rgba (promise), bytes }
+  function refPixels(c, p, key, depth) {
+    let r = refs.get(key);
+    if (r) { refs.delete(key); refs.set(key, r); return r.rgba; }
+    r = { rgba: reference(c, p, depth), bytes: p.w * p.h * 4 };
+    refs.set(key, r);
+    r.rgba.catch(() => { if (refs.get(key) === r) refs.delete(key); });
+    let total = 0; for (const x of refs.values()) total += x.bytes;
+    for (const [k, x] of refs) { if (total <= REF_BUDGET || x === r) break; refs.delete(k); total -= x.bytes; }
+    return r.rgba;
+  }
+  // Start the reference of Datamosh clip c early (while its proxy encodes): the first frame is ready sooner.
+  function warmRef(c) {
+    const p = proxy(c, false);
+    if (!p || !Fx.clipBefore(c)) return;
+    const key = p.key + '|' + refKey(c);
+    if (!refs.has(key)) refPixels(c, p, key, 0).catch(() => {});
+  }
+  // The reference of clip c (§17.10): the last frame of the clip before (moshed when it is a Datamosh clip
+  // itself, its effect picture when it has another effect), in c's picture through both transforms at the
+  // cut; without one, c's own frame 0.
+  async function reference(c, p, depth) {
+    const prev = Fx.clipBefore(c), fps = Store.fps();
+    const cv = new OffscreenCanvas(p.w, p.h), ctx = cv.getContext('2d', { willReadFrequently: true });
+    const vs = { s: null };
+    try {
+      if (!prev || depth > 8) { drawPic(ctx, await picture(c, c.start, vs), p.w, p.h); return ctx.getImageData(0, 0, p.w, p.h).data; }
+      const infoC = Fx.sourceInfo(c), infoP = Fx.sourceInfo(prev);
+      if (!infoP) { drawPic(ctx, null, p.w, p.h); return ctx.getImageData(0, 0, p.w, p.h).data; }
+      // The picture of the clip before, upright at its own size (or its Mosh size when moshed).
+      let img, iw, ih;
+      const E = prev.effect && prev.effect.on && Fx.appliesTo(prev) ? prev.effect : null;
+      if (E && E.kind === 'datamosh') {
+        const pp = await ready(prev);
+        const r = await renderAny(prev, frameCount(prev) - 1, depth + 1);
+        iw = pp.w; ih = pp.h; img = new OffscreenCanvas(iw, ih);
+        img.getContext('2d').putImageData(new ImageData(new Uint8ClampedArray(r.rgba), iw, ih), 0, 0);
+      } else if (E) {
+        // Its effect picture at its last frame, from Fx's own hidden renderer (short side: the Mosh size).
+        const r = await Fx.effectPicture(prev, Store.clipEnd(prev) - 1 / fps, Math.min(p.w, p.h));
+        if (r) {
+          iw = r.w; ih = r.h; img = new OffscreenCanvas(iw, ih);
+          const g = img.getContext('2d');
+          g.fillStyle = '#000'; g.fillRect(0, 0, iw, ih);
+          const tmp = new OffscreenCanvas(iw, ih); tmp.getContext('2d').putImageData(new ImageData(r.rgba, iw, ih), 0, 0);
+          g.drawImage(tmp, 0, 0);
+        }
+      }
+      if (!img) {
+        iw = infoP.w; ih = infoP.h; img = new OffscreenCanvas(iw, ih);
+        drawPic(img.getContext('2d'), await picture(prev, Store.clipEnd(prev) - 1 / fps, vs), iw, ih);
+      }
+      const M = Fx.prevMapping(c, prev, infoC, infoP);
+      // M maps c's UV to prev's UV. Canvas: prev pixels -> c pixels = S_c * M^-1 * S_p^-1.
+      const m = M.m, a = m[0], b = m[1], cc = m[3], d = m[4], e = m[6], f = m[7];
+      const det = a * d - b * cc || 1e-12;
+      const ia = d / det, ib = -b / det, ic = -cc / det, id = a / det, ie = (cc * f - d * e) / det, iff = (b * e - a * f) / det;
+      ctx.fillStyle = '#000'; ctx.fillRect(0, 0, p.w, p.h);
+      ctx.setTransform(p.w * ia / iw, p.h * ib / iw, p.w * ic / ih, p.h * id / ih, p.w * ie, p.h * iff);
+      const [x0, y0, x1, y1] = M.crop;
+      ctx.beginPath(); ctx.rect(x0 * iw, y0 * ih, (x1 - x0) * iw, (y1 - y0) * ih); ctx.clip();
+      ctx.drawImage(img, 0, 0, iw, ih);
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      return ctx.getImageData(0, 0, p.w, p.h).data;
+    } finally { if (vs.s) vs.s.close(); }
+  }
+  // The moshed last frame of a Datamosh clip before, for a reference: through a decoder of the module's own.
+  let refDec = null;
+  const renderAny = (c, k, depth) => (refDec || (refDec = decoder())).render(c, k, depth);
   // A decoder (one per renderer): { render(c, k) -> RGBA of frame k of Datamosh clip c, at its Mosh size }.
   function decoder() {
     const did = nextDid++, used = new Set();          // clip ids with a session in the worker
-    const refs = new Map();                          // clip id -> { key, rgba }
     const sidOf = id => did + ':' + id;
     const call = (msg, transfer) => hubCall(did, msg, transfer);
-    // The name of clip c's reference, without its pixels: the cut, the clip before and (moshed) its own.
-    function refKey(c, depth = 0) {
-      const prev = Fx.clipBefore(c), fps = Store.fps();
-      if (!prev || depth > 8) return 'self';
-      const moshed = prev.effect && prev.effect.on && prev.effect.kind === 'datamosh';
-      return JSON.stringify([prev.id, prev.type, prev.start, prev.inPoint, prev.speed, prev.reversed, prev.mediaId, prev.fit, prev.flipH, prev.flipV, prev.text, prev.gen,
-        Keys.params(prev, c.start - 1 / fps), c.fit, c.flipH, c.flipV, Keys.params(c, c.start), Store.clipEnd(prev)]) +
-        (moshed ? '<' + proxyKey(prev) + '<' + refKey(prev, depth + 1) : '');
-    }
-    // The reference of clip c (§17.10): the last frame of the clip before (moshed, when it is a Datamosh
-    // clip itself), in c's picture through both transforms at the cut; without one, c's own frame 0.
-    async function reference(c, p, depth) {
-      const prev = Fx.clipBefore(c), fps = Store.fps();
-      const cv = new OffscreenCanvas(p.w, p.h), ctx = cv.getContext('2d', { willReadFrequently: true });
-      const vs = { s: null };
-      try {
-        if (!prev || depth > 8) { drawPic(ctx, await picture(c, c.start, vs), p.w, p.h); return ctx.getImageData(0, 0, p.w, p.h).data; }
-        const infoC = Fx.sourceInfo(c), infoP = Fx.sourceInfo(prev);
-        if (!infoP) { drawPic(ctx, null, p.w, p.h); return ctx.getImageData(0, 0, p.w, p.h).data; }
-        // The picture of the clip before, upright at its own size (or its Mosh size when moshed).
-        let img, iw, ih;
-        if (prev.effect && prev.effect.on && prev.effect.kind === 'datamosh') {
-          const pp = await ready(prev);
-          const r = await render(prev, frameCount(prev) - 1, depth + 1);
-          iw = pp.w; ih = pp.h; img = new OffscreenCanvas(iw, ih);
-          img.getContext('2d').putImageData(new ImageData(new Uint8ClampedArray(r.rgba), iw, ih), 0, 0);
-        } else {
-          iw = infoP.w; ih = infoP.h; img = new OffscreenCanvas(iw, ih);
-          drawPic(img.getContext('2d'), await picture(prev, Store.clipEnd(prev) - 1 / fps, vs), iw, ih);
-        }
-        const M = Fx.prevMapping(c, prev, infoC, infoP);
-        // M maps c's UV to prev's UV. Canvas: prev pixels -> c pixels = S_c * M^-1 * S_p^-1.
-        const m = M.m, a = m[0], b = m[1], cc = m[3], d = m[4], e = m[6], f = m[7];
-        const det = a * d - b * cc || 1e-12;
-        const ia = d / det, ib = -b / det, ic = -cc / det, id = a / det, ie = (cc * f - d * e) / det, iff = (b * e - a * f) / det;
-        ctx.fillStyle = '#000'; ctx.fillRect(0, 0, p.w, p.h);
-        ctx.setTransform(p.w * ia / iw, p.h * ib / iw, p.w * ic / ih, p.h * id / ih, p.w * ie, p.h * iff);
-        const [x0, y0, x1, y1] = M.crop;
-        ctx.beginPath(); ctx.rect(x0 * iw, y0 * ih, (x1 - x0) * iw, (y1 - y0) * ih); ctx.clip();
-        ctx.drawImage(img, 0, 0, iw, ih);
-        ctx.setTransform(1, 0, 0, 1, 0, 0);
-        return ctx.getImageData(0, 0, p.w, p.h).data;
-      } finally { if (vs.s) vs.s.close(); }
-    }
-    // The reference pixels of c under `key` (made once; renders at the same time share them).
-    function refPixels(c, p, key, depth) {
-      let r = refs.get(c.id);
-      if (!r || r.key !== key) { r = { key, rgba: reference(c, p, depth) }; refs.set(c.id, r); r.rgba.catch(() => { if (refs.get(c.id) === r) refs.delete(c.id); }); }
-      return r.rgba;
-    }
     // A splice message (v1.7) for clip c on proxy p (made): its session is the clip's id.
     async function splice(c, p, msg, transfer) {
       used.add(c.id);
@@ -3564,28 +3601,29 @@ const Mosh = (() => {
       if (m.cmd !== 'frame') throw new Error(m.message || 'Datamosh: ' + m.what);
       return { rgba: m.rgba, w: p.w, h: p.h, key, k: kk };
     }
-    function drop(id) { refs.delete(id); if (used.delete(id)) hubPost({ cmd: 'drop', sid: sidOf(id) }); }
+    function drop(id) { if (used.delete(id)) hubPost({ cmd: 'drop', sid: sidOf(id) }); }
     function dispose() {
       for (const id of used) hubPost({ cmd: 'drop', sid: sidOf(id) });
-      used.clear(); refs.clear();
+      used.clear();
       for (const [id, q] of hubPending) if (q.did === did) { hubPending.delete(id); q.r({ cmd: 'error', message: 'closed' }); }
     }
     // (Packets of proxies no longer kept leave the worker in forget().)
     function prune() {}
     // Tests: the checkpoints of clip id in the worker: { frames, bytes (compressed), raw }.
     const checkpoints = id => call({ cmd: 'cpInfo', sid: sidOf(id) });
-    return { render, splice, drop, dispose, prune, refKey, checkpoints };
+    return { render, splice, drop, dispose, prune, checkpoints };
   }
 
   // Proxies of media that left, and all of them with a new or opened project: their packets leave the
   // decode worker (and the worker closes when none is left).
   function dropWhere(test) { for (const p of [...proxies.values()]) if (test(p)) { if (p.job) p.cancelled = true; else forget(p); } }
   Media.on((kind, m) => { if (kind === 'remove') dropWhere(p => p.mediaId === m.id); });
-  Store.on(ev => { if (ev === 'reset' || ev === 'load') dropWhere(() => true); });
+  Store.on(ev => { if (ev === 'reset' || ev === 'load') { dropWhere(() => true); refs.clear(); if (refDec) { refDec.dispose(); refDec = null; } } });
 
   function defaults() { return { size: 480, ...LOOK }; }
   return {
-    LOOK, SIZES, RANGES, defaults, dims, lookOf, paramsOf, kernels, worker, proxy, ready, cancel, status, decoder, frameCount,
+    LOOK, SIZES, RANGES, defaults, dims, lookOf, paramsOf, kernels, worker, proxy, ready, cancel, status, decoder, frameCount, refKey, warmRef,
+    get refs() { return refs; },
     on(fn) { listeners.add(fn); return () => listeners.delete(fn); },
     get proxies() { return proxies; }
   };
@@ -6913,7 +6951,7 @@ void main() {
       states.set(c.id, st);
       return st;
     }
-    const moshKey = (c, k) => k + '|' + moshDec().refKey(c);
+    const moshKey = (c, k) => k + '|' + Mosh.refKey(c);
     function moshUpload(st, r) {
       scratch(() => {
         gl.bindTexture(gl.TEXTURE_2D, st.out.tex);
@@ -6932,7 +6970,7 @@ void main() {
     }
     function moshPump(c, t, onFrame) {
       const st = moshState(c);
-      if (!st) return;
+      if (!st) { Mosh.warmRef(c); return; }
       st.want = frameOfTime(c, t); st.onFrame = onFrame;
       if (st.filling) return;
       const run = (async () => {
@@ -7708,13 +7746,64 @@ void main() {
       return readTarget(st.ms.out.fb, st.ms.w, st.ms.h);
     }
     const testCheckpoints = c => moshDec().checkpoints(c.id);
-    return { testAsc, testRows, testMosh, testCheckpoints, prepare, prepareMap, pump, output, layerTexture, prune, dispose, drop, info, testWrite, testRead, get states() { return states; } };
+    // The output picture of clip c at time t, read back: { rgba (premultiplied, the first row at the top), w, h }.
+    function readOut(c, t) {
+      const o = output(c, t), st = states.get(c.id);
+      if (!o || !st || !st.W) return null;
+      return { rgba: readTarget(o.fb, st.W, st.H), w: st.W, h: st.H };
+    }
+    return { readOut, testAsc, testRows, testMosh, testCheckpoints, prepare, prepareMap, pump, output, layerTexture, prune, dispose, drop, info, testWrite, testRead, get states() { return states; } };
   }
+
+  // The effect picture of clip c at time t (v1.8.1), for the reference of a Datamosh clip after it:
+  // { rgba (straight alpha, the first row at the top), w, h }, short side at most maxShort. Made by a hidden
+  // renderer of its own (one for the page, so the preview and the export get the same pixels), one request
+  // at a time; the clip's frames are freed right after, and the renderer closes when idle for 5 s.
+  let hid = null, hidQ = Promise.resolve(), hidTimer = 0;
+  function hidden(maxShort) {
+    if (hid && hid.maxShort === maxShort && !hid.gl.isContextLost()) return hid;
+    closeHidden();
+    const gl = new OffscreenCanvas(2, 2).getContext('webgl2', { alpha: false, antialias: false, premultipliedAlpha: true });
+    if (!gl) return null;
+    hid = { gl, maxShort, r: renderer(gl, { preview: true, maxShort }) };
+    return hid;
+  }
+  function closeHidden() {
+    if (!hid) return;
+    hid.r.dispose();
+    const lose = hid.gl.getExtension('WEBGL_lose_context'); if (lose) lose.loseContext();
+    hid = null;
+  }
+  function effectPicture(c, t, maxShort) {
+    const run = hidQ.then(async () => {
+      clearTimeout(hidTimer);
+      const H = hidden(Math.max(16, Math.round(maxShort)));
+      if (!H) return null;
+      try {
+        await H.r.prepare(c, t);
+        const o = H.r.readOut(c, t);
+        if (!o) return null;
+        const a = o.rgba;
+        for (let i = 0; i < a.length; i += 4) {
+          const al = a[i + 3];
+          if (al && al < 255) { const k = 255 / al; a[i] = Math.min(255, a[i] * k + 0.5); a[i + 1] = Math.min(255, a[i + 1] * k + 0.5); a[i + 2] = Math.min(255, a[i + 2] * k + 0.5); }
+        }
+        return { rgba: new Uint8ClampedArray(a.buffer), w: o.w, h: o.h };
+      } finally {
+        H.r.drop(c.id);
+        hidTimer = setTimeout(closeHidden, 5000);
+      }
+    });
+    hidQ = run.catch(() => {});
+    return run;
+  }
+  Store.on(ev => { if (ev === 'reset' || ev === 'load') { clearTimeout(hidTimer); hidQ = hidQ.then(closeHidden); } });
 
   return {
     MAPS, MAP_INDEX, CURVES, BLENDS, KINDS, KEYED, SLIT_KEYED, keyedFor, PRESETS, SLIT_PRESETS, presetsFor, RATE_TYPES, MAX_HISTORY, rateAt, distanceTable, ageAt, lineGeometry,
     lineShown: id => linesShown.has(id), setLineShown(id, on) { if (on) linesShown.add(id); else linesShown.delete(id); }, DEFAULTS, appliesTo, make, get, set, isKey, value, mapValue, mapParam,
-    ASCII_SPECS, ASCII_KEYED, maxDelayOf, applyPreset, isMosh, spliceOn, moshDefaults, moshPending, videoMapFrame, curvePoints, isLinear, fixSteps, dynamicMap, clipBefore, prevMapping, sourceInfo, renderer, curveTable, monotoneCurve
+    ASCII_SPECS, ASCII_KEYED, maxDelayOf, applyPreset, isMosh, spliceOn, moshDefaults, moshPending, videoMapFrame, curvePoints, isLinear, fixSteps, dynamicMap, clipBefore, prevMapping, sourceInfo, renderer, curveTable, monotoneCurve, effectPicture,
+    get hiddenOpen() { return !!hid; }
   };
 })();
 /* ===== END MODULE: Fx ===== */

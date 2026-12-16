@@ -835,6 +835,7 @@ Each phase delivers `neocut-vX.Y.Z.html` and `neocut-vX.Y.Z.min.html`. Each phas
 | v1.6.5 | Mosh checkpoints compressed (built, §17.17) | The decoder checkpoints kept compressed without loss, as neomosh pause points; also (v1.6.1) export saving on phones, the mirrored vertical timeline, greyscale waveforms, a clip palette per theme | Seeks give the same pixels as decoding in order; checkpoints smaller than raw |
 | v1.7.0 | Mosh in Time Map and Slit Scan (built, §17.18) | Splice, Moshed Time Map, Mosh trail, Refresh, Mosh presets | Both moshes play and export; they share the proxy with Datamosh |
 | v1.8.0 | Asciify (built, §17.19) | `Asciify` engine, a fourth effect kind, panel from the engine's parameter list, 12 looks, Reset, Surprise me | Preview = export frame for frame; Clear shows the track below |
+| v1.8.1 | Effects stack into Datamosh (built, §17.20) | A Datamosh clip starts from the effect picture of the clip before (Time Map, Slit Scan, Asciify); references kept for the page | Preview = export; scrubbing keeps the reference; a change to the clip before remakes it |
 
 ---
 
@@ -1096,4 +1097,14 @@ A fourth effect kind, **Asciify**: the clip's picture as a grid of characters (o
 - **Panel** (Effects, after the kind buttons): Preset (the engine's 12 looks: Terminal, Matrix rain, Newsprint, Game Boy, Braille fine, Amber CRT, Edge sketch, Frutiger glass, Sunset spread, Neon split, Deep spread, Parent look), **Reset to defaults**, **Surprise me**, a line with the grid size (columns × rows), then the groups Source, Warp, Image, Glyph, Color and Film effects. Each control comes from `Asciify.PARAMS`: ranges are sliders with keyframes, choices are selects, on/off settings are toggles, colors are color fields, and the custom character and emoji fields select their custom set when typed in. A control whose setting has no effect (its `show` test) is hidden. A preset, Reset and Surprise me are one undo step each and remove the effect's keyframes.
 - **Tests:** a self-test (model, presets, keys, pixels, Clear transparent, keyed columns); a browser check in both layouts (the panel, hidden controls, a preset, Reset, Surprise me and its undo; preview = export frame for frame; playback keeps up; Clear over V1 in the export); the fuzz tester and two edge cases (reversed 2× clip, text with emoji, generator with Clear and kaleidoscope; a one-frame clip with keyed columns); the Android emulator plays it at 4× CPU slowdown in real time.
 - **Open questions:** see §16.
+
+### 17.20 v1.8.1 Effects stack into Datamosh (built)
+
+- **Reference from the effect (user request):** the reference of a Datamosh clip (its frame 0, §17.10) is the last frame of the clip before *as it shows*: its Time Map, Slit Scan (with or without Mosh) or Asciify picture, as already for a Datamosh clip before. `Fx.effectPicture(clip, t, maxShort)` makes it with a hidden renderer of its own (one for the page, short side the Mosh size), one request at a time; it frees the clip's frames right after and closes when idle for 5 s.
+- **Kept like the proxies (user request):** references live in the `Mosh` module, shared by the preview and the export decoders, so scrubbing away and back does not make one again. A reference's key is the cut, the clip before (its source, transform, end) and its effect (kind, settings, keyframes, Mosh, and the clips before it that it reads); when any of them changes, a new one is made. Least recently used first out past 64 MB; all go with a new or opened project. A reference starts while the proxy encodes.
+- **Not stacked yet (found in the v1.8.1 review, not changed):**
+  1. *Fill from previous clip* (Time Map, Slit Scan) reads the plain frames of the clip before, not its effect picture.
+  2. *Transition into an effect clip:* in the first half of the transition, the effect shows the clip's first frame, held (a plain clip plays the frames before its in-point). A Datamosh clip's last frame is held in the second half of a transition after it (its proxy has only the clip's frames).
+  3. *Mosh in Time Map and Slit Scan* starts fresh in each clip; it does not carry on from a Datamosh or moshed clip before (§17.18).
+  4. Timeline thumbnails show the clips without their effects.
 
