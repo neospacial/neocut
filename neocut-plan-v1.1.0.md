@@ -83,6 +83,7 @@ Write each module as an object or closure in its own clearly marked section. Use
 | `ProjectIO` | `.neocut` save and load |
 | `H264` | The neomosh H.264 codec and WebAssembly kernels, in workers (planned, §17.4) |
 | `Mosh` | Mosh proxy, splice, decoder state, checkpoints (planned, §17.4) |
+| `Asciify` | The Asciify engine (glyph grid, warp, image, glyph, color and film effects; WebGL painter with a 2D fallback), from the template in `ref/asciify-engine-v1.0.0.html` without its demo (v1.8.0, §17.19) |
 | `Fx` | Effect frame source, GPU frame store, Time Map, Slit Scan, maps, effect presets (planned, §17.4) |
 | `Tests` | Self-tests (stripped in min build) |
 
@@ -833,6 +834,10 @@ Each phase delivers `neocut-vX.Y.Z.html` and `neocut-vX.Y.Z.min.html`. Each phas
 | v1.6.0 | Codec + Datamosh (built, §17.17) | `H264` (encoder, decoder, WebAssembly kernels), `Mosh` proxy job and cache, standalone Datamosh, chains, checkpoints | Two Datamosh clips in a row mosh across both cuts; a seek gives the same picture as playback; export matches |
 | v1.6.5 | Mosh checkpoints compressed (built, §17.17) | The decoder checkpoints kept compressed without loss, as neomosh pause points; also (v1.6.1) export saving on phones, the mirrored vertical timeline, greyscale waveforms, a clip palette per theme | Seeks give the same pixels as decoding in order; checkpoints smaller than raw |
 | v1.7.0 | Mosh in Time Map and Slit Scan (built, §17.18) | Splice, Moshed Time Map, Mosh trail, Refresh, Mosh presets | Both moshes play and export; they share the proxy with Datamosh |
+| v1.8.0 | Asciify (built, §17.19) | `Asciify` engine, a fourth effect kind, panel from the engine's parameter list, 12 looks, Reset, Surprise me | Preview = export frame for frame; Clear shows the track below |
+| v1.8.1 | Effects stack into Datamosh (built, §17.20) | A Datamosh clip starts from the effect picture of the clip before (Time Map, Slit Scan, Asciify); references kept for the page | Preview = export; scrubbing keeps the reference; a change to the clip before remakes it |
+| v1.8.2 | Effects stack through Fill and transitions (built, §17.21) | Fill from previous clip reads the clip before's effect picture; effects play through transition handles; a Datamosh proxy covers its frames after its end in a transition | Codes read back exactly; no held frames in a transition; playback into a transition does not hold the page |
+| v1.8.3 | Detach audio fix (built) | Detach audio no longer copies the video clip's effect onto the new audio clip; opening a project clears an effect on an audio clip. The fuzz waits for the self-tests before editing (both edited the same project, which caused its random V2 overlap failures) | Self-test: the effect stays on the video; fuzz clean on 3 seeds |
 
 ---
 
@@ -848,7 +853,21 @@ Measured in headless Chromium with a software GPU (SwiftShader); a check on a mi
 
 ## 16. Open questions
 
-None. The effects questions of v1.3 (§17) are closed:
+Asciify (v1.8.0, §17.19). Each has a placeholder answer that the app uses until the user decides:
+
+| Question | Placeholder (what is built) |
+|---|---|
+| Default font | Roboto Mono (built in) instead of the device's monospace, so a project looks the same on every device. The engine's device fonts stay in the list. Loaded project fonts are not in the list. |
+| Background "Clear" | Transparent: the glyphs sit over the tracks below (the engine app drew black). |
+| Beat pulse | Hidden (neocut has no beat source). Could follow the clip's audio level later. |
+| Surprise me | A button next to Reset that rolls a random look (the engine's own randomiser), one undo step. Keep it? |
+| Mosh | No Mosh switch for Asciify (only Time Map and Slit Scan have one). |
+| Emoji | Drawn with the device's emoji font, so they differ between devices and may differ from the export on another device. |
+| Labels and groups | The engine's labels in sentence case, "colour" as "color"; groups Source, Warp, Image, Glyph, Color, Film effects. |
+| Keyframes | Every number can have keyframes (columns and other whole numbers stay whole). |
+| Preview size | The preview runs the effect at its own size (up to 540 on the short side); glyphs scale with the picture, so it matches the export exactly only at the same size. |
+
+The effects questions of v1.3 (§17) are closed:
 
 | Question | Answer |
 |---|---|
@@ -872,7 +891,7 @@ All questions from v1.0.0 are closed:
 
 ---
 
-## 17. Effects: Time Map, Slit Scan, Datamosh (planned, v1.4.0 – v1.7.0)
+## 17. Effects: Time Map, Slit Scan, Datamosh, Asciify (v1.4.0 – v1.8.0)
 
 Planned with the user (v1.3). Not built yet. Ported from neofx (Time Map, Slit Scan, their Mosh) and neomosh (the H.264 datamosh codec). The questions of §16 are answered (user decisions).
 
@@ -1068,3 +1087,33 @@ Effect = { id, kind: 'timemap' | 'slitscan' | 'datamosh', on: true,
 - **Panel:** a **Mosh** group after Look: the Mosh switch (turning it on starts the proxy job), Refresh, the proxy status with Cancel, and the encoder look (shared with Datamosh's controls).
 - **Speed (measured, software GL in headless Chromium):** about 25 ms a step at 640 × 360 (GPU readbacks are most of it: the plain picture and the block map). Time Map steps are pipelined (the GPU makes step j + 1 while the worker composes step j). Playback in the check runs at 58–89 % of real time, so the moshed picture falls behind the clock. On a real GPU the readbacks take about a millisecond, so it should keep up. This is not tested on a device yet. The check requires keeping up when a step takes at most 25 ms, and otherwise at least half of real time.
 - **Not done (as §17.8 for Datamosh):** a chain across clips (each clip moshes on its own), the separate phone budgets, and keeping the mosh state in autosave (it is remade on open).
+
+### 17.19 v1.8.0 Asciify (built)
+
+A fourth effect kind, **Asciify**: the clip's picture as a grid of characters (or Braille dots, shade blocks, halftone dots, squares, edge lines, pixels, emoji). Built from the user's template `ref/asciify-engine-v1.0.0.html` (the engine, without the demo).
+
+- **Model:** `clip.effect = { kind: 'asciify', on, params }`; `params` is the engine's flat settings object (`Asciify.DEFAULTS`, every key of `Asciify.PARAMS` but the beat pulse). One effect per clip, before Transform, like the others (§17.1, §17.3). It is saved in the project file and autosave as JSON; nothing is rendered ahead.
+- **Engine:** the `Asciify` module (about +64 KB minified). One engine per renderer (one for the preview, one for the export), on its own canvas, shared by every Asciify clip. Its painter is WebGL with a 2D fallback; in neocut its canvas is transparent (premultiplied) so **Clear** shows the track below. Built-in fonts (Roboto Mono, Montserrat, Oswald, Nunito, Playfair Display) come first in its font list; a font is loaded before the first frame that uses it.
+- **Frames:** frame k of the clip (its own picture, upright, at the effect size) is drawn into a 2D canvas, the engine turns it into glyphs, and the result is copied into the clip's output texture. It runs again only when the frame or a setting changes. Its time (for Scramble) is the clip's own time, k / fps, so the preview and the export give the same frames.
+- **Size:** the preview uses the effect size of §17.5 (up to 540 on the short side); the export uses the project size. Columns are a count, so a look keeps its grid at any size.
+- **Panel** (Effects, after the kind buttons): Preset (the engine's 12 looks: Terminal, Matrix rain, Newsprint, Game Boy, Braille fine, Amber CRT, Edge sketch, Frutiger glass, Sunset spread, Neon split, Deep spread, Parent look), **Reset to defaults**, **Surprise me**, a line with the grid size (columns × rows), then the groups Source, Warp, Image, Glyph, Color and Film effects. Each control comes from `Asciify.PARAMS`: ranges are sliders with keyframes, choices are selects, on/off settings are toggles, colors are color fields, and the custom character and emoji fields select their custom set when typed in. A control whose setting has no effect (its `show` test) is hidden. A preset, Reset and Surprise me are one undo step each and remove the effect's keyframes.
+- **Tests:** a self-test (model, presets, keys, pixels, Clear transparent, keyed columns); a browser check in both layouts (the panel, hidden controls, a preset, Reset, Surprise me and its undo; preview = export frame for frame; playback keeps up; Clear over V1 in the export); the fuzz tester and two edge cases (reversed 2× clip, text with emoji, generator with Clear and kaleidoscope; a one-frame clip with keyed columns); the Android emulator plays it at 4× CPU slowdown in real time.
+- **Open questions:** see §16.
+
+### 17.20 v1.8.1 Effects stack into Datamosh (built)
+
+- **Reference from the effect (user request):** the reference of a Datamosh clip (its frame 0, §17.10) is the last frame of the clip before *as it shows*: its Time Map, Slit Scan (with or without Mosh) or Asciify picture, as already for a Datamosh clip before. `Fx.effectPicture(clip, t, maxShort)` makes it with a hidden renderer of its own (one for the page, short side the Mosh size), one request at a time; it frees the clip's frames right after and closes when idle for 5 s.
+- **Kept like the proxies (user request):** references live in the `Mosh` module, shared by the preview and the export decoders, so scrubbing away and back does not make one again. A reference's key is the cut, the clip before (its source, transform, end) and its effect (kind, settings, keyframes, Mosh, and the clips before it that it reads); when any of them changes, a new one is made. Least recently used first out past 64 MB; all go with a new or opened project. A reference starts while the proxy encodes.
+- **Not stacked yet (found in the v1.8.1 review):** 1 and 2 are fixed in v1.8.2 (§17.21).
+  1. *Fill from previous clip* (Time Map, Slit Scan) read the plain frames of the clip before, not its effect picture.
+  2. *Transition into an effect clip:* in the first half of the transition, the effect showed the clip's first frame, held. A Datamosh clip's last frame was held in the second half of a transition after it.
+  3. *Mosh in Time Map and Slit Scan* starts fresh in each clip; it does not carry on from a Datamosh or moshed clip before (§17.18). Not changed.
+  4. Timeline thumbnails show the clips without their effects. Not changed.
+
+### 17.21 v1.8.2 Effects stack through Fill and transitions (built, user request)
+
+- **Fill from previous clip reads the effect picture:** when the clip before has an effect (Time Map, Slit Scan, Datamosh, Asciify), the frames before the cut are its effect picture at that time, made by a hidden renderer (`Fx.effectPicture`). The hidden renderer keeps that clip's frames between requests, so the frames come one after another; it closes when idle for 5 s. A hidden renderer whose own effect reads the clip before it uses one of the next depth (at most 3; deeper, the plain frames). The store key of the clip includes the effect of the clip before, so a change there loads the frames again.
+- **Transition handles:** `Fx.handles(clip)` gives the frames of the clip itself before its start (lead: the first half of a transition into it) and after its end (tail: the second half of a transition after it). The effect plays through them, as a plain clip plays its picture: frame numbers go below 0 down to −lead, the shaders and the frame store take the lead into account (`u_lead`), the frames before −lead are the clip before's (Fill), and the clip's own frames reach into its tail. Time Map and Slit Scan with Mosh start at frame 0 as before.
+- **Datamosh:** its proxy also encodes the tail frames, so the mosh plays on through a transition after it (a transition into a Datamosh clip stays removed, §17.3). The reference of a Datamosh clip after it uses the clip's own last frame.
+- **Bug fixed (since v1.4):** playback that ran past the last frame a Time Map or Slit Scan clip could load (as from a Time Map clip into the transition after it) looped without a wait and held the page. The preview loaders now wait for the clock.
+

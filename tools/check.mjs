@@ -1767,6 +1767,230 @@ if (+version.split('.')[0] > 1 || (+version.split('.')[0] === 1 && +version.spli
   }
 }
 
+// Asciify (v1.8): added from the Effects panel; the panel is built from the engine's parameter list (groups,
+// hidden controls, a preset, Reset, Surprise me); preview = export frame for frame (Pixelate keeps the code
+// bars readable); playback keeps up; Clear is transparent over V1; both layouts.
+if (+version.split('.')[0] > 1 || (+version.split('.')[0] === 1 && +version.split('.')[1] >= 8)) {
+  const media = readFileSync(resolve('tools/testmedia.js'), 'utf8');
+  for (const [w, h] of [[1280, 800], [390, 844]]) {
+    const tag = `asciify ${w}x${h}`;
+    const ctx = await browser.newContext({ viewport: { width: w, height: h } });
+    const p = await ctx.newPage();
+    const errors = []; p.on('pageerror', e => errors.push(e.message)); p.on('console', m => { if (m.type() === 'error') errors.push(m.text()); });
+    await p.goto(full); await p.waitForTimeout(300);
+    await p.addScriptTag({ content: media });
+    await p.evaluate(async () => {
+      Object.assign(Store.project.settings, { width: 640, height: 360 }); Store.commit('x');
+      await Timeline.importFiles([await __gen({ secs: 3, audio: false })]);
+      Store.select(Store.project.clips[0].id);
+    });
+    await p.waitForTimeout(300);
+    const head = p.locator('#dp-head-effects'); await head.scrollIntoViewIfNeeded();
+    if (await p.getAttribute('[data-panel="effects"]', 'data-open') === null) await head.click();
+    await p.locator('[data-panel="effects"] [data-act="fx-add"] button:has-text("Asciify")').click();
+    await p.waitForTimeout(300);
+    const kind = await p.evaluate(() => { const c = Store.project.clips[0]; return c.effect && c.effect.kind + ':' + c.effect.on; });
+    if (kind !== 'asciify:true') fail(`${tag}: Add effect ${kind}`);
+    const groups = await p.locator('[data-panel="effects"] details.fx-group').count();
+    if (groups !== 6) fail(`${tag}: ${groups} groups, want 6`);
+    // Open the Glyph and Color groups; a hidden control appears when its setting needs it.
+    await p.evaluate(() => { for (const d of document.querySelectorAll('[data-panel="effects"] details.fx-group')) if (d.dataset.group === 'asc-glyph' || d.dataset.group === 'asc-colour') if (!d.open) d.querySelector('summary').click(); });
+    await p.waitForTimeout(100);
+    const vis = () => p.evaluate(() => { const s = document.querySelector('[data-panel="effects"] input[aria-label="Second color"]'); return !!s && !s.closest('[hidden]') && s.closest('label').offsetParent !== null; });
+    if (await vis()) fail(`${tag}: Second color shown with a flat background`);
+    await p.selectOption('[data-panel="effects"] select[aria-label="Type"]', 'grad');
+    await p.waitForTimeout(100);
+    if (!await vis()) fail(`${tag}: Second color hidden with a gradient`);
+    await p.selectOption('[data-panel="effects"] select[aria-label="Preset"]', 'matrix-rain');
+    await p.waitForTimeout(100);
+    const look = await p.evaluate(() => Store.project.clips[0].effect.params.charset);
+    if (shots) await p.screenshot({ path: `${shots}/v${version}-asciify-${w}x${h}.png` });
+    await p.click('[data-panel="effects"] [data-act="asc-reset"] button:has-text("Reset to defaults")');
+    await p.waitForTimeout(100);
+    const reset = await p.evaluate(() => JSON.stringify(Store.project.clips[0].effect.params) === JSON.stringify(Fx.DEFAULTS.asciify()));
+    if (!reset) fail(`${tag}: Reset to defaults`);
+    await p.click('[data-panel="effects"] [data-act="asc-reset"] button:has-text("Surprise me")');
+    await p.waitForTimeout(100);
+    const surprise = await p.evaluate(() => JSON.stringify(Store.project.clips[0].effect.params) !== JSON.stringify(Fx.DEFAULTS.asciify()));
+    if (!surprise) fail(`${tag}: Surprise me changed nothing`);
+    const undo = await p.evaluate(() => { Store.undo(); return JSON.stringify(Store.project.clips[0].effect.params) === JSON.stringify(Fx.DEFAULTS.asciify()); });
+    if (!undo) fail(`${tag}: Surprise me is not one undo step`);
+    console.log(`${tag}: panel (6 groups, shown/hidden controls, preset ${look}, Reset, Surprise me, undo)`);
+    // Pixelate with fine cells: the 7 code bars stay readable, so the frame number can be read back.
+    await p.evaluate(() => { Object.assign(Store.project.clips[0].effect.params, Fx.DEFAULTS.asciify(), { mode: 'pixel', cols: 140 }); Store.commit('fx'); });
+    async function code() {
+      const box = await p.locator('#preview-canvas').boundingBox();
+      const png = await p.screenshot({ clip: box });
+      return p.evaluate(async b => {
+        const bin = atob(b), u = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i);
+        const bm = await createImageBitmap(new Blob([u], { type: 'image/png' }));
+        const c = new OffscreenCanvas(bm.width, bm.height), g = c.getContext('2d'); g.drawImage(bm, 0, 0);
+        const fw = Math.min(bm.width, bm.height * 16 / 9), fh = fw * 9 / 16, x0 = (bm.width - fw) / 2, y0 = (bm.height - fh) / 2;
+        let code = 0; for (let k = 0; k < 7; k++) if (g.getImageData(x0 + (k + 0.5) * fw / 7, y0 + fh * 0.3, 1, 1).data[0] > 100) code |= 1 << k;
+        return code;
+      }, png.toString('base64'));
+    }
+    const pv = [];
+    for (const n of [5, 12, 40, 70, 30]) {
+      await p.evaluate(n => Engine.setTime(n / 30), n);
+      await p.waitForFunction(n => { const st = Gfx.fx.states.get(Store.project.clips[0].id); return st && st.k === n; }, n, { timeout: 10000 }).catch(() => {});
+      await p.waitForTimeout(150);
+      pv.push([n, await code()]);
+    }
+    if (!pv.every(([n, c]) => c === n)) fail(`${tag}: preview frames ${JSON.stringify(pv)}`);
+    await p.evaluate(() => Engine.setTime(0));
+    await p.click('[data-action="play"]');
+    const lag = await p.evaluate(async () => { const st = Gfx.fx.states.get(Store.project.clips[0].id), out = [];
+      for (let i = 0; i < 15; i++) { await new Promise(r => setTimeout(r, 100)); out.push(Math.round(Engine.time * 30) - st.k); } return out; });
+    await p.click('[data-action="play"]');
+    if (Math.max(...lag.slice(3)) > 3) fail(`${tag}: playback lags the clock: ${lag}`);
+    const ex = await p.evaluate(async () => (await __analyze((await Export.run({ cancelled: false, progress() {} }, { bitrate: 4e6 })).blob)).frames.map(f => f.code));
+    if (!(ex.length === 90 && ex.every((c, n) => c === n))) fail(`${tag}: export frames ${ex}`);
+    if (!pv.every(([n, c]) => c === ex[n])) fail(`${tag}: preview and export differ ${JSON.stringify(pv)}`);
+    console.log(`${tag}: preview ${pv.map(x => x.join('->')).join(' ')} = export; lag ${Math.max(...lag.slice(3))} frames`);
+    if (w === 1280) {
+      // Clear background on V2 over the plain clip on V1: halftone dots on a transparent ground, so V1 shows.
+      const clear = await p.evaluate(async () => {
+        const a = Store.project.clips[0], b = JSON.parse(JSON.stringify(a)); a.effect = null;
+        b.id = 'asc-v2'; b.trackId = 'V2'; b.effect = Fx.make('asciify', 'e3'); Object.assign(b.effect.params, { mode: 'halftone', bgMode: 'none', cols: 40 });
+        Store.project.clips.push(b); Store.commit('clear');
+        const r = await __analyze((await Export.run({ cancelled: false, progress() {} }, { bitrate: 4e6 })).blob);
+        return r.frames.map(f => f.code);
+      });
+      // V1 shows through, so every frame's code reads (the dots only add light where V1 is bright).
+      const bad = clear.filter((c, n) => c !== n);
+      if (clear.length !== 90 || bad.length > 9) fail(`asciify Clear over V1: ${clear}`);
+      else console.log(`asciify: Clear shows V1 through (${90 - bad.length}/90 frames read exactly)`);
+    }
+    if (errors.length) fail(`${tag}: errors ${errors.join(' | ')}`);
+    await ctx.close();
+  }
+}
+
+// Effects stack into Datamosh (v1.8.1): a Datamosh clip after a Time Map clip starts from the Time Map's last
+// picture (its 10-frame delay), after an Asciify clip from the ASCII picture; preview = export; the reference
+// is kept when scrubbing away and back, and remade when the clip before changes.
+if (+version.split('.')[0] > 1 || (+version.split('.')[0] === 1 && (+version.split('.')[1] > 8 || (+version.split('.')[1] === 8 && +version.split('.')[2] >= 1)))) {
+  const media = readFileSync(resolve('tools/testmedia.js'), 'utf8');
+  const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+  const p = await ctx.newPage();
+  const errors = []; p.on('pageerror', e => errors.push(e.message)); p.on('console', m => { if (m.type() === 'error') errors.push(m.text()); });
+  await p.goto(full); await p.waitForTimeout(300);
+  await p.addScriptTag({ content: media });
+  const r = await p.evaluate(async () => {
+    Object.assign(Store.project.settings, { width: 640, height: 360 }); Store.commit('x');
+    await Timeline.importFiles([await __gen({ secs: 3, audio: false })]);
+    const a = Store.project.clips[0]; a.outPoint = 1.5;
+    a.effect = Fx.make('timemap', 'ea'); Object.assign(a.effect.params, { maxDelay: 10, frameBlend: false });
+    a.effect.params.map.type = 'corners'; a.effect.params.map.params = { corners: { tl: 1, tr: 1, bl: 1, br: 1 } };
+    const b = Store.makeClip({ type: 'video', mediaId: a.mediaId, trackId: 'V1', start: 1.5, inPoint: 1.5, outPoint: 3 });
+    b.effect = Fx.make('datamosh', 'eb'); Store.project.clips.push(b); Store.commit('b');
+    const ex = async () => (await __analyze((await Export.run({ cancelled: false, progress() {} }, { bitrate: 4e6 })).blob)).frames.map(f => f.code);
+    const out = {};
+    out.tm = (await ex()).slice(43, 47);                          // 33 34 | 34 (the Time Map's last picture)
+    // Preview: seek onto the Datamosh clip, away, and back: the same reference entry (not made again).
+    const sh = async t => { Engine.setTime(t); for (let i = 0; i < 100; i++) { await new Promise(r => setTimeout(r, 50)); const st = Gfx.fx.states.get(b.id); if (st && st.shown && st.shown.startsWith(Math.round((t - 1.5) * 30) + '|') && !st.filling) break; } };
+    await sh(1.5);
+    const e1 = [...Mosh.refs.values()];
+    await sh(0.3); await sh(2.5); await sh(1.5);
+    const e2 = [...Mosh.refs.values()];
+    out.kept = e1.length > 0 && e1.every(x => e2.includes(x));
+    // The clip before changes (Max delay 5): a new reference.
+    a.effect.params.maxDelay = 5; Store.commit('d5');
+    out.d5 = (await ex()).slice(44, 46);                          // 39 | 39
+    // Asciify before (Pixelate, inverted): the reference is the inverted picture of frame 44.
+    a.effect = Fx.make('asciify', 'ec'); Object.assign(a.effect.params, { mode: 'pixel', cols: 140, invert: true }); Store.commit('asc');
+    out.asc = (await ex()).slice(44, 46);                         // 83 | 83 (127 - 44)
+    out.hidden = Fx.hiddenOpen;
+    await new Promise(r => setTimeout(r, 5500));
+    out.hiddenLater = Fx.hiddenOpen;
+    return out;
+  });
+  const okTm = r.tm[0] === 33 && r.tm[1] === 34 && r.tm[2] === 34;
+  if (!okTm) fail(`stack: Time Map then Datamosh ${r.tm}`);
+  if (!r.kept) fail('stack: the reference was made again after scrubbing');
+  if (!(r.d5[0] === 39 && r.d5[1] === 39)) fail(`stack: changed clip before ${r.d5}`);
+  if (!(r.asc[0] === 83 && r.asc[1] === 83)) fail(`stack: Asciify then Datamosh ${r.asc}`);
+  if (r.hiddenLater) fail('stack: the hidden renderer stays open');
+  console.log(`stack: Datamosh after Time Map starts on its picture (${r.tm}), after a change (${r.d5}), after Asciify (${r.asc}); reference kept across scrubbing; hidden renderer closes`);
+  if (errors.length) fail(`stack: errors ${errors.join(' | ')}`);
+  await ctx.close();
+}
+
+// Effects stack (v1.8.2): Fill from previous clip reads the clip before's effect picture (inverted Asciify);
+// in a transition the effect plays through the clips' handles (the incoming clip's frames before its start,
+// the outgoing clip's frames after its end), paused and playing, preview = export; a Datamosh clip's proxy
+// covers its frames after its end in a transition.
+if (+version.split('.')[0] > 1 || (+version.split('.')[0] === 1 && (+version.split('.')[1] > 8 || (+version.split('.')[1] === 8 && +version.split('.')[2] >= 2)))) {
+  const media = readFileSync(resolve('tools/testmedia.js'), 'utf8');
+  const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+  const p = await ctx.newPage();
+  const errors = []; p.on('pageerror', e => errors.push(e.message)); p.on('console', m => { if (m.type() === 'error') errors.push(m.text()); });
+  await p.goto(full); await p.waitForTimeout(300);
+  await p.addScriptTag({ content: media });
+  const r = await p.evaluate(async () => {
+    Object.assign(Store.project.settings, { width: 640, height: 360 }); Store.commit('x');
+    await Timeline.importFiles([await __gen({ secs: 3, audio: false })]);
+    const a = Store.project.clips[0]; a.outPoint = 1.5;
+    const b = Store.makeClip({ type: 'video', mediaId: a.mediaId, trackId: 'V1', start: 1.5, inPoint: 2.0, outPoint: 3 });
+    Store.project.clips.push(b); Store.commit('b');
+    const ex = async () => (await __analyze((await Export.run({ cancelled: false, progress() {} }, { bitrate: 4e6 })).blob)).frames.map(f => f.code);
+    const wait = ms => new Promise(r => setTimeout(r, ms));
+    const out = {};
+    a.effect = Fx.make('asciify', 'ea'); Object.assign(a.effect.params, { mode: 'pixel', cols: 140, invert: true });
+    b.effect = Fx.make('timemap', 'eb'); Object.assign(b.effect.params, { maxDelay: 10, frameBlend: false });
+    b.effect.params.map.type = 'corners'; b.effect.params.map.params = { corners: { tl: 1, tr: 1, bl: 1, br: 1 } };
+    Store.commit('fill');
+    out.fill = (await ex()).slice(45, 57);
+    // Transition handles: read each effect's own output (the code bars of its picture).
+    a.effect = null; b.effect = null; Store.commit('x');
+    Timeline.ops.addTransition(Store.project, b.id, 'start'); Store.commit('tr');
+    Store.project.transitions[0].duration = 1; Store.commit('w');
+    const read = (c, t) => { const o = Gfx.fx.readOut(c, t); if (!o) return null; let code = 0; const y = Math.floor(o.h * 0.3);
+      for (let k = 0; k < 7; k++) { const x = Math.floor((k + 0.5) * o.w / 7); if (o.rgba[(y * o.w + x) * 4] > 100) code |= 1 << k; } return code; };
+    const want = (c, t) => Math.round((Engine.sourceTime(c, t)) * 30);
+    out.bad = [];
+    for (const kind of ['asciify', 'timemap', 'slitscan']) {
+      for (const c of [a, b]) { c.effect = Fx.make(kind, 'e' + kind + c.id);
+        if (kind === 'asciify') Object.assign(c.effect.params, { mode: 'pixel', cols: 140 });
+        else if (kind === 'timemap') c.effect.params.maxDelay = 0;
+        else c.effect.params.time = false; }
+      Store.commit('k');
+      for (const t of [1.1, 1.3, 1.6, 1.9]) {
+        Engine.setTime(t); await wait(1500);
+        const T = Engine.time;
+        // Asciify and Time Map (no delay): the picture's code. Slit Scan: the frame it shows.
+        for (const c of [a, b]) {
+          const st = Gfx.fx.states.get(c.id), k = Math.round((T - c.start) * 30);
+          const got = kind === 'slitscan' ? st && st.shownK : read(c, T), w = kind === 'slitscan' ? k : want(c, T);
+          if (got !== w) out.bad.push(`${kind} ${c === a ? 'out' : 'in'} t=${T.toFixed(2)}: ${got} want ${w}`);
+        }
+      }
+    }
+    // Playing through the transition (Time Map on both): each clip's shown frame keeps up.
+    for (const c of [a, b]) { c.effect = Fx.make('timemap', 'p' + c.id); c.effect.params.maxDelay = 0; }
+    Store.commit('p');
+    Engine.setTime(0.9); await wait(800); Engine.play();
+    const lag = [];
+    for (let i = 0; i < 12; i++) { await wait(100); const f = Math.round(Engine.time * 30); const vis = Engine.visibleClips(Engine.time); for (const c of [a, b]) { const st = Gfx.fx.states.get(c.id); if (st && vis.some(x => x.id === c.id)) lag.push(f - Math.round(c.start * 30) - st.shownK); } }
+    Engine.pause();
+    out.lag = Math.max(...lag.slice(-3)); out.peak = Math.max(...lag); out.lags = lag.join();
+    // Datamosh on the outgoing clip: its proxy covers the 15 frames after its end.
+    a.effect = Fx.make('datamosh', 'dm'); b.effect = null; Store.commit('dm');
+    await Mosh.ready(a); out.moshFrames = Mosh.status(a).frames;
+    return out;
+  });
+  if (r.fill.join() !== '92,91,90,89,88,87,86,85,84,83,60,61') fail(`stack: fill from the effect of the clip before ${r.fill}`);
+  if (r.bad.length) fail(`stack: transition handles ${r.bad.join(' | ')}`);
+  // The incoming clip's effect starts when the transition does: a short catch-up (at most 15 frames on
+  // software GL), then it keeps up (the last readings within 3 frames).
+  if (r.lag > 3 || r.peak > 15) fail(`stack: playing through a transition lags ${r.lag}, peak ${r.peak} (${r.lags})`);
+  if (r.moshFrames !== 60) fail(`stack: Datamosh proxy frames ${r.moshFrames}, want 45 + 15`);
+  console.log(`stack: fill reads the Asciify picture (${r.fill.slice(0, 4)}...), effects play through transition handles (Asciify, Time Map, Slit Scan; lag ${r.lags}), Datamosh proxy ${r.moshFrames} frames`);
+  if (errors.length) fail(`stack 1.8.2: errors ${errors.join(' | ')}`);
+  await ctx.close();
+}
+
 // Export saving (v1.6.1): a phone gets no save-as picker, and Download gives the whole file; on desktop the
 // picked file is written; a picked file that cannot be written is removed and the export downloaded.
 // Vertical layout: the track columns are mirrored (V1 left of V2).

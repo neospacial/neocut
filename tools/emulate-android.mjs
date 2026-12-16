@@ -1,6 +1,6 @@
 // Android phone running Opera (Samsung Galaxy A54 class): 412x915 @ 2.625, touch only, Opera UA + client
 // hints, 4x CPU throttle, deviceMemory 4, no File System Access pickers, navigator.share present.
-// Drives the main flow with real touch events: import through the + menu, play, Time Map, Time Map + Mosh,
+// Drives the main flow with real touch events: import through the + menu, play, Time Map, Time Map + Mosh, Asciify,
 // address-bar resizes, finger scrub, rotation, export with Download and Share. Prints CPU / heap / layouts
 // per state and any page errors. Screenshots go to OUT-*.png.
 //   node tools/emulate-android.mjs dist/neocut-vX.Y.Z.min.html [outPrefix] [--dark]
@@ -106,6 +106,18 @@ await p.evaluate(() => Engine.setTime(0)); await tap(playBtn);
 const tM = await p.evaluate(() => Engine.time);
 await measure('playing Time Map + Mosh', 3000);
 log('mosh play advanced', ((await p.evaluate(() => Engine.time)) - tM).toFixed(2));
+await tap(p.getByRole('button', { name: 'Pause', exact: true }).first());
+
+// Asciify (v1.8): tap its button (it replaces Time Map), pick a look, play.
+await tap(p.locator('[data-panel="effects"] [data-act="fx-kind"] button, [data-panel="effects"] [data-act="fx-add"] button', { hasText: 'Asciify' }).first());
+await p.waitForTimeout(300);
+await p.selectOption('[data-panel="effects"] select[aria-label="Preset"]', 'terminal').catch(() => log('no Asciify preset select'));
+log('effect:', await p.evaluate(() => { const c = Store.selectedClip(); return c && c.effect && c.effect.kind + ' ' + c.effect.params.charset; }));
+await p.evaluate(() => Engine.setTime(0)); await tap(playBtn);
+const tS = await p.evaluate(() => Engine.time);
+await measure('playing Asciify', 3000);
+log('asciify play advanced', ((await p.evaluate(() => Engine.time)) - tS).toFixed(2));
+await p.screenshot({ path: OUT + '-asciify.png' });
 await tap(p.getByRole('button', { name: 'Pause', exact: true }).first());
 
 // Scrub with a finger along the timeline.
