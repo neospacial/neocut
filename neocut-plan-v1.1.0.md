@@ -837,6 +837,7 @@ Each phase delivers `neocut-vX.Y.Z.html` and `neocut-vX.Y.Z.min.html`. Each phas
 | v1.8.0 | Asciify (built, §17.19) | `Asciify` engine, a fourth effect kind, panel from the engine's parameter list, 12 looks, Reset, Surprise me | Preview = export frame for frame; Clear shows the track below |
 | v1.8.1 | Effects stack into Datamosh (built, §17.20) | A Datamosh clip starts from the effect picture of the clip before (Time Map, Slit Scan, Asciify); references kept for the page | Preview = export; scrubbing keeps the reference; a change to the clip before remakes it |
 | v1.8.2 | Effects stack through Fill and transitions (built, §17.21) | Fill from previous clip reads the clip before's effect picture; effects play through transition handles; a Datamosh proxy covers its frames after its end in a transition | Codes read back exactly; no held frames in a transition; playback into a transition does not hold the page |
+| v1.8.3 | Detach audio fix (built) | Detach audio no longer copies the video clip's effect onto the new audio clip; opening a project clears an effect on an audio clip. The fuzz waits for the self-tests before editing (both edited the same project, which caused its random V2 overlap failures) | Self-test: the effect stays on the video; fuzz clean on 3 seeds |
 
 ---
 

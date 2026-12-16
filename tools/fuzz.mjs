@@ -11,7 +11,11 @@ const STEPS = +(process.argv[3] || 3000), SEED = +(process.argv[4] || 1);
 const browser = await chromium.launch({ args: ['--enable-unsafe-swiftshader', '--use-angle=swiftshader', '--autoplay-policy=no-user-gesture-required'] });
 const p = await (await browser.newContext({ viewport: { width: 1280, height: 720 } })).newPage();
 const errs = []; p.on('pageerror', e => errs.push(e.message)); p.on('console', m => { if (m.type() === 'error') errs.push(m.text().slice(0, 200)); });
+// '#test' keeps Autosave off; it also runs the self-tests, which edit the project. Wait for them to finish,
+// then start from a new project, so the fuzz is the only thing changing it.
 await p.goto('file://' + resolve(process.argv[2]) + '#test');
+await p.waitForFunction(() => window.__neocutTests, null, { timeout: 120000 });
+await p.evaluate(() => { document.querySelector('#test-overlay, .test-overlay')?.remove(); Store.reset(); Media.clear(); Engine.setTime(0); });
 await p.addScriptTag({ content: readFileSync(resolve('tools/testmedia.js'), 'utf8') });
 const res = await p.evaluate(async ({ STEPS, SEED }) => {
   let s = SEED; const rnd = () => (s = (s * 1103515245 + 12345) % 2147483648) / 2147483648;

@@ -517,7 +517,7 @@ html[data-reduce-motion] .fx-group > summary::before { transition: none; }
 
 <script>
 'use strict';
-const APP_VERSION = '1.8.2';
+const APP_VERSION = '1.8.3';
 const MAX_VIDEO_TRACKS = 2;   // §1.1
 const MAX_AUDIO_TRACKS = 4;   // §1.1: start with 2
 
@@ -844,6 +844,7 @@ const Store = (() => {
         c.params = { ...DEFAULT_PARAMS, ...c.params };
         if (c.type === 'text') c.text = { ...DEFAULT_TEXT, ...c.text };
         if (c.type === 'generator') c.gen = { ...DEFAULT_GEN[c.gen.kind], ...c.gen };
+        if (c.type === 'audio') c.effect = null;      // v1.4–v1.8.2: Detach audio copied the video's effect
       }
       api.project = p; seq = 0;
       past = []; future = []; current = snapshot(); currentJson = null;
@@ -8722,7 +8723,7 @@ const Timeline = (() => {
       if (!tr) return null;
       const a = structuredClone(c);
       a.id = Store.nextId('c', p);
-      a.type = 'audio'; a.trackId = tr.id; a.audioDetached = false;
+      a.type = 'audio'; a.trackId = tr.id; a.audioDetached = false; a.effect = null;   // effects are video only
       a.params = { ...Store.DEFAULT_PARAMS, volume: c.params.volume, pan: c.params.pan };
       a.keys = {};
       for (const k of ['volume', 'pan']) if (c.keys[k]) a.keys[k] = structuredClone(c.keys[k]);
@@ -12852,12 +12853,14 @@ const Tests = (() => {
       const p = mk([['v', 'V1', 0, 4, 'video', 1], ['a1', 'A1', 2, 3, 'audio'], ['a2', 'A2', 0, 1, 'audio']]);
       const v = p.clips[0];
       v.params.volume = 80; v.keys = { volume: [{ t: 0, v: 50 }], opacity: [{ t: 0, v: 10 }] };
+      v.effect = Fx.make('timemap', 'fxd');
       const id = O.detachAudio(p, 'v');
       const a = p.clips.find(c => c.id === id);
       eq(a.trackId, 'A3', 'A1 and A2 are busy in 0..4: new track A3');
       eq(p.tracks.filter(t => t.kind === 'audio').length, 3);
       eq([a.type, a.start, a.inPoint, a.outPoint, a.mediaId].join(','), ['audio', 0, 1, 5, v.mediaId].join(','), 'same media and times');
       eq(a.params.volume, 80); eq(Object.keys(a.keys).join(','), 'volume', 'only audio keys');
+      eq(a.effect, null, 'the effect stays on the video'); eq(v.effect.kind, 'timemap');
       ok(v.audioDetached, 'video marked'); eq(O.detachAudio(p, 'v'), null, 'only once');
       eq(O.detachAudio(p, 'a1'), null, 'audio clips cannot detach');
       const p2 = mk([['v', 'V1', 0, 2, 'video'], ['a1', 'A1', 3, 1, 'audio']]);

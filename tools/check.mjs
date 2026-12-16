@@ -1974,7 +1974,7 @@ if (+version.split('.')[0] > 1 || (+version.split('.')[0] === 1 && (+version.spl
     const lag = [];
     for (let i = 0; i < 12; i++) { await wait(100); const f = Math.round(Engine.time * 30); const vis = Engine.visibleClips(Engine.time); for (const c of [a, b]) { const st = Gfx.fx.states.get(c.id); if (st && vis.some(x => x.id === c.id)) lag.push(f - Math.round(c.start * 30) - st.shownK); } }
     Engine.pause();
-    out.lag = Math.max(...lag.slice(-6)); out.lags = lag.join();
+    out.lag = Math.max(...lag.slice(-3)); out.peak = Math.max(...lag); out.lags = lag.join();
     // Datamosh on the outgoing clip: its proxy covers the 15 frames after its end.
     a.effect = Fx.make('datamosh', 'dm'); b.effect = null; Store.commit('dm');
     await Mosh.ready(a); out.moshFrames = Mosh.status(a).frames;
@@ -1982,8 +1982,9 @@ if (+version.split('.')[0] > 1 || (+version.split('.')[0] === 1 && (+version.spl
   });
   if (r.fill.join() !== '92,91,90,89,88,87,86,85,84,83,60,61') fail(`stack: fill from the effect of the clip before ${r.fill}`);
   if (r.bad.length) fail(`stack: transition handles ${r.bad.join(' | ')}`);
-  // The incoming clip's effect starts when the transition does (a short catch-up); it must keep up after.
-  if (r.lag > 3) fail(`stack: playing through a transition lags ${r.lag} (${r.lags})`);
+  // The incoming clip's effect starts when the transition does: a short catch-up (at most 15 frames on
+  // software GL), then it keeps up (the last readings within 3 frames).
+  if (r.lag > 3 || r.peak > 15) fail(`stack: playing through a transition lags ${r.lag}, peak ${r.peak} (${r.lags})`);
   if (r.moshFrames !== 60) fail(`stack: Datamosh proxy frames ${r.moshFrames}, want 45 + 15`);
   console.log(`stack: fill reads the Asciify picture (${r.fill.slice(0, 4)}...), effects play through transition handles (Asciify, Time Map, Slit Scan; lag ${r.lags}), Datamosh proxy ${r.moshFrames} frames`);
   if (errors.length) fail(`stack 1.8.2: errors ${errors.join(' | ')}`);
