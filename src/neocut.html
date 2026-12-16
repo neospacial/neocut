@@ -517,7 +517,7 @@ html[data-reduce-motion] .fx-group > summary::before { transition: none; }
 
 <script>
 'use strict';
-const APP_VERSION = '1.8.1';
+const APP_VERSION = '1.8.2';
 const MAX_VIDEO_TRACKS = 2;   // §1.1
 const MAX_AUDIO_TRACKS = 4;   // §1.1: start with 2
 
@@ -3356,7 +3356,7 @@ const Mosh = (() => {
     ctx.setTransform(1, 0, 0, 1, 0, 0);
   }
   // The picture of clip x at time t, for the codec ({ src, rot } or null). Video uses stream `vs`.
-  async function picture(x, t, vs) {
+  async function picture(x, t, vs, tail = 0) {
     const fps = Store.fps(), s = Store.project.settings;
     if (x.type === 'text') return x.text ? { src: Gfx.textCanvas(x.text).canvas } : null;
     if (x.type === 'generator') return x.gen ? { src: Gfx.genCanvas(x, Math.max(0, t - x.start) + x.inPoint, s.width, s.height, 'mosh:' + x.id).canvas } : null;
@@ -3364,10 +3364,13 @@ const Mosh = (() => {
     if (!m) return null;
     if (x.type === 'image') { await Media.bitmapReady(m); const b = Media.bitmap(m); return b ? { src: b } : null; }
     if (!vs.s || vs.s.m !== m) { if (vs.s) vs.s.close(); vs.s = await Codec.videoSource(m); vs.s.m = m; }
-    const f = await vs.s.frameAt(Math.max(0, Engine.sourceTime(x, Math.min(t, Store.clipEnd(x) - 0.5 / fps), m)));
+    const f = await vs.s.frameAt(Math.max(0, Engine.sourceTime(x, Math.min(t, Store.clipEnd(x) + tail / fps - 0.5 / fps), m)));
     return f ? { src: f, rot: vs.s.rot || 0 } : null;
   }
-  const frameCount = c => Math.max(1, Math.ceil((Store.clipEnd(c) - c.start) * Store.fps() - 1e-6));
+  // The clip's own frames; frameCount adds the frames after its end in a transition after it (v1.8.2: the
+  // mosh plays on through the transition, as a plain clip does).
+  const clipFrames = c => Math.max(1, Math.ceil((Store.clipEnd(c) - c.start) * Store.fps() - 1e-6));
+  const frameCount = c => clipFrames(c) + Fx.handles(c).tail;
 
   // ---------- proxies ----------
   // A proxy is the encode of one clip's frames (its media, in-point, speed, direction, length, frame rate,
@@ -3403,7 +3406,7 @@ const Mosh = (() => {
     if (p) { p.used = performance.now(); return p; }
     if (!start) return null;
     const info = Fx.sourceInfo(c), [w, h] = dims(info.w, info.h, paramsOf(c).size);
-    p = { key, pid: nextPid++, mediaId: c.mediaId || null, w, h, n: frameCount(c), pkts: [], count: 0, done: false, error: null, bytes: 0, used: performance.now(), job: null, cancelled: false };
+    p = { key, pid: nextPid++, mediaId: c.mediaId || null, w, h, n: frameCount(c), clipN: clipFrames(c), pkts: [], count: 0, done: false, error: null, bytes: 0, used: performance.now(), job: null, cancelled: false };
     proxies.set(key, p);
     p.job = encode(p, JSON.parse(JSON.stringify(c)), lookOf(paramsOf(c))).finally(() => { p.job = null; evict(); emit(); });
     emit();
@@ -3425,7 +3428,7 @@ const Mosh = (() => {
       let last = 0;
       for (let k = 0; k < p.n; k++) {
         if (p.cancelled) throw new Error('cancelled');
-        drawPic(ctx, await picture(c, c.start + k / fps, vs), p.w, p.h);
+        drawPic(ctx, await picture(c, c.start + k / fps, vs, p.n - p.clipN), p.w, p.h);
         const rgba = ctx.getImageData(0, 0, p.w, p.h).data;
         const got = new Promise((resolve, reject) => waiting.set(k, { resolve, reject }));
         w.postMessage({ cmd: 'encFrame', index: k, rgba: rgba.buffer }, [rgba.buffer]);
@@ -3540,7 +3543,7 @@ const Mosh = (() => {
       const E = prev.effect && prev.effect.on && Fx.appliesTo(prev) ? prev.effect : null;
       if (E && E.kind === 'datamosh') {
         const pp = await ready(prev);
-        const r = await renderAny(prev, frameCount(prev) - 1, depth + 1);
+        const r = await renderAny(prev, clipFrames(prev) - 1, depth + 1);
         iw = pp.w; ih = pp.h; img = new OffscreenCanvas(iw, ih);
         img.getContext('2d').putImageData(new ImageData(new Uint8ClampedArray(r.rgba), iw, ih), 0, 0);
       } else if (E) {
@@ -5871,6 +5874,11 @@ const Fx = (() => {
   const moshPending = c => isMosh(c) && Mosh.status(c).state !== 'ready';
   // Effects work on pictures: video, image, text and generator clips (§17.3).
   const appliesTo = c => !!c && c.type !== 'audio';
+  // Hidden renderers (v1.8.2) go at most this deep (an effect reading the effect of the clip before it ...).
+  const MAX_DEPTH = 3;
+  // What the frames of the clip before depend on when it has an effect (Fill from previous clip, v1.8.2).
+  const prevFxKey = prev => prev.effect && prev.effect.on && appliesTo(prev)
+    ? JSON.stringify([prev.effect, Object.entries(prev.keys || {}).filter(([k]) => isKey(k)), prev.outPoint, Mosh.refKey(prev)]) : '';
   function make(kind, id) {
     const e = { id, kind, on: true, params: DEFAULTS[kind]() };
     if (kind === 'timemap' || kind === 'slitscan') e.mosh = moshDefaults();
@@ -6060,6 +6068,22 @@ const Fx = (() => {
 
   // ---------- geometry ----------
   // The clip's picture size (source px, upright) and whether it can have alpha.
+  // Transition handles (v1.8.2): the frames of clip c itself before its start (lead: the first half of a
+  // transition into it) and after its end (tail: the second half of a transition after it). An effect
+  // clip plays its effect through them, as a plain clip plays its picture.
+  function handles(c) {
+    let lead = 0, tail = 0;
+    if (!c || c.trackId !== 'V1') return { lead, tail };
+    const fps = Store.fps();
+    for (const tr of Store.project.transitions) {
+      if (tr.rightClipId !== c.id && tr.leftClipId !== c.id) continue;
+      const w = Store.transitionWindow(tr);
+      if (!w) continue;
+      if (w.right.id === c.id) lead = Math.max(0, Math.ceil((c.start - w.a) * fps - 1e-6));
+      if (w.left.id === c.id) tail = Math.max(0, Math.ceil((w.b - Store.clipEnd(c)) * fps - 1e-6));
+    }
+    return { lead, tail };
+  }
   function sourceInfo(c) {
     const s = Store.project.settings;
     if (c.type === 'text') { const tx = c.text && Gfx.textCanvas(c.text); return tx ? { w: tx.w, h: tx.h, alpha: true } : null; }
@@ -6441,6 +6465,7 @@ uniform highp sampler2D u_map;
 uniform int u_t, u_steps;
 uniform float u_max;
 uniform bool u_frameBlend, u_fill, u_hasPrev;
+uniform int u_lead;
 uniform vec2 u_shift;
 // Mosh (v1.7, neofx timemap.frag). u_raw: only the delayed pixels, opaque (the plain effect that the mosh
 // starts from and refreshes toward). u_mosh: the delayed pixels are the moshed picture (u_moshTex).
@@ -6450,9 +6475,9 @@ in vec2 v_uv;
 out vec4 o;
 // Frame k, or the frame that stands for it before the clip's start. a = 0: nothing (transparent).
 vec4 frameFor(int k, vec2 uv) {
-  if (k < 0) {
+  if (k < -u_lead) {
     if (!u_fill) return vec4(0.0);
-    if (!u_hasPrev) k = 0;
+    if (!u_hasPrev) k = -u_lead;
   }
   return frameAt(k, uv);
 }
@@ -6526,6 +6551,7 @@ uniform vec2 u_res, u_L, u_d, u_e;
 uniform int u_t, u_H, u_M;
 uniform float u_c, u_len, u_lineW, u_arrow;
 uniform bool u_timeOn, u_sharp, u_fill, u_hasPrev, u_line;
+uniform int u_lead;
 uniform vec4 u_warp;
 uniform vec3 u_wave, u_lineCol;
 // The Mosh trail (v1.7, neofx slitscan.frag). u_mode: 0 the slit scan; 1 raw (the plain trail, opaque: what
@@ -6567,9 +6593,9 @@ float ageOf(float s) {
 }
 // The history of frame k at x; a = -1: the row is not there yet.
 vec4 row(int k, float x) {
-  if (k < 0) {
+  if (k < -u_lead) {
     if (!u_fill) return vec4(0.0);
-    if (!u_hasPrev) k = 0;
+    if (!u_hasPrev) k = -u_lead;
   }
   int r = ((k % u_H) + u_H) % u_H;
   if (texelFetch(u_rows, ivec2(r, 0), 0).r != k) return vec4(-1.0);
@@ -6645,6 +6671,7 @@ void main() {
     const states = new Map();          // clip id -> state
     const maxShort = opts.maxShort || 540;
     const preview = !!opts.preview;
+    const depth = opts.depth || 0;          // 0: the preview's or the export's; 1+: hidden renderers (v1.8.2)
     const floatMap = !!gl.getExtension('EXT_color_buffer_float');
 
     function shader(type, src) {
@@ -6744,23 +6771,24 @@ void main() {
       const D = maxDelayOf(c);
       const prev = c.effect.params.fill ? clipBefore(c) : null;
       const slit = c.effect.kind === 'slitscan';
+      const hd = handles(c), lead = spliceOn(c) ? 0 : hd.lead, tail = hd.tail;
       const motion = !slit && c.effect.params.map.source === 'builtin' && c.effect.params.map.type === 'motion' ? 8 : 0;
       const frameBytes = W * H * (info.alpha ? 2.5 : 1.5);
       const maxLayers = Math.min(gl.getParameter(gl.MAX_ARRAY_TEXTURE_LAYERS), STORE_MAX, Math.max(3, Math.floor(budget() / frameBytes)));
       // The delay window, 2 spare slots and AHEAD frames that playback loads before the clock.
       const N = Math.min(maxLayers, Math.max(D, motion) + 3 + AHEAD);
       const srcKey = srcKeyOf(c, info);
-      const prevKey = prev ? `${prev.id}:${prev.type}:${prev.mediaId}:${prev.reversed}:${prev.speed}:${prev.inPoint}:${prev.start}:${prev.fit}:${prev.flipH}:${prev.flipV}:${JSON.stringify(Keys.params(prev, c.start - 1 / Store.fps()))}:${c.fit}:${c.flipH}:${c.flipV}:${JSON.stringify(Keys.params(c, c.start))}:${c.text ? JSON.stringify(c.text) : ''}:${prev.text ? JSON.stringify(prev.text) : ''}:${prev.gen ? JSON.stringify(prev.gen) : ''}` : '';
+      const prevKey = prev ? `${prevFxKey(prev)}:${prev.id}:${prev.type}:${prev.mediaId}:${prev.reversed}:${prev.speed}:${prev.inPoint}:${prev.start}:${prev.fit}:${prev.flipH}:${prev.flipV}:${JSON.stringify(Keys.params(prev, c.start - 1 / Store.fps()))}:${c.fit}:${c.flipH}:${c.flipV}:${JSON.stringify(Keys.params(c, c.start))}:${c.text ? JSON.stringify(c.text) : ''}:${prev.text ? JSON.stringify(prev.text) : ''}:${prev.gen ? JSON.stringify(prev.gen) : ''}` : '';
       // Slit Scan: the history (one row of line pixels for each frame, row = frame mod rows): the clip's frames
       // and Max age frames before it (Fill), at most 4096 rows and a quarter of the memory budget.
       let rows = 0, len = 0;
       if (slit) {
         const maxTex = gl.getParameter(gl.MAX_TEXTURE_SIZE);
         len = Math.min(maxTex, 2 * Math.ceil(Math.hypot(W, H)) + 4);
-        const frames = Math.ceil((Store.clipEnd(c) - c.start) * Store.fps()) + (prev ? Math.round(c.effect.params.maxAge) : 0) + AHEAD + 2;
+        const frames = Math.ceil((Store.clipEnd(c) - c.start) * Store.fps()) + lead + tail + (prev ? Math.round(c.effect.params.maxAge) : 0) + AHEAD + 2;
         rows = Math.max(AHEAD + 8, Math.min(MAX_HISTORY, maxTex, Math.floor(budget() / 4 / (len * 4)), Math.ceil(frames / 256) * 256));
       }
-      const key = `${W}x${H}:${N}:${info.alpha}:${srcKey}|${prevKey}|${Store.fps()}|${c.effect.kind}:${rows}`;
+      const key = `${W}x${H}:${N}:${info.alpha}:${srcKey}|${prevKey}|${Store.fps()}|${c.effect.kind}:${rows}|${lead}:${tail}`;
       let st = states.get(c.id);
       if (st && st.key === key) { st.used = performance.now(); return st; }
       if (st) freeState(st);
@@ -6768,7 +6796,7 @@ void main() {
       // (Slit Scan: one more layer, the staging layer of frames that only write their history row.)
       const depth = N + (slit ? 1 : 0);
       st = {
-        key, W, H, N, D: Math.min(D, N - 3), alpha: info.alpha, info, prev, sw: info.w, sh: info.h,
+        key, W, H, N, D: Math.min(D, N - 3), alpha: info.alpha, info, prev, sw: info.w, sh: info.h, hLead: lead, hTail: tail,
         Y: texArray(gl.R8, W, H, depth), C: texArray(gl.RG8, W >> 1, H >> 1, depth), A: info.alpha ? texArray(gl.R8, W, H, depth) : null,
         frames: new Int32Array(N).fill(-0x7fffffff), layerTex: null, streams: {}, fbs: [gl.createFramebuffer(), gl.createFramebuffer(), gl.createFramebuffer()],
         out: null, map: null, mapTmp: null, mapAdj: null, mapKey: '', shownK: null, outKey: '', curve: null, curveName: '', decay: null, decayName: '',
@@ -6799,7 +6827,7 @@ void main() {
 
     // ---------- frame sources ----------
     // The picture of clip x at timeline time t: { src, rot, premul } (the stream owns a video frame until its next call).
-    async function picture(st, x, t, slot) {
+    async function picture(st, x, t, slot, tail = 0) {
       const fps = Store.fps();
       if (x.type === 'text') return x.text ? { src: Gfx.textCanvas(x.text).canvas, rot: 0, premul: true } : null;
       if (x.type === 'generator') {
@@ -6817,7 +6845,7 @@ void main() {
         if (st.dead) { s.close(); return null; }
         s.m = m; st.streams[slot] = s;
       }
-      const f = await s.frameAt(Math.max(0, Engine.sourceTime(x, Math.min(t, Store.clipEnd(x) - 0.5 / fps), m)));
+      const f = await s.frameAt(Math.max(0, Engine.sourceTime(x, Math.min(t, Store.clipEnd(x) + tail / fps - 0.5 / fps), m)));
       return f ? { src: f, rot: s.rot || 0, premul: false } : null;
     }
     const IDENT = new Float32Array([1, 0, 0, 0, 1, 0, 0, 0, 1]);
@@ -6904,15 +6932,17 @@ void main() {
     function slitRows(c, st, k) {
       const P = c.effect.params, out = [];
       if (!P.time) return out;
-      const lo = Math.max(k - slitM(c, st), st.prev ? -Infinity : 0);
+      const lo = Math.max(k - slitM(c, st), st.prev ? -Infinity : -st.hLead);
       for (let i = lo; i < k; i++) if (!hasRow(st, i)) out.push(i);
       return out;
     }
-    // Store frame k of clip c (k < 0: a frame of the clip before, at the same distance from the cut).
+    // Store frame k of clip c: its own frames from -lead on (the lead: its frames before its start, in a
+    // transition into it); before that, a frame of the clip before at the same distance from the cut, as it
+    // shows: its effect picture when it has an effect (v1.8.2), made by a hidden renderer.
     async function loadFrame(c, st, k, staging = false) {
       const fps = Store.fps();
-      if (k >= 0) {
-        const pic = await picture(st, c, c.start + k / fps, 'own');
+      if (k >= -st.hLead) {
+        const pic = await picture(st, c, c.start + k / fps, 'own', st.hTail);
         if (pic && !st.dead) writeFrame(st, k, pic, IDENT, [0, 0, 1, 1], staging);
         return;
       }
@@ -6921,7 +6951,12 @@ void main() {
       const info = sourceInfo(prev);
       if (!info) return;
       const t = Math.max(prev.start, c.start + k / fps);
-      const pic = await picture(st, prev, t, 'prev');
+      let pic = null;
+      if (prev.effect && prev.effect.on && appliesTo(prev) && depth < MAX_DEPTH) {
+        const r = await effectPicture(prev, t, Math.min(st.W, st.H), depth + 1);
+        if (r) pic = { src: new ImageData(r.rgba, r.w, r.h), rot: 0, premul: false };
+      }
+      if (!pic) pic = await picture(st, prev, t, 'prev');
       if (!pic || st.dead) return;
       const pm = prevMapping(c, prev, st.info, info);
       writeFrame(st, k, pic, pm.m, pm.crop, staging);
@@ -6930,10 +6965,11 @@ void main() {
     function needed(c, st, k) {
       const lo = k - Math.max(st.D, c.effect.params.map.type === 'motion' ? 8 : 0);
       const out = [];
-      for (let i = st.prev ? lo : Math.max(lo, 0); i <= k; i++) if (!has(st, i)) out.push(i);
+      for (let i = st.prev ? lo : Math.max(lo, -st.hLead); i <= k; i++) if (!has(st, i)) out.push(i);
       return out;
     }
-    const frameOfTime = (c, t) => Math.max(0, Math.round((t - c.start) * Store.fps()));
+    // Frame k of time t; before the start only in a transition into the clip (its lead), not for the moshes.
+    const frameOfTime = (c, t) => Math.max(isMosh(c) || spliceOn(c) ? 0 : -handles(c).lead, Math.round((t - c.start) * Store.fps()));
 
     // ---------- Datamosh (§17.10): the codec worker makes the picture, uploaded to st.out ----------
     let mdec = null;
@@ -7234,12 +7270,12 @@ void main() {
       const info = sourceInfo(c);
       if (!info) return null;
       const [W, H] = sizeFor(info);
-      const key = `asc:${W}x${H}:${srcKeyOf(c, info)}|${Store.fps()}`;
+      const hd = handles(c), key = `asc:${W}x${H}:${srcKeyOf(c, info)}|${Store.fps()}|${hd.lead}:${hd.tail}`;
       let st = states.get(c.id);
       if (st && st.key === key) { st.used = performance.now(); return st; }
       if (st) freeState(st);
       const fcan = document.createElement('canvas'); fcan.width = W; fcan.height = H;
-      st = { key, asc: true, W, H, N: 0, D: 0, frames: [], streams: {}, out: target(tex2D(gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, W, H)),
+      st = { key, asc: true, W, H, N: 0, D: 0, hLead: hd.lead, hTail: hd.tail, frames: [], streams: {}, out: target(tex2D(gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, W, H)),
         fcan, fctx: fcan.getContext('2d'), k: null, outKey: '', cells: null, filling: null, want: null, onFrame: null, used: performance.now(), bytes: W * H * 8 };
       states.set(c.id, st);
       return st;
@@ -7258,7 +7294,7 @@ void main() {
     }
     // Draw frame k into the state's canvas (upright: rot is the MP4 rotation, as u_rot in the store shader).
     async function ascLoad(c, st, k) {
-      const pic = await picture(st, c, c.start + k / Store.fps(), 0);
+      const pic = await picture(st, c, c.start + k / Store.fps(), 0, st.hTail);
       if (st.dead) return;
       const g = st.fctx, W = st.W, H = st.H;
       g.setTransform(1, 0, 0, 1, 0, 0); g.clearRect(0, 0, W, H);
@@ -7338,7 +7374,7 @@ void main() {
           for (;;) {
             // Gone, or the clip's effect changed under it (its new state takes over at the next pump).
             if (st.dead || !c.effect || c.effect.kind !== 'timemap') return;
-            const kk = st.want, last = Math.max(0, Math.ceil((Store.clipEnd(c) - c.start) * Store.fps()) - 1);
+            const kk = st.want, last = Math.max(0, Math.ceil((Store.clipEnd(c) - c.start) * Store.fps() - 1e-6) - 1 + st.hTail);
             if (c.effect.params.map.source === 'video' && !(st.mapFrames && st.mapFrames.has(kk))) { await prepareMap(c, st, kk); if (st.onFrame) st.onFrame(); }
             let target, list;
             if (!st.playing) { target = kk; list = needed(c, st, kk); st.head = null; }
@@ -7352,7 +7388,9 @@ void main() {
               // falls behind; the preview shows the newest complete frame meanwhile.
               target = Math.min(last, kk + st.lead); list = needed(c, st, target);
             }
-            if (!list.length) { if (st.playing) { st.head = target; continue; } return; }
+            // Nothing to load: wait for the clock (past the last frame the target stays the same; a loop
+            // without a wait would hold the page).
+            if (!list.length) { if (st.playing) { if (st.head === target) await new Promise(r => setTimeout(r, 15)); st.head = target; continue; } return; }
             let done = true;
             for (const i of list) {
               // A seek (back, or past the batch) starts again from the new target.
@@ -7380,7 +7418,7 @@ void main() {
           for (;;) {
             if (st.dead || !c.effect || c.effect.kind !== 'slitscan') return;
             slitSync(c, st);
-            const kk = st.want, last = Math.max(0, Math.ceil((Store.clipEnd(c) - c.start) * Store.fps()) - 1);
+            const kk = st.want, last = Math.max(0, Math.ceil((Store.clipEnd(c) - c.start) * Store.fps() - 1e-6) - 1 + st.hTail);
             if (!st.playing) {
               st.head = null;
               if (!has(st, kk) || !hasRow(st, kk)) { await loadFrame(c, st, kk); if (st.onFrame) st.onFrame(); continue; }
@@ -7399,6 +7437,7 @@ void main() {
               if (st.head >= last || st.head >= kk + AHEAD - 1) { await new Promise(r => setTimeout(r, 15)); continue; }
               target = st.head + 1;
             } else target = Math.min(last, kk + st.lead);
+            if (target === st.head && has(st, target) && hasRow(st, target)) { await new Promise(r => setTimeout(r, 15)); continue; }
             if (!has(st, target) || !hasRow(st, target)) await loadFrame(c, st, target);
             if (st.onFrame) st.onFrame();
             if (st.want > target && st.head !== target - 1) st.lead = Math.min(90, st.lead * 2);
@@ -7591,7 +7630,7 @@ void main() {
         let j = k - 1;
         const lo = st.shownK != null && st.shownK < k ? st.shownK : k - st.N;
         while (j > lo && !has(st, j)) j--;
-        if (j <= lo || j < 0) return st.shownK != null ? st.out : null;
+        if (j <= lo || j < -st.hLead) return st.shownK != null ? st.out : null;
         k = j; t = c.start + k / Store.fps();
       }
       slitTable(c, st, t);
@@ -7631,6 +7670,7 @@ void main() {
       gl.uniform1i(q.u('u_sharp'), E.sampling === 'blend' ? 0 : 1);
       gl.uniform1i(q.u('u_fill'), E.fill ? 1 : 0);
       gl.uniform1i(q.u('u_hasPrev'), st.prev ? 1 : 0);
+      gl.uniform1i(q.u('u_lead'), st.hLead | 0);
       const wl = Math.max(1, W.waveLength * sc);
       gl.uniform4f(q.u('u_warp'), tw * Math.PI / 180, dr, sp, 1 / Math.hypot(st.W, st.H));
       gl.uniform3f(q.u('u_wave'), wv, 2 * Math.PI / wl, -2 * Math.PI * W.waveSpeed * sc * k / wl);
@@ -7663,7 +7703,7 @@ void main() {
         let j = k - 1;
         const lo = st.shownK != null && st.shownK < k ? st.shownK : k - st.N;
         while (j > lo && (!has(st, j) || needed(c, st, j).length)) j--;
-        if (j <= lo || j < 0) return st.shownK != null ? st.out : null;
+        if (j <= lo || j < -st.hLead) return st.shownK != null ? st.out : null;
         k = j; t = c.start + k / Store.fps();
       }
       const E = c.effect.params;
@@ -7696,6 +7736,7 @@ void main() {
       gl.uniform1i(q.u('u_frameBlend'), E.frameBlend ? 1 : 0);
       gl.uniform1i(q.u('u_fill'), E.fill ? 1 : 0);
       gl.uniform1i(q.u('u_hasPrev'), st.prev ? 1 : 0);
+      gl.uniform1i(q.u('u_lead'), st.hLead | 0);
       const off = value(c, 'look.offset', t), ang = value(c, 'look.offsetAngle', t) * Math.PI / 180;
       gl.uniform2f(q.u('u_shift'), off * Math.cos(ang) / st.sw, off * Math.sin(ang) / st.sh);
       gl.uniform1i(q.u('u_raw'), raw ? 1 : 0);
@@ -7759,26 +7800,36 @@ void main() {
   // { rgba (straight alpha, the first row at the top), w, h }, short side at most maxShort. Made by a hidden
   // renderer of its own (one for the page, so the preview and the export get the same pixels), one request
   // at a time; the clip's frames are freed right after, and the renderer closes when idle for 5 s.
-  let hid = null, hidQ = Promise.resolve(), hidTimer = 0;
-  function hidden(maxShort) {
-    if (hid && hid.maxShort === maxShort && !hid.gl.isContextLost()) return hid;
-    closeHidden();
+  // v1.8.2: Fill from previous clip reads it too, frame after frame: the hidden renderer keeps the clip's
+  // state between requests (its frames go when the renderer closes). Depth: a hidden renderer whose effect
+  // reads the effect of the clip before it uses one of the next depth (at most MAX_DEPTH), so requests
+  // never wait for each other. One renderer for each depth (and size), one request at a time each.
+  const hids = new Map();                // depth -> { gl, maxShort, r, q, timer }
+  function hidden(depth, maxShort) {
+    let H = hids.get(depth);
+    if (H && H.maxShort === maxShort && !H.gl.isContextLost()) return H;
+    if (H) closeHidden(depth);
     const gl = new OffscreenCanvas(2, 2).getContext('webgl2', { alpha: false, antialias: false, premultipliedAlpha: true });
     if (!gl) return null;
-    hid = { gl, maxShort, r: renderer(gl, { preview: true, maxShort }) };
-    return hid;
+    H = { gl, maxShort, r: renderer(gl, { preview: true, maxShort, depth }), q: H ? H.q : Promise.resolve(), timer: 0 };
+    hids.set(depth, H);
+    return H;
   }
-  function closeHidden() {
-    if (!hid) return;
-    hid.r.dispose();
-    const lose = hid.gl.getExtension('WEBGL_lose_context'); if (lose) lose.loseContext();
-    hid = null;
+  function closeHidden(depth) {
+    const H = hids.get(depth);
+    if (!H) return;
+    clearTimeout(H.timer);
+    H.r.dispose();
+    const lose = H.gl.getExtension('WEBGL_lose_context'); if (lose) lose.loseContext();
+    hids.delete(depth);
   }
-  function effectPicture(c, t, maxShort) {
-    const run = hidQ.then(async () => {
-      clearTimeout(hidTimer);
-      const H = hidden(Math.max(16, Math.round(maxShort)));
+  const hidQs = new Map();               // depth -> the queue of requests
+  function effectPicture(c, t, maxShort, depth = 1) {
+    const q = hidQs.get(depth) || Promise.resolve();
+    const run = q.then(async () => {
+      const H = hidden(depth, Math.max(16, Math.round(maxShort)));
       if (!H) return null;
+      clearTimeout(H.timer);
       try {
         await H.r.prepare(c, t);
         const o = H.r.readOut(c, t);
@@ -7790,20 +7841,20 @@ void main() {
         }
         return { rgba: new Uint8ClampedArray(a.buffer), w: o.w, h: o.h };
       } finally {
-        H.r.drop(c.id);
-        hidTimer = setTimeout(closeHidden, 5000);
+        H.r.prune(new Set([c.id]), 0);
+        H.timer = setTimeout(() => closeHidden(depth), 5000);
       }
     });
-    hidQ = run.catch(() => {});
+    hidQs.set(depth, run.catch(() => {}));
     return run;
   }
-  Store.on(ev => { if (ev === 'reset' || ev === 'load') { clearTimeout(hidTimer); hidQ = hidQ.then(closeHidden); } });
+  Store.on(ev => { if (ev === 'reset' || ev === 'load') for (const d of [...hids.keys()]) hidQs.set(d, (hidQs.get(d) || Promise.resolve()).then(() => closeHidden(d))); });
 
   return {
     MAPS, MAP_INDEX, CURVES, BLENDS, KINDS, KEYED, SLIT_KEYED, keyedFor, PRESETS, SLIT_PRESETS, presetsFor, RATE_TYPES, MAX_HISTORY, rateAt, distanceTable, ageAt, lineGeometry,
     lineShown: id => linesShown.has(id), setLineShown(id, on) { if (on) linesShown.add(id); else linesShown.delete(id); }, DEFAULTS, appliesTo, make, get, set, isKey, value, mapValue, mapParam,
     ASCII_SPECS, ASCII_KEYED, maxDelayOf, applyPreset, isMosh, spliceOn, moshDefaults, moshPending, videoMapFrame, curvePoints, isLinear, fixSteps, dynamicMap, clipBefore, prevMapping, sourceInfo, renderer, curveTable, monotoneCurve, effectPicture,
-    get hiddenOpen() { return !!hid; }
+    handles, get hiddenOpen() { return hids.size > 0; }
   };
 })();
 /* ===== END MODULE: Fx ===== */

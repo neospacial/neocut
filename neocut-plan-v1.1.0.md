@@ -836,6 +836,7 @@ Each phase delivers `neocut-vX.Y.Z.html` and `neocut-vX.Y.Z.min.html`. Each phas
 | v1.7.0 | Mosh in Time Map and Slit Scan (built, §17.18) | Splice, Moshed Time Map, Mosh trail, Refresh, Mosh presets | Both moshes play and export; they share the proxy with Datamosh |
 | v1.8.0 | Asciify (built, §17.19) | `Asciify` engine, a fourth effect kind, panel from the engine's parameter list, 12 looks, Reset, Surprise me | Preview = export frame for frame; Clear shows the track below |
 | v1.8.1 | Effects stack into Datamosh (built, §17.20) | A Datamosh clip starts from the effect picture of the clip before (Time Map, Slit Scan, Asciify); references kept for the page | Preview = export; scrubbing keeps the reference; a change to the clip before remakes it |
+| v1.8.2 | Effects stack through Fill and transitions (built, §17.21) | Fill from previous clip reads the clip before's effect picture; effects play through transition handles; a Datamosh proxy covers its frames after its end in a transition | Codes read back exactly; no held frames in a transition; playback into a transition does not hold the page |
 
 ---
 
@@ -1102,9 +1103,16 @@ A fourth effect kind, **Asciify**: the clip's picture as a grid of characters (o
 
 - **Reference from the effect (user request):** the reference of a Datamosh clip (its frame 0, §17.10) is the last frame of the clip before *as it shows*: its Time Map, Slit Scan (with or without Mosh) or Asciify picture, as already for a Datamosh clip before. `Fx.effectPicture(clip, t, maxShort)` makes it with a hidden renderer of its own (one for the page, short side the Mosh size), one request at a time; it frees the clip's frames right after and closes when idle for 5 s.
 - **Kept like the proxies (user request):** references live in the `Mosh` module, shared by the preview and the export decoders, so scrubbing away and back does not make one again. A reference's key is the cut, the clip before (its source, transform, end) and its effect (kind, settings, keyframes, Mosh, and the clips before it that it reads); when any of them changes, a new one is made. Least recently used first out past 64 MB; all go with a new or opened project. A reference starts while the proxy encodes.
-- **Not stacked yet (found in the v1.8.1 review, not changed):**
-  1. *Fill from previous clip* (Time Map, Slit Scan) reads the plain frames of the clip before, not its effect picture.
-  2. *Transition into an effect clip:* in the first half of the transition, the effect shows the clip's first frame, held (a plain clip plays the frames before its in-point). A Datamosh clip's last frame is held in the second half of a transition after it (its proxy has only the clip's frames).
-  3. *Mosh in Time Map and Slit Scan* starts fresh in each clip; it does not carry on from a Datamosh or moshed clip before (§17.18).
-  4. Timeline thumbnails show the clips without their effects.
+- **Not stacked yet (found in the v1.8.1 review):** 1 and 2 are fixed in v1.8.2 (§17.21).
+  1. *Fill from previous clip* (Time Map, Slit Scan) read the plain frames of the clip before, not its effect picture.
+  2. *Transition into an effect clip:* in the first half of the transition, the effect showed the clip's first frame, held. A Datamosh clip's last frame was held in the second half of a transition after it.
+  3. *Mosh in Time Map and Slit Scan* starts fresh in each clip; it does not carry on from a Datamosh or moshed clip before (§17.18). Not changed.
+  4. Timeline thumbnails show the clips without their effects. Not changed.
+
+### 17.21 v1.8.2 Effects stack through Fill and transitions (built, user request)
+
+- **Fill from previous clip reads the effect picture:** when the clip before has an effect (Time Map, Slit Scan, Datamosh, Asciify), the frames before the cut are its effect picture at that time, made by a hidden renderer (`Fx.effectPicture`). The hidden renderer keeps that clip's frames between requests, so the frames come one after another; it closes when idle for 5 s. A hidden renderer whose own effect reads the clip before it uses one of the next depth (at most 3; deeper, the plain frames). The store key of the clip includes the effect of the clip before, so a change there loads the frames again.
+- **Transition handles:** `Fx.handles(clip)` gives the frames of the clip itself before its start (lead: the first half of a transition into it) and after its end (tail: the second half of a transition after it). The effect plays through them, as a plain clip plays its picture: frame numbers go below 0 down to −lead, the shaders and the frame store take the lead into account (`u_lead`), the frames before −lead are the clip before's (Fill), and the clip's own frames reach into its tail. Time Map and Slit Scan with Mosh start at frame 0 as before.
+- **Datamosh:** its proxy also encodes the tail frames, so the mosh plays on through a transition after it (a transition into a Datamosh clip stays removed, §17.3). The reference of a Datamosh clip after it uses the clip's own last frame.
+- **Bug fixed (since v1.4):** playback that ran past the last frame a Time Map or Slit Scan clip could load (as from a Time Map clip into the transition after it) looped without a wait and held the page. The preview loaders now wait for the clock.
 

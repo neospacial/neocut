@@ -1917,6 +1917,79 @@ if (+version.split('.')[0] > 1 || (+version.split('.')[0] === 1 && (+version.spl
   await ctx.close();
 }
 
+// Effects stack (v1.8.2): Fill from previous clip reads the clip before's effect picture (inverted Asciify);
+// in a transition the effect plays through the clips' handles (the incoming clip's frames before its start,
+// the outgoing clip's frames after its end), paused and playing, preview = export; a Datamosh clip's proxy
+// covers its frames after its end in a transition.
+if (+version.split('.')[0] > 1 || (+version.split('.')[0] === 1 && (+version.split('.')[1] > 8 || (+version.split('.')[1] === 8 && +version.split('.')[2] >= 2)))) {
+  const media = readFileSync(resolve('tools/testmedia.js'), 'utf8');
+  const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+  const p = await ctx.newPage();
+  const errors = []; p.on('pageerror', e => errors.push(e.message)); p.on('console', m => { if (m.type() === 'error') errors.push(m.text()); });
+  await p.goto(full); await p.waitForTimeout(300);
+  await p.addScriptTag({ content: media });
+  const r = await p.evaluate(async () => {
+    Object.assign(Store.project.settings, { width: 640, height: 360 }); Store.commit('x');
+    await Timeline.importFiles([await __gen({ secs: 3, audio: false })]);
+    const a = Store.project.clips[0]; a.outPoint = 1.5;
+    const b = Store.makeClip({ type: 'video', mediaId: a.mediaId, trackId: 'V1', start: 1.5, inPoint: 2.0, outPoint: 3 });
+    Store.project.clips.push(b); Store.commit('b');
+    const ex = async () => (await __analyze((await Export.run({ cancelled: false, progress() {} }, { bitrate: 4e6 })).blob)).frames.map(f => f.code);
+    const wait = ms => new Promise(r => setTimeout(r, ms));
+    const out = {};
+    a.effect = Fx.make('asciify', 'ea'); Object.assign(a.effect.params, { mode: 'pixel', cols: 140, invert: true });
+    b.effect = Fx.make('timemap', 'eb'); Object.assign(b.effect.params, { maxDelay: 10, frameBlend: false });
+    b.effect.params.map.type = 'corners'; b.effect.params.map.params = { corners: { tl: 1, tr: 1, bl: 1, br: 1 } };
+    Store.commit('fill');
+    out.fill = (await ex()).slice(45, 57);
+    // Transition handles: read each effect's own output (the code bars of its picture).
+    a.effect = null; b.effect = null; Store.commit('x');
+    Timeline.ops.addTransition(Store.project, b.id, 'start'); Store.commit('tr');
+    Store.project.transitions[0].duration = 1; Store.commit('w');
+    const read = (c, t) => { const o = Gfx.fx.readOut(c, t); if (!o) return null; let code = 0; const y = Math.floor(o.h * 0.3);
+      for (let k = 0; k < 7; k++) { const x = Math.floor((k + 0.5) * o.w / 7); if (o.rgba[(y * o.w + x) * 4] > 100) code |= 1 << k; } return code; };
+    const want = (c, t) => Math.round((Engine.sourceTime(c, t)) * 30);
+    out.bad = [];
+    for (const kind of ['asciify', 'timemap', 'slitscan']) {
+      for (const c of [a, b]) { c.effect = Fx.make(kind, 'e' + kind + c.id);
+        if (kind === 'asciify') Object.assign(c.effect.params, { mode: 'pixel', cols: 140 });
+        else if (kind === 'timemap') c.effect.params.maxDelay = 0;
+        else c.effect.params.time = false; }
+      Store.commit('k');
+      for (const t of [1.1, 1.3, 1.6, 1.9]) {
+        Engine.setTime(t); await wait(1500);
+        const T = Engine.time;
+        // Asciify and Time Map (no delay): the picture's code. Slit Scan: the frame it shows.
+        for (const c of [a, b]) {
+          const st = Gfx.fx.states.get(c.id), k = Math.round((T - c.start) * 30);
+          const got = kind === 'slitscan' ? st && st.shownK : read(c, T), w = kind === 'slitscan' ? k : want(c, T);
+          if (got !== w) out.bad.push(`${kind} ${c === a ? 'out' : 'in'} t=${T.toFixed(2)}: ${got} want ${w}`);
+        }
+      }
+    }
+    // Playing through the transition (Time Map on both): each clip's shown frame keeps up.
+    for (const c of [a, b]) { c.effect = Fx.make('timemap', 'p' + c.id); c.effect.params.maxDelay = 0; }
+    Store.commit('p');
+    Engine.setTime(0.9); await wait(800); Engine.play();
+    const lag = [];
+    for (let i = 0; i < 12; i++) { await wait(100); const f = Math.round(Engine.time * 30); const vis = Engine.visibleClips(Engine.time); for (const c of [a, b]) { const st = Gfx.fx.states.get(c.id); if (st && vis.some(x => x.id === c.id)) lag.push(f - Math.round(c.start * 30) - st.shownK); } }
+    Engine.pause();
+    out.lag = Math.max(...lag.slice(-6)); out.lags = lag.join();
+    // Datamosh on the outgoing clip: its proxy covers the 15 frames after its end.
+    a.effect = Fx.make('datamosh', 'dm'); b.effect = null; Store.commit('dm');
+    await Mosh.ready(a); out.moshFrames = Mosh.status(a).frames;
+    return out;
+  });
+  if (r.fill.join() !== '92,91,90,89,88,87,86,85,84,83,60,61') fail(`stack: fill from the effect of the clip before ${r.fill}`);
+  if (r.bad.length) fail(`stack: transition handles ${r.bad.join(' | ')}`);
+  // The incoming clip's effect starts when the transition does (a short catch-up); it must keep up after.
+  if (r.lag > 3) fail(`stack: playing through a transition lags ${r.lag} (${r.lags})`);
+  if (r.moshFrames !== 60) fail(`stack: Datamosh proxy frames ${r.moshFrames}, want 45 + 15`);
+  console.log(`stack: fill reads the Asciify picture (${r.fill.slice(0, 4)}...), effects play through transition handles (Asciify, Time Map, Slit Scan; lag ${r.lags}), Datamosh proxy ${r.moshFrames} frames`);
+  if (errors.length) fail(`stack 1.8.2: errors ${errors.join(' | ')}`);
+  await ctx.close();
+}
+
 // Export saving (v1.6.1): a phone gets no save-as picker, and Download gives the whole file; on desktop the
 // picked file is written; a picked file that cannot be written is removed and the export downloaded.
 // Vertical layout: the track columns are mirrored (V1 left of V2).
