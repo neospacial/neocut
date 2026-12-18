@@ -705,6 +705,29 @@ if (atLeast(8)) {
     if (!mb || mb.width < 100) fail(`${tag}: menu ${JSON.stringify(mb)}`);
     await p.mouse.click(5, 5);
     if (!(await p.isHidden('#tl-menu'))) fail(`${tag}: tap outside does not close the menu`);
+    // Media asks for video and images only (Android's photo picker); Audio for audio files (v1.8.4).
+    if (+version.split('.')[0] > 1 || (+version.split('.')[0] === 1 && (+version.split('.')[1] > 8 || (+version.split('.')[1] === 8 && +version.split('.')[2] >= 4)))) {
+      const acc = {};
+      for (const k of ['media', 'audio']) {
+        const fc = p.waitForEvent('filechooser');
+        await p.click('#tl-here'); await p.click(`#tl-menu [data-add="${k}"]`);
+        const ch = await fc; acc[k] = await p.getAttribute('#file-input', 'accept');
+        if (k === 'audio') {
+          // A 1 s WAV imports from Audio onto an audio track; undone after.
+          const n = 8000, wav = Buffer.alloc(44 + n * 2);
+          wav.write('RIFF', 0); wav.writeUInt32LE(36 + n * 2, 4); wav.write('WAVEfmt ', 8); wav.writeUInt32LE(16, 16); wav.writeUInt16LE(1, 20); wav.writeUInt16LE(1, 22);
+          wav.writeUInt32LE(8000, 24); wav.writeUInt32LE(16000, 28); wav.writeUInt16LE(2, 32); wav.writeUInt16LE(16, 34); wav.write('data', 36); wav.writeUInt32LE(n * 2, 40);
+          for (let i = 0; i < n; i++) wav.writeInt16LE(Math.round(3000 * Math.sin(i / 5)), 44 + i * 2);
+          const n0 = await p.evaluate(() => Store.project.clips.length);
+          await ch.setFiles({ name: 'tone.wav', mimeType: 'audio/wav', buffer: wav });
+          await p.waitForFunction(n0 => Store.project.clips.length === n0 + 1, n0, { timeout: 10000 }).catch(() => {});
+          acc.imported = await p.evaluate(() => { const c = Store.project.clips.at(-1); return c && c.type + ' ' + c.trackId; });
+          await p.evaluate(() => Store.undo());
+        }
+      }
+      if (acc.media !== 'video/*,image/*' || acc.audio !== 'audio/*' || acc.imported !== 'audio A1') fail(`${tag}: file chooser types ${JSON.stringify(acc)}`);
+      else console.log(`${tag}: + menu file types: Media ${acc.media}, Audio ${acc.audio} (imports ${acc.imported})`);
+    }
     // + above the headers, Text: a text clip at the playhead on V2.
     await p.click('#tl-here'); await p.click('#tl-menu [data-add="text"]');
     let t = await text();
