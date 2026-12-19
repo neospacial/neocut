@@ -230,7 +230,7 @@ Vertical mode (user decision, v1.6.1): the whole track axis is mirrored, the tim
 ### 3.5 The + button
 
 - One + button, in the corner above the track headers (user decision, v1.1: the + at the end of V1 is removed).
-- Tap on the + opens an add menu (user decision): **Media**, **Audio** and **Text**. More items can be added later. Tap outside or Escape closes it. Media asks for `video/*,image/*` only, so Android opens its photo picker (camera roll); with audio in the list Android offers only Camera and Files, so Audio is its own item (`audio/*`, files) (v1.8.4).
+- Tap on the + opens an add menu (user decision): **Media**, **Files** and **Text**. More items can be added later. Tap outside or Escape closes it. Media asks for `video/*,image/*` only, so Android opens its photo picker (camera roll) (v1.8.4). Files asks for `video/*,image/*,audio/*`: Android then offers Camera and Files, where videos, photos and audio can all be picked (user decision, v1.8.5).
   - Media opens a file picker: `accept="video/*,image/*,audio/*"`, `multiple`.
   - Text adds a 5 s text clip. It is selected and the Text panel opens.
 - The + adds at the playhead:
@@ -839,6 +839,7 @@ Each phase delivers `neocut-vX.Y.Z.html` and `neocut-vX.Y.Z.min.html`. Each phas
 | v1.8.2 | Effects stack through Fill and transitions (built, §17.21) | Fill from previous clip reads the clip before's effect picture; effects play through transition handles; a Datamosh proxy covers its frames after its end in a transition | Codes read back exactly; no held frames in a transition; playback into a transition does not hold the page |
 | v1.8.3 | Detach audio fix (built) | Detach audio no longer copies the video clip's effect onto the new audio clip; opening a project clears an effect on an audio clip. The fuzz waits for the self-tests before editing (both edited the same project, which caused its random V2 overlap failures) | Self-test: the effect stays on the video; fuzz clean on 3 seeds |
 | v1.8.4 | Android photo picker (built) | + menu: Media (video and images: Android's photo picker), Audio (files), Text; the Time Map map file asks for MIME types only | Check: each item's file chooser asks for the right types; an audio file imports from Audio |
+| v1.8.5 | + menu Files (built) | Audio becomes Files: videos, photos and audio from the file picker; Media stays the photo picker | Check: Files asks for all three kinds; a video and an audio file import from Files |
 
 ---
 

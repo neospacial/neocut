@@ -490,7 +490,7 @@ html[data-reduce-motion] .fx-group > summary::before { transition: none; }
       <div class="tl-menu" id="tl-menu" role="menu" hidden>
         <div class="tl-menu-hint" id="tl-menu-hint"></div>
         <button type="button" role="menuitem" data-add="media"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M10 9l5 3-5 3z" fill="currentColor"/></svg>Media</button>
-        <button type="button" role="menuitem" data-add="audio"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18V5l11-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="17" cy="16" r="3"/></svg>Audio</button>
+        <button type="button" role="menuitem" data-add="files"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>Files</button>
         <button type="button" role="menuitem" data-add="text"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M5 6h14M12 6v13M9 19h6"/></svg>Text</button>
       </div>
       <input type="file" id="file-input" accept="video/*,image/*" multiple hidden>
@@ -518,7 +518,7 @@ html[data-reduce-motion] .fx-group > summary::before { transition: none; }
 
 <script>
 'use strict';
-const APP_VERSION = '1.8.4';
+const APP_VERSION = '1.8.5';
 const MAX_VIDEO_TRACKS = 2;   // §1.1
 const MAX_AUDIO_TRACKS = 4;   // §1.1: start with 2
 
@@ -9425,9 +9425,9 @@ const Timeline = (() => {
     closeMenu();
     if (kind === 'text') { addText('here'); return; }
     Engine.unlock();
-    // Media asks for video and images only: Android then opens its photo picker (the camera roll); with audio
-    // in the list it opens only Camera and Files. Audio has its own item (files).
-    input.accept = kind === 'audio' ? 'audio/*' : 'video/*,image/*';
+    // Media asks for video and images only: Android then opens its photo picker (the camera roll). Files asks
+    // for all three kinds: with audio in the list Android opens Camera and Files (user decision, v1.8.5).
+    input.accept = kind === 'files' ? 'video/*,image/*,audio/*' : 'video/*,image/*';
     input.value = '';
     input.click();
   }
