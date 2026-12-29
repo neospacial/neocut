@@ -1380,11 +1380,40 @@ if (+version.split('.')[0] > 1 || (+version.split('.')[0] === 1 && +version.spli
     await p.evaluate(() => Store.undo());
     const undone = await op();
     if (after !== 100 || undone !== 50) fail(`${tag}: after ${after}, one undo ${undone}`);
-    // A single tap still sets the value.
+    // A single click sets the value. A single touch does not (v1.8.9): a swipe up or down scrolls the drawer and
+    // leaves the value; a sideways drag moves it from where it was (no jump).
     if (input === 'mouse') await p.mouse.click(x, y); else { await tp('touchStart', x, y); await tp('touchEnd'); }
     await p.waitForTimeout(500);
     const single = await op();
-    if (!(single > 15 && single < 35)) fail(`${tag}: single tap ${single}`);
+    let touchInfo = '';
+    if (input === 'mouse') { if (!(single > 15 && single < 35)) fail(`${tag}: single tap ${single}`); }
+    else {
+      if (single !== undone) fail(`${tag}: a touch tap changed the value ${undone} -> ${single}`);
+      // Room to scroll: every panel open.
+      await p.evaluate(() => { for (const id of ['transform', 'text', 'effects', 'generators']) try { Drawer.setOpen(id, true); } catch (e) { /* not shown */ } });
+      await p.waitForTimeout(300);
+      await p.locator(`${row} .sl-range`).scrollIntoViewIfNeeded();
+      const rbs = await p.locator(`${row} .sl-range`).boundingBox();
+      const sc0 = await p.evaluate(() => document.getElementById('drawer-scroll').scrollTop);
+      const sx = rbs.x + rbs.width * 0.25, sy = rbs.y + rbs.height / 2;
+      for (let i = 0; i <= 8; i++) await tp(i ? 'touchMove' : 'touchStart', sx, sy - i * 15);
+      await tp('touchEnd'); await p.waitForTimeout(300);
+      const afterSwipe = await op(), sc1 = await p.evaluate(() => document.getElementById('drawer-scroll').scrollTop);
+      if (afterSwipe !== undone) fail(`${tag}: a vertical swipe changed the value ${undone} -> ${afterSwipe}`);
+      if (!(sc1 > sc0)) fail(`${tag}: a vertical swipe on the slider did not scroll the drawer (${sc0} -> ${sc1})`);
+      const rb2 = await p.locator(`${row} .sl-range`).boundingBox(), y2 = rb2.y + rb2.height / 2, x0 = rb2.x + rb2.width * 0.25;
+      await p.evaluate(() => Store.commit('x'));
+      const und0 = await p.evaluate(() => Store.canUndo);
+      for (let i = 0; i <= 10; i++) await tp(i ? 'touchMove' : 'touchStart', x0 - i * 4, y2);
+      await tp('touchEnd'); await p.waitForTimeout(300);
+      const dragged = await op();
+      // 40 px left minus the 8 px start: about 32 / (width - 20) of the range below 100.
+      const want = undone - 100 * 32 / (rb2.width - 20);
+      if (!(Math.abs(dragged - want) < 4)) fail(`${tag}: sideways drag ${dragged}, want about ${want.toFixed(1)} (from ${undone}, no jump)`);
+      await p.evaluate(() => Store.undo());
+      if (await op() !== undone) fail(`${tag}: one undo after the drag ${await op()}`);
+      touchInfo = `, swipe keeps ${undone} and scrolls ${sc0}->${sc1}, drag ${undone} -> ${dragged}`;
+    }
     // Full view: the button left of Fit; the X returns.
     const fb = await p.locator('#pv-full').boundingBox(), fit = await p.locator('#pv-fit').boundingBox();
     if (!(fb.x + fb.width <= fit.x + 1 && Math.abs(fb.y - fit.y) < 4)) fail(`${tag}: full button not left of Fit`);
@@ -1397,7 +1426,7 @@ if (+version.split('.')[0] > 1 || (+version.split('.')[0] === 1 && +version.spli
     if (input === 'mouse') await p.click('#pv-exit'); else { await tp('touchStart', xb.x + xb.width / 2, xb.y + xb.height / 2); await tp('touchEnd'); }
     await p.waitForTimeout(200);
     if (await p.evaluate(() => Preview.full)) fail(`${tag}: X does not return`);
-    console.log(`${tag}: double tap 50 -> ${after} (undo ${undone}), single tap ${single}, full view ok`);
+    console.log(`${tag}: double tap 50 -> ${after} (undo ${undone}), single tap ${single}${touchInfo}, full view ok`);
     if (errors.length) fail(`${tag}: errors ${errors.join(' | ')}`);
     await ctx.close();
   }

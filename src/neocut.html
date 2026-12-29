@@ -275,6 +275,8 @@ svg { display: block; }
   background: var(--c-text); border: 2px solid var(--c-accent);
 }
 .sl-range:focus-visible { outline: none; }
+.sl-track { position: relative; }
+.sl-hit { position: absolute; inset: 0; touch-action: pan-y; cursor: pointer; }   /* v1.8.9: see slider() */
 .sl-range:focus-visible::-webkit-slider-thumb { box-shadow: 0 0 0 3px var(--c-accent-dim); }
 .dp-seg { display: flex; gap: 6px; padding: 6px 0; }
 .dp-seg .dp-btn { flex: 1 1 0; min-width: 0; }
@@ -512,7 +514,7 @@ html[data-reduce-motion] .fx-group > summary::before { transition: none; }
 
 <script>
 'use strict';
-const APP_VERSION = '1.8.8';
+const APP_VERSION = '1.8.10';
 const MAX_VIDEO_TRACKS = 2;   // §1.1
 const MAX_AUDIO_TRACKS = 4;   // §1.1: start with 2
 
@@ -10229,7 +10231,13 @@ const Drawer = (() => {
     const input = document.createElement('input');
     input.type = 'range'; input.className = 'sl-range'; input.min = '0'; input.max = String(SLIDER_STEPS); input.step = '1';
     input.setAttribute('aria-label', def.label);
-    row.append(top, input);
+    // Touch layer over the slider (user decision, v1.8.9): a touch moves the value only once the finger goes
+    // sideways, from where the thumb was (no jump), so the drawer scrolls when the finger goes up or down. A
+    // mouse or pen clicks and drags as on the plain slider. The input keeps the value and the keyboard.
+    const track = document.createElement('div'); track.className = 'sl-track';
+    const hit = document.createElement('div'); hit.className = 'sl-hit';
+    track.append(input, hit);
+    row.append(top, track);
 
     const fps = () => Store.fps();
     const lt = c => Keys.localAt(c, Engine.time, fps());
@@ -10254,9 +10262,42 @@ const Drawer = (() => {
 
     input.addEventListener('input', () => { const v = fromPos(def, +input.value); set(v, false); show(v); });
     let tap = null;            // double-tap on the slider (below)
-    let sliding = false;       // a pointer is on the slider: do not move its thumb from the store
-    input.addEventListener('pointerdown', () => { sliding = true; });
-    for (const ev of ['pointerup', 'pointercancel', 'lostpointercapture']) input.addEventListener(ev, () => { sliding = false; });
+    let sliding = false;       // a pointer drags the slider: do not move its thumb from the store
+    const THUMB = 20, SLOP = 8;
+    let drag = null;
+    const toValue = pos => {
+      const v = String(Math.round(Math.min(SLIDER_STEPS, Math.max(0, pos))));
+      if (input.value !== v) { input.value = v; input.dispatchEvent(new Event('input')); }
+    };
+    const dragTo = e => {
+      const r = input.getBoundingClientRect(), span = Math.max(1, r.width - THUMB);
+      if (drag.touch) toValue(drag.start + (e.clientX - drag.x) / span * SLIDER_STEPS);
+      else toValue((e.clientX - r.left - THUMB / 2) / span * SLIDER_STEPS);
+    };
+    const begin = e => { drag.on = true; sliding = true; try { hit.setPointerCapture(e.pointerId); } catch (x) { /* gone */ } };
+    const end = () => {
+      if (!drag) return;
+      const moved = drag.on && input.value !== String(drag.start);
+      drag = null; sliding = false;
+      if (moved) input.dispatchEvent(new Event('change'));
+    };
+    hit.addEventListener('pointerdown', e => {
+      if (input.disabled || e.button > 0 || drag) return;
+      drag = { id: e.pointerId, x: e.clientX, y: e.clientY, touch: e.pointerType === 'touch', on: false, start: +input.value };
+      if (!drag.touch) { e.preventDefault(); input.focus({ preventScroll: true }); begin(e); dragTo(e); }
+    });
+    hit.addEventListener('pointermove', e => {
+      if (!drag || e.pointerId !== drag.id) return;
+      if (!drag.on) {
+        const dx = Math.abs(e.clientX - drag.x), dy = Math.abs(e.clientY - drag.y);
+        if (dx > SLOP && dx > dy) { begin(e); drag.x = e.clientX; }       // from here: the thumb follows the finger
+        else if (dy > SLOP) drag = null;                                  // a scroll (the browser takes it)
+        return;
+      }
+      dragTo(e);
+    });
+    hit.addEventListener('pointerup', e => { if (drag && e.pointerId === drag.id) end(); });
+    hit.addEventListener('pointercancel', e => { if (drag && e.pointerId === drag.id) end(); });
     input.addEventListener('change', () => { if (Store.commit(def.label) && tap) tap.commits++; });   // one undo step per drag (§1.3)
 
     keyB.addEventListener('click', () => {
@@ -10306,12 +10347,12 @@ const Drawer = (() => {
     });
     // On the slider, the taps also move the value: those steps are undone, so the reset is one step.
     // (The range input sends 'change' around pointerup, so the reset waits one task.)
-    input.addEventListener('pointerdown', e => {
+    hit.addEventListener('pointerdown', e => {
       const now = performance.now();
       if (tap && tap.t && now - tap.t < 350 && Math.hypot(e.clientX - tap.x, e.clientY - tap.y) < 24) { tap.second = true; return; }
       tap = { t: 0, x: e.clientX, y: e.clientY, down: now, commits: 0, second: false };
     });
-    input.addEventListener('pointerup', e => {
+    hit.addEventListener('pointerup', e => {
       if (!tap) return;
       const now = performance.now(), still = Math.hypot(e.clientX - tap.x, e.clientY - tap.y) < 24;
       if (tap.second && still) {
@@ -11745,15 +11786,16 @@ const Export = (() => {
         // On a phone the buttons save it (a tap counts as the user's choice; a download started by the app
         // after a long export can be blocked). Share: to the gallery or an app.
         t.textContent = done + '. Download it, or Share to save it to your gallery or send it to an app.';
-        acts.push(['Download', () => save(r.blob, name, null)]);
-        if (shareable(r.blob, name)) acts.push(['Share…', () => share(r.blob, name)]);
+        // Download and Share are the accent buttons, Close plain (user decision, v1.8.10).
+        acts.push(['Download', () => save(r.blob, name, null), true]);
+        if (shareable(r.blob, name)) acts.push(['Share…', () => share(r.blob, name), true]);
       } else {
         const how = await save(r.blob, name, tgt).catch(e => 'not saved: ' + e.message);
         t.textContent = done + (how === 'saved' ? ', saved.' : how === 'downloaded' ? ', downloaded.' : ' (' + how + ').');
         acts.push(['Download again', () => save(r.blob, name, null)]);
       }
       d.content.replaceChildren(t);
-      d.setActions([...acts, ['Close', () => d.close(), true]]);
+      d.setActions([...acts, ['Close', () => d.close(), !MOBILE]]);
     }
   }
 
