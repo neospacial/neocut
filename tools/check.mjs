@@ -48,7 +48,11 @@ for (const url of [full, min]) {
       const rect = id => { const b = document.getElementById(id).getBoundingClientRect(); return [b.left, b.top, b.width, b.height]; };
       return { mode: document.getElementById('app').dataset.mode, preview: rect('preview'), drawer: rect('drawer'), timeline: rect('timeline'),
         canvas: rect('preview-canvas'), zoom: rect('pv-ctl'), play: rect('transport').length && (b => [b.left, b.top, b.width, b.height])(document.querySelector('#transport .tp-nav').getBoundingClientRect()),
-        tpRows: new Set([...document.querySelectorAll('#transport .tp-btn, #timecode')].map(e => (b => Math.round(b.top + b.height / 2))(e.getBoundingClientRect()))).size,
+        undoRow: (b => Math.round(b.top + b.height / 2))(document.querySelector('[data-action="undo"]').getBoundingClientRect()),
+        playRow: (b => Math.round(b.top + b.height / 2))(document.querySelector('[data-action="play"]').getBoundingClientRect()),
+        steps: [...document.querySelectorAll('[data-action="back"], [data-action="fwd"]')].filter(e => e.offsetParent).length,
+        narrow: document.getElementById('drawer').getBoundingClientRect().width <= 440 || (document.getElementById('app').dataset.mode === 'horizontal' && document.getElementById('drawer').getBoundingClientRect().width <= 520),
+        tpRows: new Set([...document.querySelectorAll('#transport .tp-btn')].filter(e => e.offsetParent).map(e => (b => Math.round(b.top + b.height / 2))(e.getBoundingClientRect()))).size,
         hasTests: typeof Tests !== 'undefined' };
     });
     const expMode = w > h ? 'horizontal' : 'vertical';
@@ -57,7 +61,9 @@ for (const url of [full, min]) {
     for (const n of ['preview', 'drawer', 'timeline']) if (r[n][2] < 40 || r[n][3] < 40) fail(`${w}x${h} ${n} collapsed`);
     if (!odd([w, h]) && Math.abs(r.preview[2] - pw) > 1) fail(`${w}x${h} preview w ${r.preview[2]}`);
     if (Math.abs(r.canvas[2] / r.canvas[3] - 16 / 9) > 0.01) fail(`${w}x${h} canvas aspect`);
-    if (r.tpRows > 2) fail(`${w}x${h} transport has ${r.tpRows} rows`);
+    if (r.tpRows > 1) fail(`${w}x${h} transport buttons in ${r.tpRows} rows`);
+    if (Math.abs(r.undoRow - r.playRow) > 2) fail(`${w}x${h} undo not in the play row`);
+    if (r.steps !== (r.narrow ? 0 : 2)) fail(`${w}x${h} step buttons shown: ${r.steps} (narrow ${r.narrow})`);
     // Preview zoom (user decision): horizontal, left of the play buttons in their row; vertical, a row above them.
     const zc = r.zoom[1] + r.zoom[3] / 2, pc = r.play[1] + r.play[3] / 2;
     if (r.zoom[2] < 100) fail(`${w}x${h} zoom control too narrow ${r.zoom}`);
@@ -120,7 +126,7 @@ if (atLeast(2)) {
     await p.waitForTimeout(1500);
     const s = await p.evaluate(() => {
       const e = Engine.pools.video.find(x => x.clipId);
-      return { time: Engine.time, playing: Engine.playing, frames: Engine.stats.frames, vt: e ? e.el.currentTime : -1, tc: document.getElementById('timecode').textContent };
+      return { time: Engine.time, playing: Engine.playing, frames: Engine.stats.frames, vt: e ? e.el.currentTime : -1 };
     });
     if (shots) await p.screenshot({ path: `${shots}/v${version}-play-${w}x${h}.png` });
     if (!s.playing || s.time < 1 || s.time > 2.2) fail(`${w}x${h} playback clock ${JSON.stringify(s)}`);
@@ -135,7 +141,7 @@ if (atLeast(2)) {
     if (!media.hasAudio || !media.peaks) fail(`${w}x${h} audio peaks ${JSON.stringify(media)}`);
     // Step and jump.
     await p.click('[data-action="first"]');
-    await p.click('[data-action="fwd"]');
+    if (await p.isVisible('[data-action="fwd"]')) await p.click('[data-action="fwd"]'); else await p.evaluate(() => Engine.step(1));
     const t1 = await p.evaluate(() => Engine.time);
     if (Math.abs(t1 - 1 / 30) > 1e-9) fail(`${w}x${h} step forward ${t1}`);
     await p.click('[data-action="last"]');
@@ -2109,6 +2115,58 @@ if (+version.split('.')[0] > 1 || (+version.split('.')[0] === 1 && (+version.spl
     if (errors.length) fail('mosh checkpoints errors ' + errors.join(' | '));
     await ctx.close();
   }
+}
+
+// Startup (v1.8.6): only the Project panel is open; frame rates are listed in order; the Snap button shows
+// the letters S N / A P.
+if (+version.split('.')[0] > 1 || (+version.split('.')[0] === 1 && (+version.split('.')[1] > 8 || (+version.split('.')[1] === 8 && +version.split('.')[2] >= 6)))) {
+  for (const [w, h] of [[1280, 800], [390, 844]]) {
+    const { p, ctx, errors } = await page(full, { width: w, height: h });
+    const r = await p.evaluate(() => ({
+      open: [...document.querySelectorAll('.dp[data-open]')].filter(x => !x.hidden).map(x => x.dataset.panel).join(),
+      fps: [...document.querySelectorAll('#pj-fps option')].map(o => o.textContent).join(),
+      snap: (b => b ? b.textContent + ':' + b.getAttribute('aria-pressed') : '')(document.querySelector('#app-toggles [data-pref="snap"]'))
+    }));
+    if (r.open !== 'project') fail(`startup ${w}x${h}: open panels ${r.open}`);
+    if (r.fps !== '23.976,24,25,29.97,30,50,59.94,60') fail(`startup ${w}x${h}: frame rates ${r.fps}`);
+    if (r.snap !== 'Snapping:true') fail(`startup ${w}x${h}: Snapping setting ${r.snap}`);
+    if (shots) await p.screenshot({ path: `${shots}/v${version}-startup-${w}x${h}.png` });
+    console.log(`startup ${w}x${h}: open ${r.open}; frame rates ${r.fps}; snap ${r.snap}`);
+    if (errors.length) fail(`startup ${w}x${h}: errors ${errors.join(' | ')}`);
+    await ctx.close();
+  }
+}
+
+// Export frees the preview (v1.8.7): while it runs the preview's media elements have no source and nothing is
+// drawn; after it the preview draws again. A file that can no longer be read fails with a message that says so.
+if (+version.split('.')[0] > 1 || (+version.split('.')[0] === 1 && (+version.split('.')[1] > 8 || (+version.split('.')[1] === 8 && +version.split('.')[2] >= 7)))) {
+  const { p, ctx, errors } = await page(full, { width: 1280, height: 800 });
+  await p.addScriptTag({ content: readFileSync(resolve('tools/testmedia.js'), 'utf8') });
+  const r = await p.evaluate(async () => {
+    Object.assign(Store.project.settings, { width: 320, height: 180 }); Store.commit('x');
+    await Timeline.importFiles([await __gen({ secs: 2 }), await __gen({ secs: 1, audio: false })]);
+    Engine.setTime(0.5); await new Promise(r => setTimeout(r, 600));
+    const before = Engine.pools.video.filter(e => e.el.getAttribute('src')).length;
+    let during = null;
+    const res = await Export.run({ cancelled: false, progress() { if (!during) during = { suspended: Engine.suspended, srcs: Engine.pools.video.concat(Engine.pools.audio).filter(e => e.el.getAttribute('src')).length }; } }, { bitrate: 2e6 });
+    const f0 = Engine.stats.frames; Engine.setTime(1.2); await new Promise(r => setTimeout(r, 600));
+    const after = { suspended: Engine.suspended, drew: Engine.stats.frames > f0, srcs: Engine.pools.video.filter(e => e.el.getAttribute('src')).length };
+    // An unreadable file: its bytes cannot be read and its element cannot open it.
+    const m = Media.get(Store.project.clips[0].mediaId), keep = { blob: m.blob, url: m.url };
+    m.blob = { size: keep.blob.size, type: keep.blob.type, slice: () => ({ arrayBuffer: () => Promise.reject(new Error('NotReadableError')) }) };
+    m.url = 'blob:null/00000000-0000-0000-0000-000000000000';
+    let msg = '';
+    try { await Export.run({ cancelled: false, progress() {} }, { bitrate: 2e6 }); } catch (e) { msg = e.message; }
+    Object.assign(m, keep);
+    return { before, during, ok: !!(res && res.blob && res.blob.size), after, msg, susp: Engine.suspended };
+  });
+  if (!(r.before > 0)) fail(`export frees preview: no preview element before ${JSON.stringify(r)}`);
+  if (!r.during || !r.during.suspended || r.during.srcs !== 0) fail(`export frees preview: during ${JSON.stringify(r.during)}`);
+  if (!r.ok || r.after.suspended || !r.after.drew || !(r.after.srcs > 0)) fail(`export frees preview: after ${JSON.stringify(r)}`);
+  if (!/can no longer be read from this device/.test(r.msg) || r.susp) fail(`export unreadable file: ${r.msg} (suspended ${r.susp})`);
+  console.log(`export frees preview: ${r.before} element(s) before, ${r.during && r.during.srcs} during, ${r.after.srcs} after; unreadable file: "${r.msg}"`);
+  if (errors.filter(e => !/blob:null|ERR_|Failed to load/.test(e)).length) fail(`export frees preview: errors ${errors.join(' | ')}`);
+  await ctx.close();
 }
 
 // Error screen when a feature is missing.
