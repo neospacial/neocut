@@ -840,6 +840,7 @@ Each phase delivers `neocut-vX.Y.Z.html` and `neocut-vX.Y.Z.min.html`. Each phas
 | v1.8.3 | Detach audio fix (built) | Detach audio no longer copies the video clip's effect onto the new audio clip; opening a project clears an effect on an audio clip. The fuzz waits for the self-tests before editing (both edited the same project, which caused its random V2 overlap failures) | Self-test: the effect stays on the video; fuzz clean on 3 seeds |
 | v1.8.4 | Android photo picker (built) | + menu: Media (video and images: Android's photo picker), Audio (files), Text; the Time Map map file asks for MIME types only | Check: each item's file chooser asks for the right types; an audio file imports from Audio |
 | v1.8.5 | + menu Files (built) | Audio becomes Files: videos, photos and audio from the file picker; Media stays the photo picker | Check: Files asks for all three kinds; a video and an audio file import from Files |
+| v1.8.6 | Startup and labels (built) | On startup only the Project panel is open (a new project or a selection still closes every panel); the Snap button shows S N / A P, one letter per quadrant; frame rates listed in order (23.976 … 60) | Check: open panels at startup, frame rate order, Snap letters, both layouts |
 
 ---
 

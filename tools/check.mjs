@@ -2111,6 +2111,26 @@ if (+version.split('.')[0] > 1 || (+version.split('.')[0] === 1 && (+version.spl
   }
 }
 
+// Startup (v1.8.6): only the Project panel is open; frame rates are listed in order; the Snap button shows
+// the letters S N / A P.
+if (+version.split('.')[0] > 1 || (+version.split('.')[0] === 1 && (+version.split('.')[1] > 8 || (+version.split('.')[1] === 8 && +version.split('.')[2] >= 6)))) {
+  for (const [w, h] of [[1280, 800], [390, 844]]) {
+    const { p, ctx, errors } = await page(full, { width: w, height: h });
+    const r = await p.evaluate(() => ({
+      open: [...document.querySelectorAll('.dp[data-open]')].filter(x => !x.hidden).map(x => x.dataset.panel).join(),
+      fps: [...document.querySelectorAll('#pj-fps option')].map(o => o.textContent).join(),
+      snap: [...document.querySelectorAll('[aria-label="Snapping"] text')].map(t => t.textContent).join('')
+    }));
+    if (r.open !== 'project') fail(`startup ${w}x${h}: open panels ${r.open}`);
+    if (r.fps !== '23.976,24,25,29.97,30,50,59.94,60') fail(`startup ${w}x${h}: frame rates ${r.fps}`);
+    if (r.snap !== 'SNAP') fail(`startup ${w}x${h}: snap icon ${r.snap}`);
+    if (shots) await p.screenshot({ path: `${shots}/v${version}-startup-${w}x${h}.png` });
+    console.log(`startup ${w}x${h}: open ${r.open}; frame rates ${r.fps}; snap ${r.snap}`);
+    if (errors.length) fail(`startup ${w}x${h}: errors ${errors.join(' | ')}`);
+    await ctx.close();
+  }
+}
+
 // Error screen when a feature is missing.
 {
   const ctx = await browser.newContext();
