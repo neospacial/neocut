@@ -269,7 +269,7 @@ Vertical mode (user decision, v1.6.1): the whole track axis is mirrored, the tim
 
 - Snap targets: playhead, clip edges on all tracks, time 0, keyframes of the selected clip.
 - Snap distance: 12 px on screen.
-- A magnet toggle in the transport bar turns snapping on and off.
+- The Snapping setting in the App panel turns snapping on and off (user decision, v1.8.8; it was a transport button before). It is kept between visits.
 - Show a thin vertical/horizontal line at the snap target while snapped.
 
 ### 3.9 Clip visuals
@@ -289,8 +289,8 @@ Vertical mode (user decision, v1.6.1): the whole track axis is mirrored, the tim
 ### 4.1 Structure
 
 1. **Transport bar** (sticky at the top of the drawer, always visible):
-   preview zoom (§2.3), go to first frame, step back 1 frame, play/pause, step forward 1 frame, go to last frame. Timecode `HH:MM:SS:FF`. Undo, redo, snap toggle.
-   If the bar does not fit in one row (vertical mode on a phone), use two rows for the play buttons, timecode and edit buttons (plus the zoom row in vertical mode).
+   preview zoom (§2.3), go to first frame, step back 1 frame, play/pause, step forward 1 frame, go to last frame, undo, redo.
+   No timecode readout: the timeline's ruler shows the time (user decision, v1.8.8). On a narrow drawer (≤ 440 px, or ≤ 520 px in horizontal mode) the step buttons are hidden, so first, play, last, undo and redo fit in one row (in vertical mode under the zoom row). Arrow keys still step one frame.
 2. **Scrolling area** with collapsible panels. Each panel has a header row. Tap the header to open or close it. Keep the open/closed state per panel while the selection stays the same.
    - Every panel starts closed (user decision, v1.2): when a different clip or transition is selected (also a newly added one, such as a text clip or a transition), and on a new or opened project. Nothing opens a panel by itself.
 3. With nothing selected, only Generators, Project, File and App are visible. Project, File and App show only when nothing is selected (user decision, v1.2); Generators always shows.
@@ -842,6 +842,7 @@ Each phase delivers `neocut-vX.Y.Z.html` and `neocut-vX.Y.Z.min.html`. Each phas
 | v1.8.5 | + menu Files (built) | Audio becomes Files: videos, photos and audio from the file picker; Media stays the photo picker | Check: Files asks for all three kinds; a video and an audio file import from Files |
 | v1.8.6 | Startup and labels (built) | On startup only the Project panel is open (a new project or a selection still closes every panel); the Snap button shows S N / A P, one letter per quadrant; frame rates listed in order (23.976 … 60) | Check: open panels at startup, frame rate order, Snap letters, both layouts |
 | v1.8.7 | Export on phones (built) | The preview is suspended during an export: its video and audio elements and effect decoders are freed (phones allow only a few hardware decoders), and it draws again after. A failed frame reader is retried (a fresh fast reader, then the slow path twice, the last after a pause). The error says whether the file can no longer be read (moved, deleted, access lost) or could not be decoded | Check: no preview element has a source during export and the preview draws after; an unreadable file gives the read message |
+| v1.8.8 | Transport (built) | Snapping moves to the App panel (a setting kept between visits); the timecode readout is removed; on a narrow drawer the step buttons are hidden so undo and redo share the play row | Check: transport buttons in one row with undo beside play, step buttons hidden only when narrow, Snapping in App |
 
 ---
 
@@ -850,7 +851,7 @@ Each phase delivers `neocut-vX.Y.Z.html` and `neocut-vX.Y.Z.min.html`. Each phas
 Measured in headless Chromium with a software GPU (SwiftShader); a check on a mid-range Android phone is still needed.
 
 - Memory: 6 cycles of import, play, select, speed, reverse, export, save/reopen and reset. JS heap levels off at about 3.2 MB, DOM nodes and event listeners stay flat, no decoder, encoder, worker or extra WebGL context stays open, and media elements release their source. Cancelled exports and reverse jobs, and an export from a damaged file, also leave nothing open.
-- CPU: 0 % when idle (empty or paused project). During playback, one style recalc and one small layout (about 0.2 ms) per frame, from the timecode. App script is under 2 % of the frame time; the rest is the GPU (software here) and the video upload.
+- CPU: 0 % when idle (empty or paused project). During playback, no style recalc or layout per frame from the transport (the timecode readout was removed in v1.8.8). App script is under 2 % of the frame time; the rest is the GPU (software here) and the video upload.
 - Three video layers (V1 transition + V2 overlay): every frame drawn, 3 video decoders, clock in real time. Export time is mostly `new VideoFrame(canvas)`, which is a pixel read-back on a software GPU and a GPU copy on real hardware.
 - Edit fuzz: about 14,000 random edits (move, trim, split, duplicate, delete, speed, reverse, detach, transitions, fades, keys, text, undo, redo) with invariants after each step (V1 packed, no overlaps, frame grid, source ranges, fades, transitions at cuts, audio tracks A1..An with clips) and a project file round trip. Found and fixed: fades longer than the clip, a speed change to less than a frame, a trim past the source of such a clip.
 - Empty states: the timeline hint shows in both layouts (it was under the lanes in the vertical layout); with no clips the Clip panel says how to add one.
