@@ -514,7 +514,7 @@ html[data-reduce-motion] .fx-group > summary::before { transition: none; }
 
 <script>
 'use strict';
-const APP_VERSION = '1.8.9';
+const APP_VERSION = '1.8.10';
 const MAX_VIDEO_TRACKS = 2;   // §1.1
 const MAX_AUDIO_TRACKS = 4;   // §1.1: start with 2
 
@@ -11786,15 +11786,16 @@ const Export = (() => {
         // On a phone the buttons save it (a tap counts as the user's choice; a download started by the app
         // after a long export can be blocked). Share: to the gallery or an app.
         t.textContent = done + '. Download it, or Share to save it to your gallery or send it to an app.';
-        acts.push(['Download', () => save(r.blob, name, null)]);
-        if (shareable(r.blob, name)) acts.push(['Share…', () => share(r.blob, name)]);
+        // Download and Share are the accent buttons, Close plain (user decision, v1.8.10).
+        acts.push(['Download', () => save(r.blob, name, null), true]);
+        if (shareable(r.blob, name)) acts.push(['Share…', () => share(r.blob, name), true]);
       } else {
         const how = await save(r.blob, name, tgt).catch(e => 'not saved: ' + e.message);
         t.textContent = done + (how === 'saved' ? ', saved.' : how === 'downloaded' ? ', downloaded.' : ' (' + how + ').');
         acts.push(['Download again', () => save(r.blob, name, null)]);
       }
       d.content.replaceChildren(t);
-      d.setActions([...acts, ['Close', () => d.close(), true]]);
+      d.setActions([...acts, ['Close', () => d.close(), !MOBILE]]);
     }
   }
 
