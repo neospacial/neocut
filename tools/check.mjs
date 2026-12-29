@@ -2131,6 +2131,38 @@ if (+version.split('.')[0] > 1 || (+version.split('.')[0] === 1 && (+version.spl
   }
 }
 
+// Export frees the preview (v1.8.7): while it runs the preview's media elements have no source and nothing is
+// drawn; after it the preview draws again. A file that can no longer be read fails with a message that says so.
+if (+version.split('.')[0] > 1 || (+version.split('.')[0] === 1 && (+version.split('.')[1] > 8 || (+version.split('.')[1] === 8 && +version.split('.')[2] >= 7)))) {
+  const { p, ctx, errors } = await page(full, { width: 1280, height: 800 });
+  await p.addScriptTag({ content: readFileSync(resolve('tools/testmedia.js'), 'utf8') });
+  const r = await p.evaluate(async () => {
+    Object.assign(Store.project.settings, { width: 320, height: 180 }); Store.commit('x');
+    await Timeline.importFiles([await __gen({ secs: 2 }), await __gen({ secs: 1, audio: false })]);
+    Engine.setTime(0.5); await new Promise(r => setTimeout(r, 600));
+    const before = Engine.pools.video.filter(e => e.el.getAttribute('src')).length;
+    let during = null;
+    const res = await Export.run({ cancelled: false, progress() { if (!during) during = { suspended: Engine.suspended, srcs: Engine.pools.video.concat(Engine.pools.audio).filter(e => e.el.getAttribute('src')).length }; } }, { bitrate: 2e6 });
+    const f0 = Engine.stats.frames; Engine.setTime(1.2); await new Promise(r => setTimeout(r, 600));
+    const after = { suspended: Engine.suspended, drew: Engine.stats.frames > f0, srcs: Engine.pools.video.filter(e => e.el.getAttribute('src')).length };
+    // An unreadable file: its bytes cannot be read and its element cannot open it.
+    const m = Media.get(Store.project.clips[0].mediaId), keep = { blob: m.blob, url: m.url };
+    m.blob = { size: keep.blob.size, type: keep.blob.type, slice: () => ({ arrayBuffer: () => Promise.reject(new Error('NotReadableError')) }) };
+    m.url = 'blob:null/00000000-0000-0000-0000-000000000000';
+    let msg = '';
+    try { await Export.run({ cancelled: false, progress() {} }, { bitrate: 2e6 }); } catch (e) { msg = e.message; }
+    Object.assign(m, keep);
+    return { before, during, ok: !!(res && res.blob && res.blob.size), after, msg, susp: Engine.suspended };
+  });
+  if (!(r.before > 0)) fail(`export frees preview: no preview element before ${JSON.stringify(r)}`);
+  if (!r.during || !r.during.suspended || r.during.srcs !== 0) fail(`export frees preview: during ${JSON.stringify(r.during)}`);
+  if (!r.ok || r.after.suspended || !r.after.drew || !(r.after.srcs > 0)) fail(`export frees preview: after ${JSON.stringify(r)}`);
+  if (!/can no longer be read from this device/.test(r.msg) || r.susp) fail(`export unreadable file: ${r.msg} (suspended ${r.susp})`);
+  console.log(`export frees preview: ${r.before} element(s) before, ${r.during && r.during.srcs} during, ${r.after.srcs} after; unreadable file: "${r.msg}"`);
+  if (errors.filter(e => !/blob:null|ERR_|Failed to load/.test(e)).length) fail(`export frees preview: errors ${errors.join(' | ')}`);
+  await ctx.close();
+}
+
 // Error screen when a feature is missing.
 {
   const ctx = await browser.newContext();

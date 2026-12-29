@@ -518,7 +518,7 @@ html[data-reduce-motion] .fx-group > summary::before { transition: none; }
 
 <script>
 'use strict';
-const APP_VERSION = '1.8.6';
+const APP_VERSION = '1.8.7';
 const MAX_VIDEO_TRACKS = 2;   // §1.1
 const MAX_AUDIO_TRACKS = 4;   // §1.1: start with 2
 
@@ -1810,6 +1810,17 @@ const Codec = (() => {
     }
   }
 
+  // Why a media element could not open a file: the bytes could not be read (moved, or access lost), or the
+  // device could not decode it (no free decoder, or an unsupported format). err.media: the media.
+  function mediaError(m, e) {
+    const code = e && e.code;
+    const err = new Error(code === 2 ? `cannot read ${m.name}` : code === 4 ? `${m.name}: this video format cannot be played here` : `cannot decode ${m.name}`);
+    err.media = m; err.code = code || 0;
+    return err;
+  }
+  // True if the first bytes of the media's file can still be read.
+  async function readable(m) { try { await m.blob.slice(0, 16).arrayBuffer(); return true; } catch (e) { return false; } }
+
   // ---------- video: hidden <video> seek (slow path, §8.4) ----------
   class SeekStream {
     constructor(m) {
@@ -1819,7 +1830,8 @@ const Codec = (() => {
     }
     async frameAt(sec) {
       const v = this.el;
-      if (v.readyState < 1) await new Promise((res, rej) => { v.onloadedmetadata = res; v.onerror = () => rej(new Error('cannot read ' + this.m.name)); });
+      if (v.error) throw mediaError(this.m, v.error);
+      if (v.readyState < 1) await new Promise((res, rej) => { v.onloadedmetadata = res; v.onerror = () => rej(mediaError(this.m, v.error)); });
       const t = Math.min(Math.max(0, sec + 1e-3), Math.max(0, v.duration - 1e-3));
       if (this.last !== t || v.readyState < 2) {
         const shown = new Promise(res => {
@@ -1984,7 +1996,7 @@ const Codec = (() => {
     return delayP;
   }
 
-  return { aacDelay, Reader, SeekStream, DecoderStream, demux, videoConfig, audioConfig, videoSource, decodeAudio, audioRange, avcLevel, videoEncoderConfig, audioEncoderConfig, waitEvent };
+  return { aacDelay, readable, Reader, SeekStream, DecoderStream, demux, videoConfig, audioConfig, videoSource, decodeAudio, audioRange, avcLevel, videoEncoderConfig, audioEncoderConfig, waitEvent };
 })();
 /* ===== END MODULE: Codec ===== */
 
@@ -8276,8 +8288,21 @@ const Engine = (() => {
 
   function lastFrameTime() { return Math.max(0, Store.snapTime(Store.projectEnd() - 1 / Store.fps())); }
 
+  // Export (v1.8.7): the preview frees its media elements and effect decoders, and draws nothing until resumed.
+  // Phones allow only a few hardware video decoders; the export needs its own.
+  let suspended = false;
+  function suspend(on) {
+    if (on === suspended) return;
+    suspended = on;
+    if (on) {
+      if (playing) pause();
+      for (const e of pools.video.concat(pools.audio)) { release(e); e.url = null; e.el.removeAttribute('src'); e.el.load(); }
+      if (Gfx.fx) Gfx.fx.prune(new Set(), -1);
+    } else invalidate();
+  }
   function render() {
     raf = 0;
+    if (suspended) return;
     if (playing) {
       time = startTL + (clockNow() - startClock);
       if (time >= Store.projectEnd()) { time = lastFrameTime(); stop(); }
@@ -8324,7 +8349,7 @@ const Engine = (() => {
   async function play() {
     if (playing) return;
     const end = Store.projectEnd();
-    if (end <= 0) return;
+    if (end <= 0 || suspended) return;
     if (time >= lastFrameTime()) time = 0;
     unlock();
     try { await ctx.resume(); } catch (e) { /* fall back to performance clock */ }
@@ -8388,7 +8413,8 @@ const Engine = (() => {
   }
 
   return {
-    init, play, pause, toggle, setTime, step, invalidate, unlock, sourceTime, lastFrameTime, stats, layers, layersAt, visibleClips, params, gainAt, fadeGain, playRanges,
+    init, play, pause, toggle, setTime, step, invalidate, unlock, sourceTime, lastFrameTime, stats, layers, layersAt, visibleClips, params, gainAt, fadeGain, playRanges, suspend,
+    get suspended() { return suspended; },
     get audio() { return ctx && { ctx, master }; },
     on(fn) { listeners.add(fn); return () => listeners.delete(fn); },
     get time() { return time; },
@@ -11385,14 +11411,29 @@ const Export = (() => {
             sources.set(c.id, x);
           }
           let f = null;
-          try { f = await x.src.frameAt(Engine.sourceTime(c, t, m)); }
+          const at = Engine.sourceTime(c, t, m);
+          try { f = await x.src.frameAt(at); }
           catch (e) {
             if (job.cancelled) throw new Error('cancelled');
-            // Decoder failed: switch this clip to the slow path.
-            closeSource(c.id);
-            x = { src: Object.assign(new Codec.SeekStream(m), { slow: true }) };
-            sources.set(c.id, x);
-            f = await x.src.frameAt(Engine.sourceTime(c, t, m));
+            // A reader failed: a fresh one of the same kind (a decoder can be lost), then the slow path, then
+            // a second slow reader after a pause (a busy device frees decoders). Each try is a new reader.
+            const tries = x.src.slow ? ['slow', 'slow'] : ['fast', 'slow', 'slow'];
+            let last = e;
+            f = undefined;
+            for (const [i, kind] of tries.entries()) {
+              closeSource(c.id);
+              if (i === tries.length - 1) await new Promise(r => setTimeout(r, 500));
+              try {
+                x = { src: kind === 'fast' ? await Codec.videoSource(m) : Object.assign(new Codec.SeekStream(m), { slow: true }) };
+                sources.set(c.id, x);
+                f = await x.src.frameAt(at);
+                break;
+              } catch (e2) { last = e2; if (job.cancelled) throw new Error('cancelled'); }
+            }
+            if (f === undefined) {
+              if (!await Codec.readable(m)) throw new Error(`${m.name} can no longer be read from this device (moved, deleted, or access lost). Add it again and export.`);
+              throw new Error(last && last.code === 4 ? last.message : `cannot decode ${m.name}. The device may have no free video decoder: close other apps or tabs that play video and export again.`);
+            }
           }
           if (f) got.set(c.id, { source: f, rot: x.src.rot || 0 });
         }
@@ -11566,7 +11607,12 @@ const Export = (() => {
 
   // ---------- run ----------
   // opts: { bitrate, builtinAac (use the in-app AAC encoder even if the browser has one) }.
+  // The preview is suspended during an export (its media elements and effect decoders are freed, v1.8.7).
   async function run(job, opts) {
+    Engine.suspend(true);
+    try { return await runExport(job, opts); } finally { Engine.suspend(false); }
+  }
+  async function runExport(job, opts) {
     const p = Store.project, s = { ...p.settings };
     s.fpsNum = s.fpsNum || s.fps; s.fpsDen = s.fpsDen || 1;
     const duration = Store.projectEnd();

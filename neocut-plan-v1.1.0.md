@@ -841,6 +841,7 @@ Each phase delivers `neocut-vX.Y.Z.html` and `neocut-vX.Y.Z.min.html`. Each phas
 | v1.8.4 | Android photo picker (built) | + menu: Media (video and images: Android's photo picker), Audio (files), Text; the Time Map map file asks for MIME types only | Check: each item's file chooser asks for the right types; an audio file imports from Audio |
 | v1.8.5 | + menu Files (built) | Audio becomes Files: videos, photos and audio from the file picker; Media stays the photo picker | Check: Files asks for all three kinds; a video and an audio file import from Files |
 | v1.8.6 | Startup and labels (built) | On startup only the Project panel is open (a new project or a selection still closes every panel); the Snap button shows S N / A P, one letter per quadrant; frame rates listed in order (23.976 … 60) | Check: open panels at startup, frame rate order, Snap letters, both layouts |
+| v1.8.7 | Export on phones (built) | The preview is suspended during an export: its video and audio elements and effect decoders are freed (phones allow only a few hardware decoders), and it draws again after. A failed frame reader is retried (a fresh fast reader, then the slow path twice, the last after a pause). The error says whether the file can no longer be read (moved, deleted, access lost) or could not be decoded | Check: no preview element has a source during export and the preview draws after; an unreadable file gives the read message |
 
 ---
 
